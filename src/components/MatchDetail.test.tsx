@@ -83,7 +83,7 @@ describe("MatchDetail", () => {
     const container = setup();
 
     expect(screen.getByText("Wczytywanie szczegółów…")).toBeInTheDocument();
-    await screen.findByText("Wyposażenie");
+    await screen.findByText("Obrażenia");
     expect(matchPlayerDetail).toHaveBeenCalledWith(9, "p1");
 
     const items = container.querySelectorAll(".items .it");
@@ -93,16 +93,21 @@ describe("MatchDetail", () => {
     expect(items[1]).toHaveAttribute("data-tip", "Przedmiot");
     expect(items[3]).toHaveAttribute("data-tip", "Przedmiot dodatkowy");
     // Zaklęcia w rozmiarze przedmiotów: ikona kwadratowa jak przedmiot, w kółku.
-    const spells = container.querySelectorAll(".spells .it");
+    const spells = container.querySelectorAll(".mx-spells .it");
     expect(spells).toHaveLength(2);
-    expect(container.querySelector('.spells .it[data-tip="Błysk"]')).not.toBeNull();
-    expect(container.querySelector('.spells .it[data-tip="Barrera"]')).not.toBeNull();
-    expect(container.querySelector(".spells .ic.sm")).toBeNull();
-    // Tryb bez run nie pokazuje linii o runach.
+    expect(container.querySelector('.mx-spells .it[data-tip="Błysk"]')).not.toBeNull();
+    expect(container.querySelector('.mx-spells .it[data-tip="Barrera"]')).not.toBeNull();
+    expect(container.querySelector(".mx-spells .ic.sm")).toBeNull();
+    // Cztery kolumny: wyposażenie w dwóch rzędach, zaklęcia, runy, statystyki 2 × 2.
+    expect(container.querySelectorAll(".mx-eq .items")).toHaveLength(2);
+    expect(container.querySelectorAll(".mx-eq .items")[1].querySelectorAll(".it")).toHaveLength(3);
+    expect(container.querySelector(".mx-runes")).toHaveTextContent("—");
+    expect(container.querySelectorAll(".mx-stats .mt")).toHaveLength(4);
+    expect(container.querySelector(".mx-stats .mt .l")).toHaveTextContent("Obrażenia");
     expect(screen.queryByText(/Runy:/)).toBeNull();
-    expect(container.querySelectorAll(".mts .mt:not(.badge)")).toHaveLength(4);
-    expect(container.querySelectorAll(".mts .mt.badge")).toHaveLength(1);
-    for (const label of ["Zadane obrażenia", "Otrzymane obrażenia", "Leczenie", "Złoto"]) {
+    // Tryb bez run: myślnik; plakietka pierwszej krwi leży w kolumnie run.
+    expect(container.querySelectorAll(".mx-runes .mt.badge")).toHaveLength(1);
+    for (const label of ["Obrażenia", "Otrzymane", "Leczenie", "Złoto"]) {
       expect(screen.getByText(label)).toBeInTheDocument();
     }
     for (const value of ["32 366", "20 000", "4 000", "15 333"]) {
@@ -115,7 +120,7 @@ describe("MatchDetail", () => {
   it("bez pierwszej krwi nie ma plakietki", async () => {
     setup({ ...detail, stats: { ...stats, firstBloodKill: false } });
 
-    await screen.findByText("Wyposażenie");
+    await screen.findByText("Obrażenia");
     expect(screen.queryByText("Pierwsza krew")).not.toBeInTheDocument();
   });
 
@@ -129,7 +134,32 @@ describe("MatchDetail", () => {
     );
     render(<MatchDetail gameId={9} puuid="p1" />);
 
-    await screen.findByText("Runy: Błyskotel · Skupienie absolutne");
+    const runes = await screen.findByTestId("mx-runes");
+    await waitFor(() => expect(runes).toHaveTextContent("Błyskotel · Skupienie absolutne"));
+    expect(runes.querySelectorAll(".mx-names")).toHaveLength(1);
+    expect(runes.querySelector(".mx-names")).toHaveTextContent("Błyskotel · Skupienie absolutne");
+  });
+
+  it("runy leżą w dwóch liniach: cztery ścieżki głównej, potem dwie dodatkowe", async () => {
+    matchPlayerDetail.mockResolvedValue({ ...detail, perks: [8112, 8139, 8138, 8106, 8347, 8410] });
+    perkNames.mockResolvedValue(
+      new Map([
+        [8112, "Elektryzacja"],
+        [8139, "Zbieracz okruchów"],
+        [8138, "Polowanie na trofea"],
+        [8106, "Nieustanna łowczyni"],
+        [8347, "Wtórne źródło"],
+        [8410, "Błyskotliwość"],
+      ]),
+    );
+    const container = render(<MatchDetail gameId={9} puuid="p1" />).container;
+
+    await waitFor(() => expect(container.querySelectorAll(".mx-runes .mx-line")).toHaveLength(2));
+    const lines = Array.from(container.querySelectorAll(".mx-runes .mx-names")).map((node) => node.textContent);
+    expect(lines).toEqual([
+      "Elektryzacja · Zbieracz okruchów · Polowanie na trofea · Nieustanna łowczyni",
+      "Wtórne źródło · Błyskotliwość",
+    ]);
   });
 
   it("mecze bez szczegółów (szkielet, bot) nie pokazują nic", async () => {

@@ -567,11 +567,29 @@ button.m-row {
 }
 
 /* Rozwinięty wiersz meczu: wyposażenie, zaklęcia i runy z lewej, pola statystyk z prawej */
+/* Rozwinięty mecz w czterech kolumnach [zgłoszenie 5, pkt 11]: wyposażenie (dwa rzędy) |
+   zaklęcia (jedno nad drugim) | runy w dwóch liniach | cztery pola statystyk 2 × 2;
+   kolumny rozdziela cienka linia, ikony są mniejsze niż na liście */
 .history .mx {
   display: grid;
-  grid-template-columns: 236px minmax(0, 1fr);
-  gap: 18px;
-  margin: 4px 0 0 18px;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  margin: 6px 0 0 18px;
+}
+
+.history .mx-col {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.history .mx-col + .mx-col {
+  align-self: stretch;
+  border-left: 1px solid var(--line);
+  padding-left: 14px;
 }
 
 .history .mx-t {
@@ -582,18 +600,12 @@ button.m-row {
   margin: 0 0 6px;
 }
 
-.history .mts + .mx-t,
-.history .items + .mx-t {
-  margin-top: 7px;
-}
-
 /* Wyposażenie jak w grze: 3 przedmioty | przedmiot dodatkowy (przerywana ramka), pod spodem 3;
    ikony wypełniają swoje kolumny, więc odstępy w poziomie są równe odstępom w pionie */
 .history .items {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 6px;
-  justify-items: stretch;
+  grid-template-columns: repeat(4, 26px);
+  gap: 4px;
 }
 
 .history .it {
@@ -614,7 +626,7 @@ button.m-row {
   width: 100%;
   height: auto;
   aspect-ratio: 1;
-  border-radius: 8px;
+  border-radius: 6px;
   background: #1d2b3d;
   border: 1px solid var(--line);
   overflow: hidden;
@@ -633,65 +645,84 @@ button.m-row {
   border-style: dashed;
 }
 
-/* Zaklęcia w rozmiarze przedmiotów: ta sama siatka czterech kolumn, każde zajmuje jedną */
-.history .spells {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 6px;
+/* Zaklęcia w rozmiarze przedmiotów, jedno nad drugim */
+.history .mx-spells .it {
+  width: 26px;
 }
 
 .history .spells .it .ic {
   border-radius: 50%;
 }
 
-.history .runes {
-  margin-top: 12px;
+/* Runy w dwóch liniach; długa linia ucina się wielokropkiem */
+.history .mx-runes {
+  gap: 6px;
   font-size: 12px;
+  color: var(--text);
+}
+
+.history .mx-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.history .mx-names {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.history .mx-none {
   color: var(--muted);
 }
 
-/* Pola statystyk: duża liczba u góry, mały podpis pod nią */
-.history .mts {
+/* Pola statystyk 2 × 2: mały podpis nad liczbą */
+.history .mx-stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
-  gap: 6px;
+  /* Stała szerokość pola: oba w rzędzie są równe, choć podpisy mają różną długość */
+  grid-template-columns: repeat(2, 88px);
+  gap: 4px;
 }
 
-/* Plakietka pierwszej krwi — pole z konturem zamiast liczby */
+/* Plakietka pierwszej krwi przy drugiej linii run — kontur zamiast pola */
 .history .mt.badge {
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  flex: none;
+  padding: 0 7px 1px;
   border: 1px solid rgba(200, 155, 60, 0.55);
+  border-radius: 6px;
   background: rgba(200, 155, 60, 0.08);
   color: #e6c57a;
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: nowrap;
 }
 
-/* Pola statystyk: duża liczba u góry, mały podpis pod nią — zawija się do dwóch wierszy zamiast
-   być ucinany; pola w jednym rzędzie mają tę samą wysokość */
 .history .mt {
   background: #16222f;
-  border-radius: 7px;
-  padding: 6px 6px 5px;
+  border-radius: 6px;
+  padding: 3px 8px 4px;
   min-width: 0;
   text-align: center;
 }
 
-.history .mt .v {
-  font-size: 18px;
-  font-weight: 700;
-  line-height: 1.15;
-  white-space: nowrap;
-}
-
 .history .mt .l {
-  font-size: 9.5px;
+  font-size: 9px;
   letter-spacing: 0.03em;
   text-transform: uppercase;
   color: var(--muted);
   line-height: 1.2;
-  margin-top: 2px;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+}
+
+.history .mt .v {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
 }
 
 /* Notatka do meczu: złote pole albo przycisk „+” */
@@ -967,7 +998,16 @@ button.m-row {
     grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
   }
 
+  /* W wąskim panelu statystyki schodzą do drugiego rzędu pod trzy pierwsze kolumny */
   .history .mx {
-    grid-template-columns: 1fr;
+    grid-template-columns: auto auto minmax(0, 1fr);
+  }
+
+  .history .mx-stats {
+    grid-column: 1 / -1;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    padding-left: 0;
+    padding-top: 8px;
   }
 }
