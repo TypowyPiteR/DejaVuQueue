@@ -64,6 +64,13 @@
       "demoNotLaunched": "demo mode was not launched",
       "mergeMismatch": "full match {} is not match {}",
       "noteNotFound": "note {}/{}"
+    },
+    "queue": {
+      "soloDuo": "Solo/Duo",
+      "blindPick": "Blind Pick",
+      "flex": "Flex",
+      "urf": "URF",
+      "chaos": "Chaos"
     }
   },
   "ui": {

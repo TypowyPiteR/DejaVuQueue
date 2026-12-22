@@ -14,6 +14,7 @@ pub mod flow;
 pub mod lcu;
 pub mod matches;
 pub mod model;
+pub mod queues;
 pub mod sync;
 pub mod texts;
 pub mod tray;

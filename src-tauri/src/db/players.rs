@@ -178,7 +178,8 @@ pub fn player_page(conn: &Connection, account_puuid: &str, puuid: &str) -> AppRe
                    m.stats_fetched, m.duration_s,
                    (SELECT me.champion_id FROM match_player me
                      WHERE me.game_id = m.game_id AND me.is_owner = 1),
-                   n.id, n.puuid, n.game_id, n.text, n.created_at_ms, n.updated_at_ms
+                   n.id, n.puuid, n.game_id, n.text, n.created_at_ms, n.updated_at_ms,
+                   m.queue_id
             FROM match_player mp
             JOIN "match" m ON m.game_id = mp.game_id
             LEFT JOIN note n ON n.game_id = m.game_id AND n.puuid = mp.puuid
@@ -202,7 +203,10 @@ pub fn player_page(conn: &Connection, account_puuid: &str, puuid: &str) -> AppRe
                 line: MatchLine {
                     game_id: row.get(0)?,
                     created_at_ms: row.get(1)?,
-                    queue_name: row.get(2)?,
+                    queue_name: crate::queues::display_name(
+                        row.get(18)?,
+                        &row.get::<_, String>(2)?,
+                    ),
                     is_ally: row.get(3)?,
                     owner_win: row.get(4)?,
                     champion_id: row.get(5)?,
@@ -240,7 +244,7 @@ pub fn shared_matches(
             SELECT m.game_id, m.created_at_ms, m.queue_name, mp.team = m.owner_team,
                    coalesce(m.owner_win, 0), mp.champion_id,
                    coalesce(mp.kills, 0), coalesce(mp.deaths, 0), coalesce(mp.assists, 0),
-                   m.stats_fetched, m.duration_s
+                   m.stats_fetched, m.duration_s, m.queue_id
             FROM match_player mp
             JOIN "match" m ON m.game_id = mp.game_id
             WHERE m.account_puuid = ?1 AND mp.puuid = ?2
@@ -255,7 +259,10 @@ pub fn shared_matches(
                 Ok(MatchLine {
                     game_id: row.get(0)?,
                     created_at_ms: row.get(1)?,
-                    queue_name: row.get(2)?,
+                    queue_name: crate::queues::display_name(
+                        row.get(11)?,
+                        &row.get::<_, String>(2)?,
+                    ),
                     is_ally: row.get(3)?,
                     owner_win: row.get(4)?,
                     champion_id: row.get(5)?,
@@ -453,6 +460,31 @@ mod tests {
         assert_eq!(rows[1].puuid, "p1");
         let searched = search_players(&conn, OWNER, "gracz", 20).unwrap();
         assert_eq!(searched[0].puuid, "p10");
+    }
+
+    #[test]
+    fn match_lines_show_the_short_queue_name() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        let mut rec = record(
+            1,
+            1000,
+            Some(true),
+            &[spec(OWNER, 100, true, 1), spec("p1", 100, false, 2)],
+        );
+        rec.queue_id = 420;
+        rec.queue_name = "Rankingowa solo/duet".into();
+        upsert_full(&conn, &rec).unwrap();
+
+        // Baza trzyma nazwę z klienta; do pokazania jest krótka nazwa trybu 420.
+        let page = player_page(&conn, OWNER, "p1").unwrap();
+        assert_eq!(page.matches[0].line.queue_name, "Solo/Duo");
+        let lines = shared_matches(&conn, OWNER, "p1", 0, 5).unwrap();
+        assert_eq!(lines[0].queue_name, "Solo/Duo");
+        let stored: String = conn
+            .query_row(r#"SELECT queue_name FROM "match""#, [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(stored, "Rankingowa solo/duet");
     }
 
     #[test]
