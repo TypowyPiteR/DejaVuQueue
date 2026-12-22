@@ -67,10 +67,6 @@ i oznacza to złotą kropką przy zębatce. Instalacja jest na żądanie: pobran
 podpisem kluczem wbudowanym w aplikację, dopiero potem program jest podmieniany i restartowany.
 Folder danych nie jest ruszany; nieudana aktualizacja nie psuje działającej wersji.
 
-Repozytorium jest prywatne, dlatego trzeba podać w ustawieniach token GitHuba z uprawnieniem
-tylko do odczytu zawartości. Bez tokena sprawdzanie nie znajdzie wydania, ale aplikacja działa
-normalnie. Jak powstały klucze i jak wydać wersję — w [docs/release.md](docs/release.md).
-
 ## Co warto wiedzieć
 
 - Klient League musi być uruchomiony i zalogowany. Aplikacja korzysta z nieoficjalnego, lokalnego
@@ -105,6 +101,3 @@ Tryb demo (`npm run demo`) przeprowadza całą pętlę meczu na danych przykład
 - `src-tauri/src/` — rdzeń (Rust): połączenie z klientem League (`lcu/`), automat stanów gry
   (`flow/`), baza SQLite (`db/`), import historii (`sync.rs`), kopia ZIP (`backup.rs`), aktualizacje
   (`update.rs`), zasobnik (`tray.rs`), tryb demo (`demo/`).
-- `docs/` — [design](docs/superpowers/specs/2026-12-22-deja-queue-design.md),
-  [plan](docs/superpowers/plans/2026-12-22-deja-queue-app.md), [notatki o API klienta](docs/lcu-notes.md),
-  [wydanie](docs/release.md), [odbiór wersji](docs/odbior/0.1.0.md).

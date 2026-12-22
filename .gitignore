@@ -3,9 +3,10 @@ Development API Key.txt
 .env
 .env.*
 
-# Dokumenty robocze: podgląd makiet, burza mózgów, projekty i plany superpowers (pliki lokalne)
+# Dokumenty robocze: podgląd makiet, burza mózgów, projekty, plany, notatki, odbiory — wszystko
+# w katalogu docs/ jest lokalne i nie idzie do repozytorium
 .superpowers/
-docs/superpowers/
+/docs/
 
 # Dane aplikacji (baza z meczami, konfiguracja, ikony) — nigdy do repozytorium
 dane/
@@ -16,7 +17,7 @@ node_modules/
 dist/
 dist-ssr/
 target/
-# Programy i dane do lokalnego sprawdzenia aktualizacji (patrz docs/release.md)
+# Programy i dane do lokalnego sprawdzenia aktualizacji (pliki lokalne)
 probe/
 
 # Klucze podpisu aktualizacji i folder CI z sekretami lokalnymi

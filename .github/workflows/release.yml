@@ -3,7 +3,7 @@
 # `latest.json` w Release na GitHubie.
 #
 # Potrzebne sekrety repozytorium (Menedżer poświadczeń nie ma z tym nic wspólnego):
-#   TAURI_SIGNING_PRIVATE_KEY           — treść pliku klucza prywatnego (patrz docs/release.md)
+#   TAURI_SIGNING_PRIVATE_KEY           — treść pliku klucza prywatnego
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  — hasło tego klucza
 
 name: Wydanie
