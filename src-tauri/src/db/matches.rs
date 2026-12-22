@@ -1,0 +1,392 @@
+//! Zapis i odczyt meczów: szkielet, pełny mecz, odczyt rekordu.
+
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+
+use crate::error::AppResult;
+use crate::model::{MatchPlayerRecord, MatchRecord};
+
+const MATCH_COLUMNS: &str = "game_id, account_puuid, created_at_ms, duration_s, queue_id, queue_name, \
+     map_id, owner_team, owner_win, game_version, stats_fetched";
+
+/// Zapisuje szkielet meczu (i konto oraz graczy, których jeszcze nie ma); idempotentny
+/// i nie nadpisuje pól, które już są wypełnione. Drużyny i postacie bierze z nowszej sesji.
+pub fn upsert_skeleton(conn: &Connection, rec: &MatchRecord) -> AppResult<()> {
+    let tx = conn.unchecked_transaction()?;
+    upsert_account(&tx, rec)?;
+    for player in &rec.players {
+        upsert_player(&tx, player, rec.created_at_ms)?;
+    }
+    tx.execute(
+        r#"
+        INSERT INTO "match" (game_id, account_puuid, created_at_ms, duration_s, queue_id, queue_name,
+                             map_id, owner_team, owner_win, game_version, stats_fetched)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0)
+        ON CONFLICT (game_id) DO UPDATE SET
+            duration_s   = coalesce("match".duration_s, excluded.duration_s),
+            owner_win    = coalesce("match".owner_win, excluded.owner_win),
+            game_version = coalesce("match".game_version, excluded.game_version),
+            owner_team   = CASE WHEN "match".stats_fetched = 0 THEN excluded.owner_team ELSE "match".owner_team END
+        "#,
+        params![
+            rec.game_id,
+            rec.account_puuid,
+            rec.created_at_ms,
+            rec.duration_s,
+            rec.queue_id,
+            rec.queue_name,
+            rec.map_id,
+            rec.owner_team,
+            rec.owner_win,
+            rec.game_version,
+        ],
+    )?;
+    for player in &rec.players {
+        write_match_player(&tx, rec.game_id, player)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Zapisuje pełny mecz ze statystykami; ustawia `stats_fetched = 1`
+/// i usuwa występy graczy, którzy ostatecznie nie zagrali w tym meczu.
+pub fn upsert_full(conn: &Connection, rec: &MatchRecord) -> AppResult<()> {
+    let tx = conn.unchecked_transaction()?;
+    upsert_account(&tx, rec)?;
+    for player in &rec.players {
+        upsert_player(&tx, player, rec.created_at_ms)?;
+    }
+    tx.execute(
+        r#"
+        INSERT INTO "match" (game_id, account_puuid, created_at_ms, duration_s, queue_id, queue_name,
+                             map_id, owner_team, owner_win, game_version, stats_fetched)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1)
+        ON CONFLICT (game_id) DO UPDATE SET
+            created_at_ms = excluded.created_at_ms,
+            duration_s    = excluded.duration_s,
+            queue_id      = excluded.queue_id,
+            queue_name    = CASE WHEN excluded.queue_name = '' THEN "match".queue_name ELSE excluded.queue_name END,
+            map_id        = CASE WHEN excluded.map_id = 0 THEN "match".map_id ELSE excluded.map_id END,
+            owner_team    = excluded.owner_team,
+            owner_win     = excluded.owner_win,
+            game_version  = excluded.game_version,
+            stats_fetched = 1
+        "#,
+        params![
+            rec.game_id,
+            rec.account_puuid,
+            rec.created_at_ms,
+            rec.duration_s,
+            rec.queue_id,
+            rec.queue_name,
+            rec.map_id,
+            rec.owner_team,
+            rec.owner_win,
+            rec.game_version,
+        ],
+    )?;
+    tx.execute("DELETE FROM match_player WHERE game_id = ?1", [rec.game_id])?;
+    for player in &rec.players {
+        write_match_player(&tx, rec.game_id, player)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn has_match(conn: &Connection, game_id: i64) -> AppResult<bool> {
+    let exists: bool = conn.query_row(
+        r#"SELECT EXISTS(SELECT 1 FROM "match" WHERE game_id = ?1)"#,
+        [game_id],
+        |row| row.get(0),
+    )?;
+    Ok(exists)
+}
+
+/// Mecz ze statystykami graczy; `game_name` i `tag_line` graczy pochodzą z tabeli `player`.
+pub fn get_match(conn: &Connection, game_id: i64) -> AppResult<Option<MatchRecord>> {
+    let record = conn
+        .query_row(
+            &format!(r#"SELECT {MATCH_COLUMNS} FROM "match" WHERE game_id = ?1"#),
+            [game_id],
+            |row| {
+                Ok(MatchRecord {
+                    game_id: row.get(0)?,
+                    account_puuid: row.get(1)?,
+                    created_at_ms: row.get(2)?,
+                    duration_s: row.get(3)?,
+                    queue_id: row.get(4)?,
+                    queue_name: row.get(5)?,
+                    map_id: row.get(6)?,
+                    owner_team: row.get(7)?,
+                    owner_win: row.get(8)?,
+                    game_version: row.get(9)?,
+                    stats_fetched: row.get::<_, i64>(10)? == 1,
+                    players: Vec::new(),
+                })
+            },
+        )
+        .optional()?;
+    let Some(mut record) = record else {
+        return Ok(None);
+    };
+
+    let mut stmt = conn.prepare(
+        r#"
+        SELECT mp.puuid, p.game_name, p.tag_line, mp.team, mp.is_owner, mp.champion_id,
+               mp.kills, mp.deaths, mp.assists, mp.win, mp.spell1_id, mp.spell2_id,
+               mp.perk0, mp.perk1, mp.perk2, mp.perk3, mp.perk4, mp.perk5,
+               mp.perk_primary_style, mp.perk_sub_style, mp.stats_json
+        FROM match_player mp
+        LEFT JOIN player p ON p.puuid = mp.puuid
+        WHERE mp.game_id = ?1
+        ORDER BY mp.is_owner DESC, mp.team, mp.puuid
+        "#,
+    )?;
+    record.players = stmt
+        .query_map([game_id], |row| {
+            let perks: [Option<i64>; 6] = [
+                row.get(12)?,
+                row.get(13)?,
+                row.get(14)?,
+                row.get(15)?,
+                row.get(16)?,
+                row.get(17)?,
+            ];
+            let perks = perks.map(|slot| slot.unwrap_or(0));
+            Ok(MatchPlayerRecord {
+                puuid: row.get(0)?,
+                game_name: row.get(1)?,
+                tag_line: row.get(2)?,
+                team: row.get(3)?,
+                is_owner: row.get(4)?,
+                champion_id: row.get(5)?,
+                kills: row.get(6)?,
+                deaths: row.get(7)?,
+                assists: row.get(8)?,
+                win: row.get(9)?,
+                spell1_id: row.get(10)?,
+                spell2_id: row.get(11)?,
+                perks: row.get::<_, Option<i64>>(12)?.map(|_| perks),
+                perk_primary_style: row.get(18)?,
+                perk_sub_style: row.get(19)?,
+                stats_json: row.get(20)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Some(record))
+}
+
+fn upsert_account(tx: &Transaction, rec: &MatchRecord) -> AppResult<()> {
+    let owner = rec.players.iter().find(|player| player.is_owner);
+    let name = owner
+        .and_then(|player| player.game_name.as_deref())
+        .unwrap_or("");
+    let tag = owner
+        .and_then(|player| player.tag_line.as_deref())
+        .unwrap_or("");
+    tx.execute(
+        r#"
+        INSERT INTO account (puuid, game_name, tag_line, last_seen_ms) VALUES (?1, ?2, ?3, ?4)
+        ON CONFLICT (puuid) DO UPDATE SET
+            game_name    = CASE WHEN ?2 != '' THEN ?2 ELSE account.game_name END,
+            tag_line     = CASE WHEN ?3 != '' THEN ?3 ELSE account.tag_line END,
+            last_seen_ms = max(account.last_seen_ms, ?4)
+        "#,
+        params![rec.account_puuid, name, tag, rec.created_at_ms],
+    )?;
+    Ok(())
+}
+
+fn upsert_player(tx: &Transaction, player: &MatchPlayerRecord, at_ms: i64) -> AppResult<()> {
+    tx.execute(
+        r#"
+        INSERT INTO player (puuid, game_name, tag_line, first_seen_ms, last_seen_ms)
+        VALUES (?1, ?2, ?3, ?4, ?4)
+        ON CONFLICT (puuid) DO UPDATE SET
+            game_name     = CASE WHEN ?2 != '' THEN ?2 ELSE player.game_name END,
+            tag_line      = CASE WHEN ?3 != '' THEN ?3 ELSE player.tag_line END,
+            first_seen_ms = min(player.first_seen_ms, ?4),
+            last_seen_ms  = max(player.last_seen_ms, ?4)
+        "#,
+        params![
+            player.puuid,
+            player.game_name.as_deref().unwrap_or(""),
+            player.tag_line.as_deref().unwrap_or(""),
+            at_ms,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Występ gracza; statystyki już zapisane nie są nadpisywane (szkielet po pełnym meczu).
+fn write_match_player(tx: &Transaction, game_id: i64, player: &MatchPlayerRecord) -> AppResult<()> {
+    let perks = player.perks.unwrap_or([0; 6]);
+    tx.execute(
+        r#"
+        INSERT INTO match_player (game_id, puuid, team, is_owner, champion_id, kills, deaths, assists,
+                                  win, spell1_id, spell2_id, perk0, perk1, perk2, perk3, perk4, perk5,
+                                  perk_primary_style, perk_sub_style, stats_json)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+        ON CONFLICT (game_id, puuid) DO UPDATE SET
+            team      = excluded.team,
+            is_owner  = excluded.is_owner,
+            champion_id = CASE WHEN match_player.kills IS NULL THEN excluded.champion_id ELSE match_player.champion_id END,
+            kills     = coalesce(match_player.kills, excluded.kills),
+            deaths    = coalesce(match_player.deaths, excluded.deaths),
+            assists   = coalesce(match_player.assists, excluded.assists),
+            win       = coalesce(match_player.win, excluded.win),
+            spell1_id = coalesce(match_player.spell1_id, excluded.spell1_id),
+            spell2_id = coalesce(match_player.spell2_id, excluded.spell2_id),
+            perk0     = coalesce(match_player.perk0, excluded.perk0),
+            perk1     = coalesce(match_player.perk1, excluded.perk1),
+            perk2     = coalesce(match_player.perk2, excluded.perk2),
+            perk3     = coalesce(match_player.perk3, excluded.perk3),
+            perk4     = coalesce(match_player.perk4, excluded.perk4),
+            perk5     = coalesce(match_player.perk5, excluded.perk5),
+            perk_primary_style = coalesce(match_player.perk_primary_style, excluded.perk_primary_style),
+            perk_sub_style     = coalesce(match_player.perk_sub_style, excluded.perk_sub_style),
+            stats_json = coalesce(match_player.stats_json, excluded.stats_json)
+        "#,
+        params![
+            game_id,
+            player.puuid,
+            player.team,
+            player.is_owner,
+            player.champion_id,
+            player.kills,
+            player.deaths,
+            player.assists,
+            player.win,
+            player.spell1_id,
+            player.spell2_id,
+            perks[0],
+            perks[1],
+            perks[2],
+            perks[3],
+            perks[4],
+            perks[5],
+            player.perk_primary_style,
+            player.perk_sub_style,
+            player.stats_json,
+        ],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::open_in_memory;
+    use crate::db::testdata::{OWNER, five_vs_five, five_vs_five_skeleton, record, spec};
+
+    #[test]
+    fn skeleton_then_full_yields_one_row_with_stats() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+
+        upsert_skeleton(&conn, &record(1, 1000, None, &five_vs_five_skeleton())).unwrap();
+        let skeleton = get_match(&conn, 1).unwrap().expect("szkielet");
+        assert!(!skeleton.stats_fetched);
+        assert_eq!(skeleton.players.len(), 10);
+        assert!(skeleton.players.iter().all(|player| player.kills.is_none()));
+        assert_eq!(skeleton.players[1].game_name.as_deref(), Some("Gracz-p1"));
+        assert!(has_match(&conn, 1).unwrap());
+
+        upsert_full(&conn, &record(1, 1000, Some(true), &five_vs_five())).unwrap();
+        let saved = get_match(&conn, 1).unwrap().expect("pełny mecz");
+        assert!(saved.stats_fetched);
+        assert_eq!(
+            (saved.owner_win, saved.duration_s),
+            (Some(true), Some(1500))
+        );
+        assert_eq!(
+            saved
+                .players
+                .iter()
+                .map(|player| player.kills)
+                .collect::<Vec<_>>(),
+            (1..=10).map(Some).collect::<Vec<_>>()
+        );
+        assert_eq!(saved.players[0].perks, Some([0; 6]));
+
+        let rows: i64 = conn
+            .query_row(r#"SELECT count(*) FROM "match""#, [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+        assert!(!has_match(&conn, 2).unwrap());
+        assert!(get_match(&conn, 2).unwrap().is_none());
+    }
+
+    #[test]
+    fn upserting_the_same_match_twice_changes_nothing() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        let full = record(1, 1000, Some(false), &five_vs_five());
+
+        upsert_full(&conn, &full).unwrap();
+        let first = get_match(&conn, 1).unwrap();
+        upsert_full(&conn, &full).unwrap();
+
+        assert_eq!(get_match(&conn, 1).unwrap(), first);
+        let players: i64 = conn
+            .query_row("SELECT count(*) FROM player", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(players, 10);
+        let accounts: i64 = conn
+            .query_row("SELECT count(*) FROM account", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(accounts, 1);
+    }
+
+    #[test]
+    fn skeleton_upsert_does_not_overwrite_filled_fields() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        upsert_full(&conn, &record(1, 1000, Some(true), &five_vs_five())).unwrap();
+        let full = get_match(&conn, 1).unwrap();
+
+        upsert_skeleton(&conn, &record(1, 1000, None, &five_vs_five_skeleton())).unwrap();
+
+        assert_eq!(get_match(&conn, 1).unwrap(), full);
+    }
+
+    #[test]
+    fn skeleton_refresh_updates_champions_and_keeps_player_count() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        upsert_skeleton(&conn, &record(1, 1000, None, &five_vs_five_skeleton())).unwrap();
+
+        let picked = five_vs_five_skeleton()
+            .into_iter()
+            .map(|(puuid, team, is_owner, _, stats)| (puuid, team, is_owner, 99, stats))
+            .collect::<Vec<_>>();
+        upsert_skeleton(&conn, &record(1, 1000, None, &picked)).unwrap();
+
+        let saved = get_match(&conn, 1).unwrap().expect("szkielet");
+        assert_eq!(saved.players.len(), 10);
+        assert!(saved.players.iter().all(|player| player.champion_id == 99));
+    }
+
+    #[test]
+    fn full_match_drops_players_who_did_not_play() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        let with_extra = [
+            spec(OWNER, 100, true, 1),
+            spec("p1", 100, false, 2),
+            spec("gone", 100, false, 3),
+            spec("e1", 200, false, 6),
+        ];
+        upsert_skeleton(&conn, &record(1, 1000, None, &with_extra)).unwrap();
+
+        let final_roster = [
+            spec(OWNER, 100, true, 1),
+            spec("p1", 100, false, 2),
+            spec("e1", 200, false, 6),
+        ];
+        upsert_full(&conn, &record(1, 1000, Some(false), &final_roster)).unwrap();
+
+        let saved = get_match(&conn, 1).unwrap().expect("pełny mecz");
+        assert_eq!(saved.players.len(), 3);
+        assert!(saved.players.iter().all(|player| player.puuid != "gone"));
+    }
+}
