@@ -199,6 +199,32 @@ async fn start(websocket: bool) -> Harness {
     harness
 }
 
+/// Jak [`start`], ale z podanym tokenem — do zasymulowania klienta, który odrzuca poświadczenia.
+/// Nie czeka na połączenie: przy złym tokenie nigdy nie nastąpi.
+async fn start_with_token(token: &str) -> Harness {
+    let mock = MockLcu::start(base_routes()).await;
+    mock.set_phase("Lobby").await;
+    let creds = Arc::new(Mutex::new(Some(Credentials {
+        port: mock.port,
+        token: token.into(),
+    })));
+    let db = Arc::new(open_in_memory().unwrap());
+    let events = Collector::default();
+    let supervisor = Supervisor::new(db.clone(), Arc::new(events.clone()))
+        .with_timing(timing())
+        .with_websocket(true);
+    let source = creds.clone();
+    let task = tokio::spawn(supervisor.run(Arc::new(move || source.lock().unwrap().clone())));
+
+    Harness {
+        mock,
+        creds,
+        events,
+        db,
+        task,
+    }
+}
+
 /// Doprowadza aplikację do ekranu „Koniec gry” nowego meczu (bez pełnego meczu na serwerze).
 async fn reach_postgame(harness: &Harness) {
     harness
@@ -329,6 +355,90 @@ async fn lobby_with_previous_game_does_not_emit_now_for_old_game() {
         .first("now", |now| now["gameId"] == json!(NEW_GAME))
         .await;
     assert_eq!(now["gameId"], json!(NEW_GAME));
+    harness.task.abort();
+}
+
+#[tokio::test]
+async fn client_rejecting_credentials_is_unreachable_until_it_recovers() {
+    let harness = start_with_token("zly-token").await;
+
+    let state = harness
+        .events
+        .first("app-state", |state| {
+            state["problem"]["kind"] == json!("unreachable")
+        })
+        .await;
+    assert_eq!(state["clientConnected"], json!(false));
+    assert_eq!(
+        state["problem"]["text"],
+        json!("Klient League odrzucił poświadczenia")
+    );
+    assert_eq!(harness.events.count("now"), 0);
+
+    *harness.creds.lock().unwrap() = Some(Credentials {
+        port: harness.mock.port,
+        token: harness.mock.token.clone(),
+    });
+    harness
+        .events
+        .first("app-state", |state| {
+            state["clientConnected"] == json!(true) && state["problem"].is_null()
+        })
+        .await;
+    harness.task.abort();
+}
+
+#[tokio::test]
+async fn failed_save_is_reported_and_clears_after_a_successful_write() {
+    let harness = start(true).await;
+    reach_postgame(&harness).await;
+    harness
+        .db
+        .lock()
+        .unwrap()
+        .execute_batch("PRAGMA query_only = ON")
+        .unwrap();
+    harness
+        .mock
+        .set(FULL_MATCH_PATH, full_match_for(NEW_GAME))
+        .await;
+
+    let state = harness
+        .events
+        .first("app-state", |state| {
+            state["problem"]["kind"] == json!("failure")
+        })
+        .await;
+    assert!(
+        state["problem"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("readonly")
+    );
+
+    harness
+        .db
+        .lock()
+        .unwrap()
+        .execute_batch("PRAGMA query_only = OFF")
+        .unwrap();
+    let seen = harness.events.count("app-state");
+    let mut session: serde_json::Value = serde_json::from_slice(&fixture("session.json")).unwrap();
+    session["phase"] = json!("ChampSelect");
+    session["gameData"]["gameId"] = json!(NEW_GAME + 1);
+    harness
+        .mock
+        .set(SESSION_PATH, serde_json::to_vec(&session).unwrap())
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+
+    // Stan „bez problemu” dopiero po zgłoszonym błędzie — wcześniejsze też go nie miały.
+    harness
+        .events
+        .wait("app-state", seen, |state| state["problem"].is_null())
+        .await;
+    wait_saved(&harness.db, NEW_GAME + 1, |record| !record.stats_fetched).await;
+    assert_eq!(harness.events.count("error"), 0);
     harness.task.abort();
 }
 

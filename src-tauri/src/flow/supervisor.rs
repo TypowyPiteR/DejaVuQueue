@@ -14,12 +14,12 @@ use tokio::time::{self, MissedTickBehavior};
 
 use crate::db::Db;
 use crate::db::matches::{get_match, upsert_skeleton};
-use crate::error::{AppError, LcuError};
+use crate::error::{AppError, AppResult, LcuError};
 use crate::lcu::finder::Credentials;
 use crate::lcu::raw::{CurrentSummoner, Summoner};
 use crate::lcu::ws::{LcuEvent, ReconnectPolicy};
 use crate::matches::{Saved, skeleton_from_session};
-use crate::model::{AppState, MatchRecord};
+use crate::model::{AppState, MatchRecord, Problem, ProblemKind};
 use crate::sync::{account_of, backfill_missing};
 
 use super::now::build_now;
@@ -64,6 +64,20 @@ impl Default for Timing {
 /// Kanał, którym komendy interfejsu podają automatu wejścia (np. otwarcie „Historia”).
 pub type InputSender = UnboundedSender<Input>;
 
+/// Zgłaszanie zadań w tle: zdarzenie `error` (komunikat w JSON) trafia do pętli jako wejście
+/// `Problem`, zamiast znikać bez odbiorcy.
+struct FailureReporter(InputSender);
+
+impl Emitter for FailureReporter {
+    fn emit(&self, event: &'static str, payload: &str) {
+        if event == "error" {
+            let text =
+                serde_json::from_str::<String>(payload).unwrap_or_else(|_| payload.to_string());
+            let _ = self.0.send(Input::Problem(text));
+        }
+    }
+}
+
 pub struct Supervisor<S: Source = LiveSource> {
     db: Arc<Db>,
     source: PhantomData<fn() -> S>,
@@ -95,6 +109,8 @@ struct Live<S> {
     stats_tasks: Vec<StatsTask>,
     /// Czy uzupełnianie braków właśnie działa w tle (naraz jedno).
     backfill_running: bool,
+    /// Problem zgłoszony interfejsowi: klient niedostępny albo nieudana operacja.
+    problem: Option<Problem>,
 }
 
 struct StatsTask {
@@ -118,6 +134,7 @@ impl<S> Live<S> {
             last_session_load: None,
             stats_tasks: Vec::new(),
             backfill_running: false,
+            problem: None,
         }
     }
 }
@@ -191,14 +208,36 @@ impl<S: Source> Supervisor<S> {
                 self.idle(&mut receiver, &mut live, tick.tick()).await;
                 continue;
             };
-            let Ok((source, mut events)) =
-                S::open(&creds, self.timing.reconnect, self.websocket).await
-            else {
-                self.idle(&mut receiver, &mut live, tick.tick()).await;
-                continue;
-            };
+            let (source, mut events) =
+                match S::open(&creds, self.timing.reconnect, self.websocket).await {
+                    Ok(opened) => opened,
+                    Err(error) => {
+                        // Proces klienta działa, ale połączenie się nie udaje.
+                        self.set_problem(&mut live, Some(Problem::unreachable(error.to_string())));
+                        self.idle(&mut receiver, &mut live, tick.tick()).await;
+                        continue;
+                    }
+                };
             let polling = events.is_none();
             let source = Arc::new(source);
+
+            // Pierwsze zapytanie jeszcze przed połączeniem: klient, który nie odpowiada albo
+            // odrzuca poświadczenia, jest „niedostępny”, a nie „połączony”.
+            let phase = source.phase().await;
+            if let Err(error) = &phase
+                && client_gone(error)
+            {
+                self.set_problem(&mut live, Some(Problem::unreachable(error.to_string())));
+                self.idle(&mut receiver, &mut live, tick.tick()).await;
+                continue;
+            }
+            if live
+                .problem
+                .as_ref()
+                .is_some_and(|problem| problem.kind == ProblemKind::Unreachable)
+            {
+                self.set_problem(&mut live, None);
+            }
 
             live.connected = true;
             live.creds = Some(creds);
@@ -206,7 +245,7 @@ impl<S: Source> Supervisor<S> {
             live.account = None;
             self.apply(&mut live, Input::Connected).await;
             // Faza może nie wywołać żadnego efektu (np. „Lobby”), a interfejs ma ją znać od razu.
-            if let Ok(phase) = source.phase().await {
+            if let Ok(phase) = phase {
                 self.apply(&mut live, Input::Phase(phase)).await;
                 self.emit_state(&live);
             }
@@ -279,11 +318,51 @@ impl<S: Source> Supervisor<S> {
 
     /// Podaje wejście automatu i wykonuje jego efekty po kolei.
     async fn apply(&self, live: &mut Live<S>, input: Input) {
+        // Zgłoszenie z zadania w tle: błąd działania trafia tylko do stanu, nie do automatu.
+        if let Input::Problem(text) = &input {
+            self.set_problem(live, Some(Problem::failure(text.clone())));
+            return;
+        }
         if matches!(input, Input::BackfillDone) {
             live.backfill_running = false;
         }
+        if matches!(
+            input,
+            Input::BackfillDone | Input::FullMatchSaved(_) | Input::SkeletonSaved(_)
+        ) {
+            self.clear_failure(live);
+        }
         for effect in live.machine.step(input) {
             self.perform(live, effect).await;
+        }
+    }
+
+    /// Zapamiętuje problem i mówi o nim interfejsowi, gdy jest inny niż dotychczasowy.
+    fn set_problem(&self, live: &mut Live<S>, problem: Option<Problem>) {
+        if live.problem != problem {
+            live.problem = problem;
+            self.emit_state(live);
+        }
+    }
+
+    /// Udany zapis meczu albo zakończone uzupełnianie oznacza, że zgłoszony błąd działania
+    /// już nie obowiązuje.
+    fn clear_failure(&self, live: &mut Live<S>) {
+        if live
+            .problem
+            .as_ref()
+            .is_some_and(|problem| problem.kind == ProblemKind::Failure)
+        {
+            self.set_problem(live, None);
+        }
+    }
+
+    /// Wynik zapisu meczu do bazy: błąd staje się problemem, sukces kasuje zgłoszony wcześniej
+    /// błąd działania.
+    fn note_write(&self, live: &mut Live<S>, written: AppResult<()>) {
+        match written {
+            Ok(()) => self.clear_failure(live),
+            Err(error) => self.set_problem(live, Some(Problem::failure(error.to_string()))),
         }
     }
 
@@ -314,9 +393,10 @@ impl<S: Source> Supervisor<S> {
                         .and_then(|conn| upsert_skeleton(&conn, &record));
                     match saved {
                         Ok(()) => {
+                            self.clear_failure(live);
                             let _ = self.input.send(Input::SkeletonSaved(game_id));
                         }
-                        Err(error) => self.emitter.emit("error", &json(&error.to_string())),
+                        Err(error) => self.note_write(live, Err(error)),
                     }
                 }
             }
@@ -356,26 +436,27 @@ impl<S: Source> Supervisor<S> {
         };
         live.backfill_running = true;
         let db = self.db.clone();
-        let emitter = self.emitter.clone();
         let input = self.input.clone();
         let known = live.account.clone();
         tokio::spawn(async move {
             let account = match known {
-                Some(current) => account_of(&current),
-                None => match lcu.current_summoner().await {
-                    Ok(current) => account_of(&current),
-                    Err(error) => {
-                        emitter.emit("error", &json(&error.to_string()));
-                        let _ = input.send(Input::BackfillDone);
-                        return;
-                    }
-                },
+                Some(current) => Ok(account_of(&current)),
+                None => lcu
+                    .current_summoner()
+                    .await
+                    .map(|current| account_of(&current)),
             };
-            let reported = backfill_missing(&lcu, &db, &account, &|_| {}).await;
-            if let Err(error) = reported {
-                emitter.emit("error", &json(&error.to_string()));
-            }
+            // Najpierw koniec uzupełniania, dopiero problem: koniec kasuje zgłoszony wcześniej błąd.
             let _ = input.send(Input::BackfillDone);
+            let reported = match account {
+                Ok(account) => backfill_missing(&lcu, &db, &account, &|_| {})
+                    .await
+                    .map(|_| ()),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = reported {
+                let _ = input.send(Input::Problem(error.to_string()));
+            }
         });
     }
 
@@ -445,9 +526,7 @@ impl<S: Source> Supervisor<S> {
                     .db
                     .lock()
                     .and_then(|conn| upsert_skeleton(&conn, &record));
-                if let Err(error) = saved {
-                    self.emitter.emit("error", &json(&error.to_string()));
-                }
+                self.note_write(live, saved);
             } else {
                 live.skeletons.insert(record.game_id, record);
             }
@@ -467,11 +546,11 @@ impl<S: Source> Supervisor<S> {
             return;
         };
         let db = self.db.clone();
-        let emitter = self.emitter.clone();
         let input = self.input.clone();
         let delays = self.timing.stats_delays.clone();
         let handle = tokio::spawn(async move {
-            let saved = wait_for_stats_with(&lcu, &db, game_id, emitter.as_ref(), &delays).await;
+            let reporter = FailureReporter(input.clone());
+            let saved = wait_for_stats_with(&lcu, &db, game_id, &reporter, &delays).await;
             let done = if saved {
                 Input::FullMatchSaved(game_id)
             } else {
@@ -489,6 +568,7 @@ impl<S: Source> Supervisor<S> {
             view: live.machine.view(),
             setup_done: live.machine.view() != View::Setup,
             demo: self.demo,
+            problem: live.problem.clone(),
         };
         self.emitter.emit("app-state", &json(&state));
     }

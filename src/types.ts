@@ -9,6 +9,15 @@ export interface AppState {
   setupDone: boolean;
   /** Tryb demo — dane przykładowe, nie z prawdziwego klienta League. */
   demo: boolean;
+  /** Problem widoczny, gdy żaden mecz nie jest na ekranie. */
+  problem: Problem | null;
+}
+
+/** Problem zgłoszony przez rdzeń: klient niedostępny albo nieudana operacja. */
+export interface Problem {
+  kind: "unreachable" | "failure";
+  /** Komunikat w języku użytkownika. */
+  text: string;
 }
 
 export interface ChampionCount {
