@@ -19,6 +19,7 @@ const settings: SettingsView = {
   dataDir: "C:\\Gry\\dane",
   setupDone: true,
   language: "pl",
+  wakeOnGame: false,
   version: "0.1.0",
 };
 const player = (puuid: string, isAlly: boolean) => ({

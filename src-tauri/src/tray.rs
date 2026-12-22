@@ -172,6 +172,35 @@ fn run<R: Runtime>(app: &AppHandle<R>, action: TrayAction) {
     }
 }
 
+/// Sygnał bez przejmowania focusa: przycisk okna na pasku zadań miga kilka razy.
+/// Schowane okno zostaje w zasobniku — gracz sam je wywoła, jeśli zechce.
+pub fn signal_window(app: &AppHandle) {
+    use tauri::Manager as _;
+    use windows::Win32::UI::WindowsAndMessaging::{FLASHW_TRAY, FLASHWINFO, FlashWindowEx};
+
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if !window.is_visible().unwrap_or(false) {
+        return;
+    }
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    let flash = FLASHWINFO {
+        cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+        hwnd,
+        dwFlags: FLASHW_TRAY,
+        uCount: 5,
+        dwTimeout: 0,
+    };
+    // Bezpieczne: uchwyt pochodzi od istniejącego okna, struktura ma podany rozmiar,
+    // a funkcja nie czyta nic poza nią.
+    unsafe {
+        let _ = FlashWindowEx(&flash);
+    }
+}
+
 /// Pokazuje okno: przywraca z minimalizacji i daje mu fokus [D10].
 pub fn show_window<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {

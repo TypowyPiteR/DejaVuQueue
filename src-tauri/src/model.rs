@@ -213,6 +213,8 @@ pub struct SettingsView {
     pub setup_done: bool,
     /// Język interfejsu: wybrany w ustawieniach albo język systemu.
     pub language: crate::texts::Lang,
+    /// „Wzbudzanie przy znalezieniu gry”: okno samo się pokazuje i dostaje fokus.
+    pub wake_on_game: bool,
     /// Wersja tego programu.
     pub version: String,
 }

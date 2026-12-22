@@ -822,6 +822,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "windows",
  "winreg",
  "zip",
 ]

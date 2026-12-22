@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
@@ -42,6 +43,10 @@ pub struct Latest {
 /// Kanał do automatu stanów — tędy przyciski interfejsu podają mu wejścia.
 pub struct ToMachine(pub UnboundedSender<Input>);
 
+/// Czy przy znalezieniu gry okno ma się pokazać i dostać fokus (ustawienie „Wzbudzanie
+/// przy znalezieniu gry”); wspólne dla polecenia ustawień i automatu, bo zmienia się w trakcie.
+pub struct WakeOnGame(pub Arc<AtomicBool>);
+
 /// Ustawienia aplikacji i stan pierwszego uruchomienia.
 #[tauri::command]
 pub fn get_settings() -> AppResult<SettingsView> {
@@ -56,6 +61,7 @@ pub fn set_settings(
     autostart: Option<bool>,
     check_updates: Option<bool>,
     language: Option<String>,
+    wake_on_game: Option<bool>,
 ) -> AppResult<SettingsView> {
     let data_dir = config::active_data_dir()?;
     let mut cfg = Config::load(&data_dir)?;
@@ -69,6 +75,12 @@ pub fn set_settings(
     }
     if let Some(value) = &language {
         cfg.language = Some(parse_lang(value)?);
+    }
+    if let Some(value) = wake_on_game {
+        cfg.wake_on_game = value;
+        if let Some(flag) = app.try_state::<WakeOnGame>() {
+            flag.0.store(value, AtomicOrdering::Relaxed);
+        }
     }
     cfg.save(&data_dir)?;
     if was_autostart != cfg.autostart && !crate::demo::enabled() {
@@ -410,6 +422,7 @@ fn settings_view() -> AppResult<SettingsView> {
         data_dir: data_dir.to_string_lossy().into_owned(),
         setup_done: cfg.setup_done,
         language: cfg.lang(),
+        wake_on_game: cfg.wake_on_game,
         version: crate::VERSION.to_string(),
     })
 }

@@ -172,6 +172,7 @@
       },
       "autostart": "Launch at system startup",
       "checkUpdates": "Check for updates automatically",
+      "wakeOnGame": "Wake up when a game is found",
       "changeFolder": "Change…",
       "moving": "Moving…",
       "openFolder": "Open folder",

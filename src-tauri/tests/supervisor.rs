@@ -4,6 +4,7 @@
 mod mock_lcu;
 
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -154,6 +155,8 @@ struct Harness {
     creds: Arc<Mutex<Option<Credentials>>>,
     events: Collector,
     db: Arc<Db>,
+    /// Ustawienie „Wzbudzanie przy znalezieniu gry” — domyślnie wyłączone.
+    wake: Arc<AtomicBool>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -179,9 +182,11 @@ async fn start(websocket: bool) -> Harness {
     })));
     let db = Arc::new(open_in_memory().unwrap());
     let events = Collector::default();
+    let wake = Arc::new(AtomicBool::new(false));
     let supervisor = Supervisor::new(db.clone(), Arc::new(events.clone()))
         .with_timing(timing())
-        .with_websocket(websocket);
+        .with_websocket(websocket)
+        .with_wake_on_game(wake.clone());
     let source = creds.clone();
     let task = tokio::spawn(supervisor.run(Arc::new(move || source.lock().unwrap().clone())));
 
@@ -190,6 +195,7 @@ async fn start(websocket: bool) -> Harness {
         creds,
         events,
         db,
+        wake,
         task,
     };
     harness
@@ -210,9 +216,11 @@ async fn start_with_token(token: &str) -> Harness {
     })));
     let db = Arc::new(open_in_memory().unwrap());
     let events = Collector::default();
+    let wake = Arc::new(AtomicBool::new(false));
     let supervisor = Supervisor::new(db.clone(), Arc::new(events.clone()))
         .with_timing(timing())
-        .with_websocket(true);
+        .with_websocket(true)
+        .with_wake_on_game(wake.clone());
     let source = creds.clone();
     let task = tokio::spawn(supervisor.run(Arc::new(move || source.lock().unwrap().clone())));
 
@@ -221,6 +229,7 @@ async fn start_with_token(token: &str) -> Harness {
         creds,
         events,
         db,
+        wake,
         task,
     }
 }
@@ -319,7 +328,9 @@ async fn champ_select_new_game_emits_now_with_nine_players() {
         .await;
     assert_eq!(state["clientConnected"], json!(true));
     assert_eq!(state["phase"], "ChampSelect");
-    assert_eq!(harness.events.count("show-window"), 1);
+    // Domyślnie gra znaleziona nie podnosi okna: tylko sygnał bez przejmowania focusa.
+    assert_eq!(harness.events.count("game-found"), 1);
+    assert_eq!(harness.events.count("show-window"), 0);
     let skeleton = saved(&harness.db, NEW_GAME).expect("szkielet");
     assert_eq!(skeleton.players.len(), 10);
     assert!(!skeleton.stats_fetched);
@@ -335,6 +346,7 @@ async fn lobby_with_previous_game_does_not_emit_now_for_old_game() {
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     assert_eq!(harness.events.count("now"), 0);
+    assert_eq!(harness.events.count("game-found"), 0);
     assert_eq!(harness.events.count("show-window"), 0);
     let shown = harness
         .events
@@ -609,13 +621,33 @@ async fn picks_arriving_in_champ_select_reach_the_now_view() {
         .await;
     // Wczesniejsze wybory nie znikają.
     assert_eq!(picked["me"]["championId"], json!(64));
-    // Ten sam mecz: okno nie wyskakuje drugi raz, a szkielet w bazie ma wybrane postacie.
-    assert_eq!(harness.events.count("show-window"), 1);
+    // Ten sam mecz: sygnał nie powtarza się, a szkielet w bazie ma wybrane postacie.
+    assert_eq!(harness.events.count("game-found"), 1);
     let saved = wait_saved(&harness.db, NEW_GAME, |record| {
         record.players[0].champion_id == 64
     })
     .await;
     assert!(!saved.stats_fetched);
+    harness.task.abort();
+}
+
+#[tokio::test]
+async fn wake_setting_raises_the_window_when_a_game_is_found() {
+    let harness = start(true).await;
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    harness
+        .wake
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    harness.mock.set_phase("ChampSelect").await;
+    harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+    assert_eq!(harness.events.count("show-window"), 1);
+    assert_eq!(harness.events.count("game-found"), 0);
     harness.task.abort();
 }
 

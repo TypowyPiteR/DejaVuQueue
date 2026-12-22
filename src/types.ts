@@ -220,6 +220,8 @@ export interface SettingsView {
   setupDone: boolean;
   /** Język interfejsu: wybrany w ustawieniach albo język systemu. */
   language: Lang;
+  /** „Wzbudzanie przy znalezieniu gry”: okno samo się pokazuje i dostaje fokus. */
+  wakeOnGame: boolean;
   /** Wersja tego programu. */
   version: string;
 }

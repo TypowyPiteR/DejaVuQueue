@@ -188,6 +188,7 @@
       },
       "autostart": "Uruchamiaj przy starcie systemu",
       "checkUpdates": "Automatyczne sprawdzanie aktualizacji",
+      "wakeOnGame": "Wzbudzanie przy znalezieniu gry",
       "changeFolder": "Zmień…",
       "moving": "Przenoszenie…",
       "openFolder": "Otwórz folder",

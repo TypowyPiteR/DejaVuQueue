@@ -35,11 +35,17 @@ export const api = {
   // Ustawienia i pierwsze uruchomienie.
   getSettings: () => invoke<SettingsView>("get_settings"),
   /** Zmienia podane ustawienia; niepodane zostają bez zmian. */
-  setSettings: (changes: { autostart?: boolean; checkUpdates?: boolean; language?: Lang }) =>
+  setSettings: (changes: {
+    autostart?: boolean;
+    checkUpdates?: boolean;
+    language?: Lang;
+    wakeOnGame?: boolean;
+  }) =>
     invoke<SettingsView>("set_settings", {
       autostart: changes.autostart ?? null,
       checkUpdates: changes.checkUpdates ?? null,
       language: changes.language ?? null,
+      wakeOnGame: changes.wakeOnGame ?? null,
     }),
   /** Okno wyboru folderu; `null`, gdy użytkownik je zamknął. */
   chooseDataDir: () => invoke<string | null>("choose_data_dir"),

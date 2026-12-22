@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -87,6 +88,8 @@ pub struct Supervisor<S: Source = LiveSource> {
     timing: Timing,
     websocket: bool,
     setup_done: bool,
+    /// Ustawienie „Wzbudzanie przy znalezieniu gry”: czy okno ma się pokazać i dostać fokus.
+    wake_on_game: Arc<AtomicBool>,
     input: UnboundedSender<Input>,
     receiver: UnboundedReceiver<Input>,
 }
@@ -158,6 +161,7 @@ impl<S: Source> Supervisor<S> {
             timing: Timing::default(),
             websocket: true,
             setup_done: true,
+            wake_on_game: Arc::new(AtomicBool::new(false)),
             input,
             receiver,
         }
@@ -176,6 +180,13 @@ impl<S: Source> Supervisor<S> {
 
     pub fn with_setup_done(mut self, done: bool) -> Self {
         self.setup_done = done;
+        self
+    }
+
+    /// Podaje ustawienie „Wzbudzanie przy znalezieniu gry”; wspólne z poleceniem ustawień,
+    /// bo da się je zmienić w trakcie działania.
+    pub fn with_wake_on_game(mut self, wake: Arc<AtomicBool>) -> Self {
+        self.wake_on_game = wake;
         self
     }
 
@@ -392,7 +403,13 @@ impl<S: Source> Supervisor<S> {
                     View::Setup | View::History => {}
                 }
             }
-            Effect::ShowWindow => self.emitter.emit("show-window", "{}"),
+            Effect::GameFound => {
+                // Domyślnie gra znaleziona nie przejmuje focusa [zgłoszenie 6, pkt 14].
+                let wake = self.wake_on_game.load(Ordering::Relaxed);
+                if let Some(event) = found_event(wake, self.demo) {
+                    self.emitter.emit(event, "{}");
+                }
+            }
             Effect::ForgetGame(game_id) => {
                 let forgotten = self
                     .db
@@ -674,6 +691,17 @@ fn unreachable_text(error: &AppError) -> String {
     }
 }
 
+/// Zdarzenie dla okna, gdy znajdzie się nowy mecz do zapisania: `show-window` podnosi okno
+/// i daje mu fokus (ustawienie „Wzbudzanie przy znalezieniu gry”), `game-found` tylko sygnalizuje
+/// grę, nie przejmując focusa. W trybie demo okno już jest widoczne — nic się nie dzieje.
+pub fn found_event(wake: bool, demo: bool) -> Option<&'static str> {
+    match (demo, wake) {
+        (true, _) => None,
+        (false, true) => Some("show-window"),
+        (false, false) => Some("game-found"),
+    }
+}
+
 /// Czy błąd oznacza, że klient przestał odpowiadać.
 fn client_gone(error: &AppError) -> bool {
     matches!(
@@ -684,4 +712,17 @@ fn client_gone(error: &AppError) -> bool {
 
 fn json<T: Serialize>(value: &T) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::found_event;
+
+    #[test]
+    fn a_found_game_raises_the_window_only_when_waking_is_on() {
+        assert_eq!(found_event(false, false), Some("game-found"));
+        assert_eq!(found_event(true, false), Some("show-window"));
+        assert_eq!(found_event(false, true), None);
+        assert_eq!(found_event(true, true), None);
+    }
 }
