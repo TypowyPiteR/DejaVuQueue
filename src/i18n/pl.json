@@ -175,6 +175,7 @@
       "restoreBackup": "Poprzednia baza: {{backup}}",
       "group": {
         "startup": "Uruchamianie",
+        "language": "Język",
         "data": "Dane",
         "updates": "Aktualizacje"
       },

@@ -69,7 +69,7 @@ export function usedKeys(sources) {
 }
 
 /** Teksty, które wolno mieć na stałe: nazwa programu i znacznik niepodlegający tłumaczeniu. */
-const ALLOWED_LITERALS = new Set(["Déjà Queue", "K/D/A"]);
+const ALLOWED_LITERALS = new Set(["Déjà Queue", "K/D/A", "Polski", "English"]);
 /** Atrybuty, których wartość zawsze widzi użytkownik. */
 const TEXT_ATTRIBUTES = ["title", "aria-label", "placeholder", "alt", "label", "data-tip"];
 

@@ -185,6 +185,23 @@ describe("Settings", () => {
     expect(await screen.findByText("D:\\Dane DejaVuQueue")).toBeInTheDocument();
   });
 
+  it("język da się przełączyć, a zmiana trafia do rdzenia i do dokumentu", async () => {
+    const i18n = (await import("../i18n")).default;
+    render(<Settings onClose={onClose} />);
+    expect(await screen.findByRole("radio", { name: "Polski" })).toBeChecked();
+    expect(screen.queryByRole("radio", { name: "English" })).not.toBeChecked();
+
+    await userEvent.click(screen.getByRole("radio", { name: "English" }));
+
+    expect(setSettings).toHaveBeenCalledWith({ language: "en" });
+    await waitFor(() => expect(i18n.language).toBe("en"));
+    expect(document.documentElement.lang).toBe("en");
+    expect(await screen.findByRole("heading", { name: "Data" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "English" })).toBeChecked();
+    await i18n.changeLanguage("pl");
+    document.documentElement.lang = "pl";
+  });
+
   it("Esc zamyka ustawienia", async () => {
     render(<Settings onClose={onClose} />);
     await screen.findByRole("switch", { name: "Uruchamiaj przy starcie systemu" });
@@ -199,7 +216,7 @@ describe("Settings", () => {
     await screen.findByRole("switch", { name: "Uruchamiaj przy starcie systemu" });
 
     const headings = within(panel()).getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
-    expect(headings).toEqual(["Uruchamianie", "Dane", "Aktualizacje"]);
+    expect(headings).toEqual(["Uruchamianie", "Język", "Dane", "Aktualizacje"]);
     const data = within(panel()).getByRole("heading", { name: "Dane" }).closest("section");
     expect(within(data as HTMLElement).getByRole("button", { name: "Zmień…" })).toBeInTheDocument();
     expect(within(data as HTMLElement).getByRole("button", { name: "Usuń wszystkie dane" })).toBeInTheDocument();
