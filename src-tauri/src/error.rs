@@ -89,6 +89,13 @@ impl fmt::Display for AppError {
     }
 }
 
+/// Interfejs dostaje sam komunikat błędu, nie jego wewnętrzną budowę.
+impl serde::Serialize for AppError {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
 impl std::error::Error for LcuError {}
 
 impl std::error::Error for AppError {

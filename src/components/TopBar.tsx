@@ -1,0 +1,54 @@
+// Własny pasek górny okna: znak i nazwa | przycisk „Historia” | przyciski okna.
+
+import type { View } from "../types";
+import { IconClose, IconHistory, IconMax, IconMin } from "./ui/Icons";
+
+export function TopBar({
+  view,
+  clientConnected,
+  onToggleHistory,
+  onMinimize,
+  onToggleMaximize,
+  onClose,
+}: {
+  view: View;
+  clientConnected: boolean;
+  onToggleHistory: () => void;
+  onMinimize: () => void;
+  onToggleMaximize: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <div className="dqtopbar" data-tauri-drag-region>
+      <div className="dqbrand" data-tauri-drag-region>
+        <span className="dqmark" data-tauri-drag-region />
+        <span data-tauri-drag-region>Déjà Queue</span>
+        <span
+          role="status"
+          className="dqdot"
+          data-connected={clientConnected}
+          title={clientConnected ? "Klient League: połączony" : "Klient League nie jest uruchomiony"}
+        />
+      </div>
+      <div className="dqright">
+        <button
+          type="button"
+          className={`dqhist${view === "history" ? " on" : ""}`}
+          onClick={onToggleHistory}
+        >
+          <IconHistory />
+          <span>Historia</span>
+        </button>
+        <button type="button" className="dqctl" aria-label="Minimalizuj" title="Minimalizuj" onClick={onMinimize}>
+          <IconMin />
+        </button>
+        <button type="button" className="dqctl" aria-label="Maksymalizuj" title="Maksymalizuj" onClick={onToggleMaximize}>
+          <IconMax />
+        </button>
+        <button type="button" className="dqctl dqclose" aria-label="Zamknij" title="Zamknij" onClick={onClose}>
+          <IconClose />
+        </button>
+      </div>
+    </div>
+  );
+}

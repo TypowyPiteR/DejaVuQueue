@@ -183,6 +183,8 @@ pub struct NowPlayer {
     pub summary: Option<Summary>,
     pub last_match: Option<MatchLine>,
     pub latest_note: Option<String>,
+    /// Ostatnie wspólne mecze ze statystykami, od najnowszego (dymek karty).
+    pub recent_matches: Vec<MatchLine>,
 }
 
 #[cfg(test)]

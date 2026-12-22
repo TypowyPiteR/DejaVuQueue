@@ -1,0 +1,198 @@
+/* Ramka okna, pasek górny i fundamenty wyglądu — z symulacji okna (build-window.mjs). */
+
+:root {
+  --line: #22324a;
+  --muted: #8c9bb0;
+  --gold: #c89b3c;
+  --blue: #4aa3f0;
+  --red: #e3556a;
+  --win: #4ecb71;
+  --bg: #0b1119;
+  --card: #16222f;
+  --field: #0f1823;
+  --text: #e9edf3;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+/* Okno bez systemowej ramki (prefiks dq- — bez kolizji z klasami ekranów). */
+.dqwin {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+/* Własny pasek górny: znak i nazwa | przycisk „Historia” | przyciski okna */
+.dqtopbar {
+  flex: none;
+  height: 44px;
+  display: flex;
+  align-items: stretch;
+  background: #0f1621;
+  border-bottom: 1px solid var(--line);
+  user-select: none;
+}
+
+.dqbrand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding-left: 18px;
+  color: var(--gold);
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.dqmark {
+  position: relative;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  border: 2px solid var(--gold);
+  border-radius: 50%;
+}
+
+.dqmark::after {
+  content: "";
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  width: 8px;
+  height: 2px;
+  background: var(--gold);
+  transform: rotate(-45deg);
+}
+
+/* Stan połączenia z klientem League: zielona kropka — połączony, szara — klient nie działa [D13] */
+.dqdot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-left: -4px;
+  background: #55606f;
+  transition: background-color 0.2s ease;
+}
+
+.dqdot[data-connected="true"] {
+  background: var(--win);
+  box-shadow: 0 0 6px rgba(78, 203, 113, 0.55);
+}
+
+.dqright {
+  margin-left: auto;
+  display: flex;
+  align-items: stretch;
+}
+
+.dqhist {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 18px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  border-bottom: 2px solid transparent;
+  transition:
+    color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.dqhist svg {
+  width: 15px;
+  height: 15px;
+}
+
+.dqhist:hover {
+  color: var(--text);
+}
+
+.dqhist.on {
+  color: #e6c57a;
+  border-bottom-color: var(--gold);
+}
+
+.dqctl {
+  width: 46px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.dqctl:hover {
+  background: #16222f;
+  color: var(--text);
+}
+
+.dqctl.dqclose:hover {
+  background: #c42b1c;
+  color: #ffffff;
+}
+
+.dqctl svg {
+  width: 12px;
+  height: 12px;
+}
+
+.dqcontent {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.dqcontent > .app {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Ekran-zastępca do czasu powstania właściwego. */
+.ph {
+  padding: 48px;
+  color: var(--muted);
+}
+
+.ph h1 {
+  color: var(--text);
+  font-size: 22px;
+  margin-bottom: 10px;
+}

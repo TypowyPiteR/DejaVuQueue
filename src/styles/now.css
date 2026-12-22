@@ -1,0 +1,566 @@
+/* Ekran „Teraz” — ciemny motyw jak klient gry, całość na wysokość jednego ekranu.
+   Przeniesione z makiety now-layout-v23.html (zakres .wd → .now). */
+
+.now {
+  background: var(--bg);
+  color: var(--text);
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  padding: 12px 20px;
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+.now .cols {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  width: 100%;
+  max-width: 1600px;
+  margin: 0 auto;
+}
+
+.now .col {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.now .coltitle {
+  flex: none;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 0 0 6px 7px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 7px;
+}
+
+.now .col.with .coltitle {
+  color: var(--blue);
+}
+
+.now .col.vs .coltitle {
+  color: var(--red);
+}
+
+/* Spoczynek [D19]: tytuły kolumn i jedna wyśrodkowana linijka. */
+.now .idleline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  text-align: center;
+  color: var(--muted);
+  font-size: 15px;
+}
+
+/* Karta osoby — wszystkie karty tej samej wysokości */
+.now .pcard {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  border: 1px solid #1f2d40;
+  border-radius: 10px;
+  padding: 8px 12px;
+  margin-bottom: 6px;
+  overflow: visible;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.now .pcard:last-child {
+  margin-bottom: 0;
+}
+
+.now .pcard:hover {
+  border-color: #34507a;
+  background: #172534;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
+  z-index: 20;
+}
+
+.now .pcard.center {
+  justify-content: center;
+  align-items: center;
+}
+
+.now .pcard.center .head {
+  justify-content: center;
+}
+
+.now .head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.now .champ,
+.now .mini {
+  position: relative;
+  display: inline-block;
+  border-radius: 50%;
+  flex: none;
+  background: #1d2b3d;
+  border: 1px solid var(--line);
+  overflow: hidden;
+  isolation: isolate;
+  z-index: 0;
+}
+
+.now .champ {
+  width: clamp(34px, 3.6vh, 48px);
+  height: clamp(34px, 3.6vh, 48px);
+}
+
+.now .mini {
+  width: clamp(22px, 2.4vh, 32px);
+  height: clamp(22px, 2.4vh, 32px);
+  margin-right: 6px;
+  border: 0;
+}
+
+.now .champ::before,
+.now .mini::before {
+  content: attr(data-k);
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 12px;
+}
+
+/* Zdjęcie powiększone o 8% w okręgu, żeby okrąg wycinał w zdjęciu i nie prześwitywała ciemna szczelina. */
+.now .champ img,
+.now .mini img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scale(1.08);
+  transform-origin: center;
+  transition: transform 0.2s ease;
+}
+
+.now .pcard:hover .champ img {
+  transform: scale(1.14);
+}
+
+.now .name {
+  font-size: clamp(16px, 1.6vh, 21px);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.now .me {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 10px;
+}
+
+.now .note {
+  margin-left: auto;
+  max-width: 55%;
+  padding-left: 12px;
+  color: #e6c57a;
+  font-style: italic;
+  font-size: clamp(13px, 1.3vh, 17px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Dwa rzędy: Ogółem (góra) i Ostatni mecz (dół), każdy z własną ikoną z lewej; napis w dymku po najechaniu */
+.now .rows {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 9px;
+}
+
+.now .row {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 32px 1fr;
+  gap: 8px;
+}
+
+.now .rowtag {
+  position: relative;
+  align-self: center;
+  justify-self: start;
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  border: 1px solid #2a3b52;
+  border-radius: 50%;
+  background: var(--field);
+  transition:
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.now .row.last .rowtag {
+  color: #e6c57a;
+  border-color: rgba(200, 155, 60, 0.55);
+  background: rgba(200, 155, 60, 0.08);
+}
+
+.now .rowtag svg {
+  width: 15px;
+  height: 15px;
+}
+
+.now .rowtag::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  background: rgba(3, 8, 14, 0.97);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 9px;
+  border-radius: 5px;
+  border: 1px solid #2a3b52;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+  z-index: 30;
+}
+
+.now .row.last .rowtag::after {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+.now .rowtag:hover::after {
+  opacity: 1;
+}
+
+.now .rowtag:hover {
+  border-color: #34507a;
+  color: #b9c6d8;
+}
+
+.now .row.last .rowtag:hover {
+  border-color: var(--gold);
+  color: #f0d48f;
+}
+
+.now .row .cells {
+  display: grid;
+  grid-template-columns: repeat(12, 1fr);
+  gap: 6px;
+  min-height: 0;
+}
+
+.now .cell {
+  position: relative;
+  grid-column: span 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--field);
+  border-radius: 7px;
+  padding: 3px 6px;
+  min-width: 0;
+  min-height: 0;
+  transition: background-color 0.15s ease;
+}
+
+/* Pole po najechaniu jaśnieje, ale zostaje ciemniejsze od najechanej karty (#172534), żeby się z nią nie zlewało. */
+.now .cell:hover {
+  background: #152231;
+}
+
+/* Korekta optyczna z pomiaru pikseli: środek narysowanych liter ma pokrywać się ze środkiem pola. */
+.now .val {
+  font-size: clamp(16px, 1.7vh, 22px);
+  font-weight: 700;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.now .val.duo {
+  padding-bottom: 0.235em;
+}
+
+.now .val.small {
+  font-size: clamp(14px, 1.4vh, 18px);
+  line-height: 1.2;
+  display: flex;
+  align-items: center;
+  padding-top: 0.17em;
+}
+
+.now .val.small.kda {
+  padding-bottom: 0.14em;
+}
+
+.now .b {
+  color: var(--blue);
+}
+
+.now .r {
+  color: var(--red);
+}
+
+.now .g {
+  color: var(--win);
+}
+
+.now .chip {
+  display: inline-block;
+  font-size: clamp(12px, 1.2vh, 15px);
+  font-weight: 700;
+  border-radius: 5px;
+  padding: 0 8px 0.05em;
+  line-height: 1.6;
+  white-space: nowrap;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  transition: filter 0.15s ease;
+}
+
+.now .chip.with {
+  color: var(--blue);
+  background: rgba(74, 163, 240, 0.14);
+}
+
+.now .chip.vs {
+  color: var(--red);
+  background: rgba(227, 85, 106, 0.14);
+}
+
+.now .chip.win {
+  color: var(--win);
+  background: rgba(78, 203, 113, 0.14);
+}
+
+.now .chip.loss {
+  color: var(--red);
+  background: rgba(227, 85, 106, 0.14);
+}
+
+.now .chip:hover {
+  filter: brightness(1.18);
+}
+
+/* Etykieta pola — dopiero po najechaniu; przy krawędziach wyrównana do krawędzi karty, żeby nie wychodzić poza ekran */
+.now .cell::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 6px);
+  transform: translateX(-50%);
+  background: rgba(3, 8, 14, 0.97);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 9px;
+  border-radius: 5px;
+  border: 1px solid #2a3b52;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+  z-index: 30;
+}
+
+.now .cell:hover::after {
+  opacity: 1;
+}
+
+.now .row.last .cell::after {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+.now .cell.el::after {
+  left: -1px;
+  transform: none;
+}
+
+.now .cell.er::after {
+  right: -1px;
+  left: auto;
+  transform: none;
+}
+
+/* Dymek ze szczegółami — po najechaniu na kartę */
+.now .tip {
+  position: absolute;
+  top: -1px;
+  left: calc(100% + 12px);
+  width: 600px;
+  max-width: 96vw;
+  background: #0d1520;
+  border: 1px solid #34507a;
+  border-radius: 10px;
+  padding: 12px 14px;
+  z-index: 25;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+  text-align: left;
+}
+
+.now .pcard.tip-left .tip {
+  left: auto;
+  right: calc(100% + 12px);
+}
+
+.now .pcard.tip-up .tip {
+  top: auto;
+  bottom: -1px;
+}
+
+.now .pcard:hover .tip {
+  opacity: 1;
+}
+
+.now .tip-h {
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.now .tip-h span {
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 12px;
+  margin-left: 8px;
+}
+
+.now .tip-note {
+  margin-top: 7px;
+  border-left: 3px solid var(--gold);
+  padding: 3px 9px;
+  background: rgba(200, 155, 60, 0.08);
+  color: #e6c57a;
+  font-style: italic;
+  font-size: 13px;
+}
+
+.now .m {
+  margin-top: 10px;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+
+.now .m-row {
+  display: grid;
+  grid-template-columns: 104px 104px 108px 104px 1fr;
+  align-items: center;
+  justify-items: center;
+  gap: 6px;
+  padding: 5px 0;
+  font-size: 13px;
+}
+
+.now .m-row + .m-row {
+  border-top: 1px solid #18253a;
+}
+
+.now .m-row > .chip {
+  justify-self: center;
+}
+
+.now .m-when {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.now .m-kda {
+  font-weight: 700;
+}
+
+.now .m-champ {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+/* Znacznik K/D/A przy wyniku gracza; dolny rząd pól ma cztery równe kolumny, żeby się zmieścił */
+.now .tag {
+  display: inline-block;
+  flex: none;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 14px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 5px;
+}
+
+.now .val.kda,
+.now .m-kda {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Wąskie okno (poniżej 1320 px): jedna kolumna — Sojusznicy, niżej Przeciwnicy; karty pełnej szerokości, przewijanie w pionie */
+@media (max-width: 1320px) {
+  .dqcontent {
+    overflow-y: auto;
+  }
+
+  .now {
+    height: auto;
+    min-height: 100%;
+  }
+
+  .now .cols {
+    flex: none;
+    grid-template-columns: 1fr;
+  }
+
+  .now .col.vs {
+    margin-top: 14px;
+  }
+
+  .now .pcard {
+    flex: none;
+    min-height: clamp(170px, 17vh, 240px);
+  }
+
+  .now .pcard .tip,
+  .now .pcard.tip-left .tip,
+  .now .pcard.tip-up .tip {
+    top: calc(100% + 8px);
+    bottom: auto;
+    left: 0;
+    right: auto;
+  }
+}

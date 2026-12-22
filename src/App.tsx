@@ -1,51 +1,65 @@
-import { useState } from "react";
-import reactLogo from "./assets/react.svg";
-import { invoke } from "@tauri-apps/api/core";
-import "./App.css";
+import { useEffect, useState } from "react";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { api } from "./api";
+import { Now } from "./components/Now";
+import { TopBar } from "./components/TopBar";
+import type { AppState, NowView, View } from "./types";
+import "./styles/base.css";
+import "./styles/now.css";
 
-function App() {
-  const [greetMsg, setGreetMsg] = useState("");
-  const [name, setName] = useState("");
+export default function App() {
+  const [appState, setAppState] = useState<AppState | null>(null);
+  const [now, setNow] = useState<NowView | null>(null);
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    setGreetMsg(await invoke("greet", { name }));
-  }
+  useEffect(() => {
+    let disposed = false;
+    const unlisteners: UnlistenFn[] = [];
+    const keep = (unlisten: UnlistenFn) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlisteners.push(unlisten);
+      }
+    };
+    api.onAppState(setAppState).then(keep);
+    api.onNow(setNow).then(keep);
+    // Stan sprzed subskrypcji — zdarzenia mogły przyjść przed uruchomieniem interfejsu.
+    api.getAppState().then((state) => setAppState((current) => current ?? state));
+    api.getNow().then((view) => setNow((current) => current ?? view));
+    return () => {
+      disposed = true;
+      unlisteners.forEach((unlisten) => unlisten());
+    };
+  }, []);
+
+  const view: View = appState?.view ?? "now";
 
   return (
-    <main className="container">
-      <h1>Welcome to Tauri + React</h1>
-
-      <div className="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/vite.svg" className="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" className="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
+    <div className="dqwin">
+      <TopBar
+        view={view}
+        clientConnected={appState?.clientConnected ?? false}
+        onToggleHistory={() => (view === "history" ? api.closeHistory() : api.openHistory())}
+        onMinimize={api.minimize}
+        onToggleMaximize={api.toggleMaximize}
+        onClose={api.hideWindow}
+      />
+      <div className="dqcontent">
+        {view === "now" && <Now view={now} clientConnected={appState?.clientConnected ?? false} />}
+        {view === "history" && <Placeholder title="Historia" />}
+        {view === "postgame" && <Placeholder title="Koniec gry" />}
+        {view === "setup" && <Placeholder title="Pierwsze uruchomienie" />}
       </div>
-      <p>Click on the Tauri, Vite, and React logos to learn more.</p>
-
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          greet();
-        }}
-      >
-        <input
-          id="greet-input"
-          onChange={(e) => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
-        />
-        <button type="submit">Greet</button>
-      </form>
-      <p>{greetMsg}</p>
-    </main>
+    </div>
   );
 }
 
-export default App;
+/** Ekran, który powstaje w jednym z kolejnych zadań. */
+function Placeholder({ title }: { title: string }) {
+  return (
+    <div className="app ph">
+      <h1>{title}</h1>
+      <p>Ten ekran powstaje w kolejnym kroku budowy.</p>
+    </div>
+  );
+}

@@ -1,0 +1,43 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import type { View } from "../types";
+import { TopBar } from "./TopBar";
+
+function renderBar(view: View, clientConnected: boolean, onToggleHistory = vi.fn()) {
+  const actions = { onMinimize: vi.fn(), onToggleMaximize: vi.fn(), onClose: vi.fn() };
+  render(<TopBar view={view} clientConnected={clientConnected} onToggleHistory={onToggleHistory} {...actions} />);
+  return { actions, onToggleHistory };
+}
+
+describe("TopBar", () => {
+  it("pokazuje stan połączenia z klientem", () => {
+    const { rerender } = render(<TopBar view="now" clientConnected onToggleHistory={vi.fn()} onMinimize={vi.fn()} onToggleMaximize={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByRole("status")).toHaveAttribute("data-connected", "true");
+
+    rerender(<TopBar view="now" clientConnected={false} onToggleHistory={vi.fn()} onMinimize={vi.fn()} onToggleMaximize={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByRole("status")).toHaveAttribute("data-connected", "false");
+    expect(screen.getByRole("status")).toHaveAttribute("title", "Klient League nie jest uruchomiony");
+  });
+
+  it("przycisk „Historia” przełącza widok", async () => {
+    const { onToggleHistory } = renderBar("now", true);
+    await userEvent.click(screen.getByRole("button", { name: "Historia" }));
+    expect(onToggleHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it("podświetla przycisk, gdy „Historia” jest otwarta", () => {
+    renderBar("history", true);
+    expect(screen.getByRole("button", { name: "Historia" })).toHaveClass("on");
+  });
+
+  it("ikony okna wołają podane akcje", async () => {
+    const { actions } = renderBar("now", true);
+    await userEvent.click(screen.getByRole("button", { name: "Minimalizuj" }));
+    await userEvent.click(screen.getByRole("button", { name: "Maksymalizuj" }));
+    await userEvent.click(screen.getByRole("button", { name: "Zamknij" }));
+    expect(actions.onMinimize).toHaveBeenCalledTimes(1);
+    expect(actions.onToggleMaximize).toHaveBeenCalledTimes(1);
+    expect(actions.onClose).toHaveBeenCalledTimes(1);
+  });
+});

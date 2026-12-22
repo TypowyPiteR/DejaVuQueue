@@ -174,15 +174,17 @@ pub fn player_page(conn: &Connection, account_puuid: &str, puuid: &str) -> AppRe
     })
 }
 
-/// Najnowszy mecz ze statystykami, w którym konto grało z graczem — inny niż `exclude_game_id`.
-pub fn last_shared_match(
+/// Mecze ze statystykami, w których konto grało z graczem — inne niż `exclude_game_id`,
+/// od najnowszego; co najwyżej `limit`.
+pub fn shared_matches(
     conn: &Connection,
     account_puuid: &str,
     puuid: &str,
     exclude_game_id: i64,
-) -> AppResult<Option<MatchLine>> {
-    let line = conn
-        .query_row(
+    limit: u32,
+) -> AppResult<Vec<MatchLine>> {
+    let mut lines = conn
+        .prepare(
             r#"
             SELECT m.game_id, m.created_at_ms, m.queue_name, mp.team = m.owner_team,
                    coalesce(m.owner_win, 0), mp.champion_id,
@@ -193,9 +195,11 @@ pub fn last_shared_match(
             WHERE m.account_puuid = ?1 AND mp.puuid = ?2
               AND m.game_id != ?3 AND m.stats_fetched = 1
             ORDER BY m.created_at_ms DESC
-            LIMIT 1
+            LIMIT ?4
             "#,
-            params![account_puuid, puuid, exclude_game_id],
+        )?
+        .query_map(
+            params![account_puuid, puuid, exclude_game_id, limit],
             |row| {
                 Ok(MatchLine {
                     game_id: row.get(0)?,
@@ -210,9 +214,24 @@ pub fn last_shared_match(
                     stats_fetched: row.get::<_, i64>(9)? == 1,
                 })
             },
-        )
-        .optional()?;
-    Ok(line)
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    lines.truncate(limit as usize);
+    Ok(lines)
+}
+
+/// Najnowszy mecz ze statystykami, w którym konto grało z graczem — inny niż `exclude_game_id`.
+pub fn last_shared_match(
+    conn: &Connection,
+    account_puuid: &str,
+    puuid: &str,
+    exclude_game_id: i64,
+) -> AppResult<Option<MatchLine>> {
+    Ok(
+        shared_matches(conn, account_puuid, puuid, exclude_game_id, 1)?
+            .into_iter()
+            .next(),
+    )
 }
 
 /// Małe litery i bez polskich znaków diakrytycznych — tak samo jak po stronie SQL.
