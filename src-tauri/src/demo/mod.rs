@@ -737,7 +737,7 @@ pub async fn play(
         demo.set_unreachable(false);
         pause(6).await;
         if let Some(input) = &input {
-            let failure = AppError::core_system_args("core.error.db", &["database is locked"]);
+            let failure = AppError::core_args("core.error.db", &["database is locked"]);
             let _ = input.send(Input::Problem(failure.to_string()));
         }
         pause(8).await;

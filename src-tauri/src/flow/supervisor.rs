@@ -213,7 +213,10 @@ impl<S: Source> Supervisor<S> {
                     Ok(opened) => opened,
                     Err(error) => {
                         // Proces klienta działa, ale połączenie się nie udaje.
-                        self.set_problem(&mut live, Some(Problem::unreachable(error.to_string())));
+                        self.set_problem(
+                            &mut live,
+                            Some(Problem::unreachable(unreachable_text(&error))),
+                        );
                         self.idle(&mut receiver, &mut live, tick.tick()).await;
                         continue;
                     }
@@ -227,7 +230,10 @@ impl<S: Source> Supervisor<S> {
             if let Err(error) = &phase
                 && client_gone(error)
             {
-                self.set_problem(&mut live, Some(Problem::unreachable(error.to_string())));
+                self.set_problem(
+                    &mut live,
+                    Some(Problem::unreachable(unreachable_text(error))),
+                );
                 self.idle(&mut receiver, &mut live, tick.tick()).await;
                 continue;
             }
@@ -648,6 +654,15 @@ async fn next_event(feed: Option<&mut Box<dyn EventFeed>>) -> Option<LcuEvent> {
     match feed {
         Some(feed) => feed.next_event().await,
         None => None,
+    }
+}
+
+/// Komunikat ekranu „klient niedostępny”: przy błędzie połączenia sam szczegół techniczny,
+/// bo napis nad nim mówi już o braku połączenia.
+fn unreachable_text(error: &AppError) -> String {
+    match error {
+        AppError::Lcu(LcuError::Transport(detail)) => detail.clone(),
+        other => other.to_string(),
     }
 }
 

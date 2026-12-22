@@ -647,16 +647,25 @@ async fn demo_scenario_drives_the_real_supervisor() {
 
     // Początek cyklu to trasa ekranów stanu [zgłoszenie 6, pkt 18]: czekanie, klient wyłączony,
     // klient niedostępny, znów połączenie, błąd zapisu — każdy zgłoszony interfejsowi, w tej kolejności.
+    // Komunikat „niedostępny” to sam szczegół techniczny — napis nad nim mówi już o braku połączenia.
+    let unreachable = events
+        .first("app-state", |state| {
+            state["problem"]["kind"] == json!("unreachable")
+        })
+        .await;
+    assert_eq!(
+        unreachable["problem"]["text"],
+        json!("connection refused (demo)")
+    );
     let failure = events
         .first("app-state", |state| {
             state["problem"]["kind"] == json!("failure")
         })
         .await;
+    let failure_text = failure["problem"]["text"].as_str().unwrap();
     assert!(
-        failure["problem"]["text"]
-            .as_str()
-            .is_some_and(|text| !text.is_empty()),
-        "błąd działania ma komunikat: {failure}"
+        failure_text.contains("database is locked") && !failure_text.contains("Błąd systemu"),
+        "błąd działania ma komunikat: {failure_text}"
     );
     let seen = events.matching("app-state", &|_| true);
     let kind = |state: &Value| -> &'static str {
