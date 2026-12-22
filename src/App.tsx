@@ -114,7 +114,9 @@ export default function App() {
         onClose={api.hideWindow}
       />
       <div className="dqcontent">
-        {shownView === "now" && <Now view={now} clientConnected={appState?.clientConnected ?? false} />}
+        {shownView === "now" && (
+          <Now view={now} clientConnected={appState?.clientConnected ?? false} problem={appState?.problem ?? null} />
+        )}
         {shownView === "postgame" &&
           (postgame ? (
             <Postgame

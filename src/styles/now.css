@@ -5,16 +5,54 @@
   position: relative;
 }
 
-/* Spoczynek [D19]: tytuły kolumn i jedna wyśrodkowana linijka. */
-.now .idleline {
+/* Spoczynek [D19]: ekran stanu wyśrodkowany w obszarze ekranu — ikona, napis, ewentualnie powód. */
+.now .status {
   position: absolute;
   left: 0;
   right: 0;
   top: 50%;
   transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 0 24px;
   text-align: center;
+  pointer-events: none;
+}
+
+.now .status-mark,
+.now .status-icon {
+  width: 48px;
+  height: 48px;
+  color: var(--gold);
+}
+
+.now .status.off .status-mark {
   color: var(--muted);
-  font-size: 15px;
+  opacity: 0.45;
+}
+
+.now .status.unreachable .status-mark {
+  color: var(--red);
+}
+
+.now .status-icon {
+  color: var(--red);
+}
+
+.now .status-caption {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.now .status-detail {
+  max-width: 560px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 .now .note {

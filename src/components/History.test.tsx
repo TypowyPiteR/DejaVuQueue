@@ -276,7 +276,7 @@ describe("History", () => {
 
     const row = await screen.findByRole("button", { name: /14\/5\/9/ });
     expect(row).toHaveAttribute("aria-expanded", "false");
-    expect(within(row).getByText("Wygrana")).toBeInTheDocument();
+    expect(within(row).getByText("Zwycięstwo")).toBeInTheDocument();
     expect(within(row).getByText("Sojusznik")).toBeInTheDocument();
     expect(screen.queryByText("Wyposażenie")).toBeNull();
 
