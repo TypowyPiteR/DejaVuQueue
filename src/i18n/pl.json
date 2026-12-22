@@ -39,7 +39,8 @@
         "lastResult": "Twój wynik w ostatnim meczu",
         "lastKda": "Statystyki gracza w ostatnim meczu",
         "lastChampion": "Postać i tryb w ostatnim meczu"
-      }
+      },
+      "loading": "Wczytywanie…"
     },
     "notes": {
       "placeholder": "Dodaj notatkę do tego meczu",
@@ -51,6 +52,35 @@
         "off": "Klient League nie jest uruchomiony",
         "unreachable": "Nie można połączyć się z klientem League",
         "failure": "Coś poszło nie tak"
+      }
+    },
+    "history": {
+      "searchPlayer": "Szukaj gracza",
+      "shortQuery": "Podaj co najmniej 2 znaki",
+      "playerNotFound": "Nie znaleziono gracza",
+      "noMatches": "Brak zapisanych meczów",
+      "showMore": "Pokaż więcej",
+      "pickPlayer": "Wybierz gracza z listy",
+      "statsPending": "Statystyki tego meczu nie są jeszcze pobrane",
+      "loadingDetails": "Wczytywanie szczegółów…",
+      "equipment": "Wyposażenie",
+      "spells": "Zaklęcia",
+      "spell": "Zaklęcie",
+      "item": "Przedmiot",
+      "itemTrinket": "Przedmiot dodatkowy",
+      "runes": "Runy",
+      "rune": "Runa {{id}}",
+      "stat": {
+        "damageDealt": "Zadane obrażenia",
+        "damageTaken": "Otrzymane obrażenia",
+        "healing": "Leczenie",
+        "gold": "Złoto",
+        "firstBlood": "Pierwsza krew"
+      },
+      "tip": {
+        "champions": "Postacie, w które grał w meczach z Tobą",
+        "notes": "Liczba twoich notatek o tym graczu",
+        "avgKda": "Średnie K/D/A gracza w meczach z Tobą"
       }
     },
     "ago": {

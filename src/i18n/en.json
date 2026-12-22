@@ -31,7 +31,8 @@
         "lastResult": "Your result in the last game",
         "lastKda": "Player's K/D/A in the last game",
         "lastChampion": "Champion and mode in the last game"
-      }
+      },
+      "loading": "Loading…"
     },
     "notes": {
       "placeholder": "Add a note for this game",
@@ -43,6 +44,35 @@
         "off": "League of Legends client is not running",
         "unreachable": "Cannot connect to the League of Legends client",
         "failure": "Something went wrong"
+      }
+    },
+    "history": {
+      "searchPlayer": "Search player",
+      "shortQuery": "Type at least 2 characters",
+      "playerNotFound": "Player not found",
+      "noMatches": "No saved games",
+      "showMore": "Show more",
+      "pickPlayer": "Select a player from the list",
+      "statsPending": "Statistics for this game have not been downloaded yet",
+      "loadingDetails": "Loading details…",
+      "equipment": "Equipment",
+      "spells": "Summoner spells",
+      "spell": "Summoner spell",
+      "item": "Item",
+      "itemTrinket": "Support item",
+      "runes": "Runes",
+      "rune": "Rune {{id}}",
+      "stat": {
+        "damageDealt": "Damage dealt",
+        "damageTaken": "Damage taken",
+        "healing": "Healing",
+        "gold": "Gold",
+        "firstBlood": "First blood"
+      },
+      "tip": {
+        "champions": "Champions they played in games with you",
+        "notes": "Number of your notes about this player",
+        "avgKda": "Player's average K/D/A in games with you"
       }
     },
     "ago": {

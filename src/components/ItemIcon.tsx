@@ -1,5 +1,6 @@
 // Kwadratowe ikony z dymkiem: przedmioty i zaklęcia (dymek zawiera samą nazwę).
 
+import { useTranslation } from "react-i18next";
 import { useGameIcon, useItemMeta } from "../lib/useGame";
 
 /** Ikona przedmiotu; `id === null` to pusty slot. */
@@ -14,9 +15,10 @@ export function ItemIcon({ id, trinket = false }: { id: number | null; trinket?:
 }
 
 function ItemIconImage({ id, trinket }: { id: number; trinket: boolean }) {
+  const { t } = useTranslation();
   const src = useGameIcon("item", id);
   const meta = useItemMeta(id);
-  const tip = meta?.name ?? (trinket ? "Przedmiot dodatkowy" : "Przedmiot");
+  const tip = meta?.name ?? (trinket ? t("history.itemTrinket") : t("history.item"));
   return (
     <span className={trinket ? "it trinket" : "it"} data-tip={tip}>
       <span className={trinket ? "ic trinket" : "ic"}>{src ? <img src={src} alt="" /> : null}</span>
@@ -36,9 +38,10 @@ export function SpellIcon({ id, name }: { id: number | null; name?: string | nul
 }
 
 function SpellIconImage({ id, name }: { id: number; name?: string | null }) {
+  const { t } = useTranslation();
   const src = useGameIcon("spell", id);
   return (
-    <span className="it" data-tip={name ?? "Zaklęcie"}>
+    <span className="it" data-tip={name ?? t("history.spell")}>
       <span className="ic">{src ? <img src={src} alt="" /> : null}</span>
     </span>
   );
