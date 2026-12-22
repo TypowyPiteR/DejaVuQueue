@@ -166,14 +166,6 @@
   grid-column: span 3;
 }
 
-.now .val.duo {
-  padding-bottom: 0.235em;
-}
-
-.now .val.small.kda {
-  padding-bottom: 0.14em;
-}
-
 /* Etykieta pola — dopiero po najechaniu; przy krawędziach wyrównana do krawędzi karty, żeby nie wychodzić poza ekran */
 .now .cell::after {
   content: attr(data-tip);
