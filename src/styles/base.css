@@ -11,6 +11,8 @@
   --card: #16222f;
   --field: #0f1823;
   --text: #e9edf3;
+  /* Najwyższa karta gracza: wyżej okno tylko dodaje miejsce nad i pod blokiem kart */
+  --card-max: 172px;
 }
 
 * {
@@ -160,11 +162,13 @@ button {
   height: 12px;
 }
 
+/* Miejsce na ekrany; gdy okno jest niższe od treści, przewija się całość */
 .dqcontent {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow-y: auto;
 }
 
 .dqcontent > .app {

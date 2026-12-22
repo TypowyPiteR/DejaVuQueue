@@ -1019,6 +1019,24 @@ Zastępuje okno ustawień z zadania 8. Powód zgłoszony przez użytkownika: prz
 
 - [ ] **Step 5: Commit** — `git add -A && git commit -m "feat: settings as a tab next to Game and History"`
 
+### Task 8c: Kompaktowy układ niezależny od wysokości okna (zgłoszenie 5, pkt 3)
+
+**Files:**
+- Modify: `src/styles/cards.css`, `src/styles/postgame.css`, `src/styles/history.css`
+
+**Interfaces:**
+- Produces (CSS contract, measured live with `%TEMP%\dq-tools\measure-layout.js`): card sizes in fixed px (portrait 40, name 17, value 17 / 15 in the small row, chips 13; Postgame cells row 40, note field and buttons 32, small icon buttons 26; a row of cells on the Now card is 32 px high); a card grows with the window up to `--card-max: 172px`; when the columns have more space, the block of cards is centred between the column title and the bottom; when the window is shorter than the content, the whole screen scrolls (`.dqcontent`), nothing overlaps or is clipped; no `vh` units remain in the interface styles.
+
+- [ ] **Step 1: Pomiar „czerwony”** — in the demo window at 1400 × 620 and 1400 × 1300 (Now screen with cards): `node act.mjs seq measure-layout.js - 0 -` reports overlapping rows at 620 and cards above `--card-max` at 1300 (seen before the change: card 98 px with the second row over the first; card 234 px at 1300).
+
+- [ ] **Step 2: Implementacja (CSS)** — `cards.css`: `.now`/`.post` use `min-height: 100%` instead of `height: 100%`; `.dqcontent { overflow-y: auto }` always; `.cols { flex: 1 0 auto }`; `.pcard { flex: 1 0 auto; max-height: var(--card-max) }`; `.coltitle + .pcard { margin-top: auto }` and `.pcard:last-child { margin-bottom: auto }` (reset in the narrow single-column mode); fixed px for `.champ`, `.name`, `.val`, `.val.small`, `.chip`; the `max-width: 1320px` block keeps the single-column switch and drops the card `min-height` rules. `postgame.css`: fixed px for the cells row, the note field, the buttons and the saved note; the `max-width: 1200px` block removed. `history.css`: `.val` 17 px, `.chip` 13 px.
+
+- [ ] **Step 3: Pomiar „zielony”** — at 1400 × 620, 1400 × 860, 1400 × 1300, 760 × 540: `measure-layout.js` reports no overlap, no clipping of the note field, cards ≤ 172 px, scrolling when the content is taller than the window; screenshots of each for an eye check (Now with cards, Postgame).
+
+- [ ] **Step 4: [pełny zestaw]**
+
+- [ ] **Step 5: Commit** — `git add -A && git commit -m "fix: compact layout that does not stretch or clip with the window height"`
+
 ### Task 11: Sprawdzenie interfejsu na żywo
 
 **Files:** none (screen only)

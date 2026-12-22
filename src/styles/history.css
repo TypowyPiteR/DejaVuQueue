@@ -349,7 +349,7 @@
 }
 
 .history .val {
-  font-size: clamp(16px, 1.7vh, 22px);
+  font-size: 17px;
   font-weight: 700;
   line-height: 1.15;
   white-space: nowrap;
@@ -534,7 +534,7 @@ button.m-row {
   justify-content: center;
   height: 26px;
   padding: 0 8px;
-  font-size: clamp(12px, 1.2vh, 15px);
+  font-size: 13px;
   font-weight: 700;
   border-radius: 5px;
   line-height: 1;

@@ -16,7 +16,7 @@
   grid-template-columns: repeat(3, 1fr);
   gap: 8px;
   margin-top: 9px;
-  height: clamp(38px, 5.1vh, 66px);
+  height: 40px;
 }
 
 /* Miejsce na notatkę — otoczka tylko do celów testów i układu (nie wnosi własnego pudełka). */
@@ -36,7 +36,7 @@
 .post .field input {
   flex: 1;
   min-width: 0;
-  height: clamp(32px, 3.4vh, 40px);
+  height: 32px;
   background: var(--field);
   border: 1px solid #2a3b52;
   border-radius: 7px;
@@ -81,8 +81,8 @@
 }
 
 .post .btn {
-  width: clamp(32px, 3.4vh, 40px);
-  height: clamp(32px, 3.4vh, 40px);
+  width: 32px;
+  height: 32px;
   border-radius: 7px;
   border: 1px solid var(--gold);
   background: var(--gold);
@@ -96,8 +96,8 @@
 }
 
 .post .iconbtn {
-  width: clamp(26px, 2.8vh, 32px);
-  height: clamp(26px, 2.8vh, 32px);
+  width: 26px;
+  height: 26px;
   border-radius: 5px;
   border: 1px solid var(--line);
   background: transparent;
@@ -168,7 +168,7 @@
   align-items: center;
   gap: 10px;
   margin-top: 8px;
-  height: clamp(32px, 3.4vh, 40px);
+  height: 32px;
   border-left: 3px solid var(--gold);
   background: rgba(200, 155, 60, 0.08);
   border-radius: 0 7px 7px 0;
@@ -192,9 +192,3 @@
   text-overflow: ellipsis;
 }
 
-/* Wąskie okno: jedna kolumna (cards.css), karty mają więcej treści */
-@media (max-width: 1200px) {
-  .post .pcard {
-    min-height: clamp(190px, 19vh, 260px);
-  }
-}

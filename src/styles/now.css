@@ -61,7 +61,7 @@
   padding-left: 12px;
   color: #e6c57a;
   font-style: italic;
-  font-size: clamp(13px, 1.3vh, 17px);
+  font-size: 14px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -77,9 +77,10 @@
   margin-top: 9px;
 }
 
+/* Rząd pól ma stałą wysokość z treści (portret 28, pole 32) i rośnie tylko razem z kartą */
 .now .row {
-  flex: 1;
-  min-height: 0;
+  flex: 1 0 auto;
+  height: 32px;
   display: grid;
   grid-template-columns: 32px 1fr;
   gap: 8px;
