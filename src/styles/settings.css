@@ -359,14 +359,9 @@
   cursor: default;
 }
 
-/* Zębatka w pasku okna jest większa niż ikony okna */
+/* Zębatka niesie znacznik nowej wersji */
 .dqctl.dqgear {
   position: relative;
-}
-
-.dqctl.dqgear svg {
-  width: 15px;
-  height: 15px;
 }
 
 /* Znacznik nowej wersji: złota kropka przy zębatce */
