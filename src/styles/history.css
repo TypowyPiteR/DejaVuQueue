@@ -272,6 +272,7 @@
   padding: 14px 16px;
   scrollbar-width: thin;
   scrollbar-color: #2a3b52 transparent;
+  container-type: inline-size;
 }
 
 .history .detail::-webkit-scrollbar {
@@ -325,7 +326,7 @@
 
 .history .cells {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: 0.7fr 0.9fr 0.8fr 1.8fr 1.4fr;
   gap: 8px;
   margin-top: 8px;
 }
@@ -459,7 +460,7 @@
   width: 100%;
   text-align: left;
   display: grid;
-  grid-template-columns: 18px 96px minmax(0, 1fr) 110px 104px 116px 36px;
+  grid-template-columns: 24px 108px minmax(0, 1fr) 124px 124px 116px 36px;
   align-items: center;
   justify-items: center;
   gap: 8px;
@@ -491,13 +492,21 @@ button.m-row {
 }
 
 .history .chev {
-  font-size: 16px;
-  line-height: 1;
-  transition: transform 0.15s ease;
+  display: inline-flex;
+  color: var(--muted);
+  transition:
+    transform 0.15s ease,
+    color 0.15s ease;
+}
+
+.history .chev svg {
+  width: 16px;
+  height: 16px;
 }
 
 .history .match.open .chev {
   transform: rotate(90deg);
+  color: var(--gold);
 }
 
 .history .m-kda {
@@ -508,12 +517,15 @@ button.m-row {
 }
 
 .history .chip {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 8px;
   font-size: clamp(12px, 1.2vh, 15px);
   font-weight: 700;
   border-radius: 5px;
-  padding: 0 8px 0.05em;
-  line-height: 1.6;
+  line-height: 1;
   white-space: nowrap;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -669,7 +681,7 @@ button.m-row {
   align-items: center;
   gap: 10px;
   margin-top: 8px;
-  min-height: 28px;
+  min-height: 34px;
   padding: 3px 12px;
   border-left: 3px solid var(--gold);
   background: rgba(200, 155, 60, 0.08);
@@ -830,18 +842,18 @@ button.m-row {
 
 /* Przycisk „Dodaj notatkę”: większy i wyraźniejszy; dymek wyrównany do lewej krawędzi przycisku */
 .history .iconbtn.add {
-  width: 40px;
-  height: 40px;
-  margin-top: 4px;
+  width: 34px;
+  height: 34px;
+  margin-top: 8px;
   border: 1px solid var(--gold);
-  border-radius: 8px;
+  border-radius: 7px;
   background: rgba(200, 155, 60, 0.14);
   color: #e6c57a;
 }
 
 .history .iconbtn.add svg {
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
 }
 
 .history .iconbtn.add::after {
@@ -859,6 +871,46 @@ button.m-row {
   left: auto;
   right: 0;
   transform: none;
+}
+
+/* Wąski panel gracza (zapytanie kontenerowe): tryb z czasem u góry, pod spodem kiedy,
+   plakietki i K/D/A — nazwa trybu nigdy nie jest ucinana */
+@container (max-width: 829px) {
+  .history .m-row {
+    grid-template-columns: 24px 108px 124px 124px 116px 36px;
+    grid-template-areas:
+      "chev queue queue queue queue champ"
+      ".    when  rel   res   kda   .";
+    row-gap: 6px;
+  }
+
+  .history .chev {
+    grid-area: chev;
+  }
+
+  .history .m-when {
+    grid-area: when;
+  }
+
+  .history .m-row > span:nth-child(3) {
+    grid-area: queue;
+  }
+
+  .history .m-rel {
+    grid-area: rel;
+  }
+
+  .history .m-res {
+    grid-area: res;
+  }
+
+  .history .m-kda {
+    grid-area: kda;
+  }
+
+  .history .m-row > .mini {
+    grid-area: champ;
+  }
 }
 
 /* Wąskie okno: lista nad stroną gracza, całość się przewija; poziomo nic nie wychodzi

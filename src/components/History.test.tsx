@@ -252,7 +252,6 @@ describe("History", () => {
     const detail = detailPanel();
     expect(within(detail).getByText("×3")).toBeInTheDocument();
     expect(within(detail).getByText("×1")).toBeInTheDocument();
-    expect(within(detail).getByText("Pierwszy mecz 20 dni temu")).toBeInTheDocument();
     expect(within(detail).getByText("📝 2 notatki")).toBeInTheDocument();
 
     const cell = (tip: string) => detail.querySelector(`[data-tip="${tip}"]`);
@@ -266,6 +265,47 @@ describe("History", () => {
     expect(addButtons()).toHaveLength(2);
     expect(within(field(7)).getByText("📝 „Dobry Jinx, ale wchodzi za daleko.”")).toBeInTheDocument();
     expect(within(field(4)).getByText("📝 „Grał Luxą, trzyma dystans.”")).toBeInTheDocument();
+  });
+
+  it("wiersz meczu pokazuje tryb z czasem meczu, a szkielet bez czasu", async () => {
+    searchPlayers.mockResolvedValue(rows);
+    playerPage.mockResolvedValue(
+      pageFor("p1", [
+        defaultMatches[0],
+        defaultMatches[3],
+        {
+          line: line(10, { statsFetched: false, durationS: null, ownerWin: false, kills: 0, deaths: 0, assists: 0 }),
+          note: null,
+          myChampionId: 1,
+        },
+      ]),
+    );
+    render(<History saveNote={saveNote} deleteNote={deleteNote} />);
+
+    const row = await screen.findByRole("button", { name: /14\/5\/9/ });
+    expect(within(row).getByText("ARAM: Chaos (20:00)")).toBeInTheDocument();
+    expect(row.querySelector(".chev svg")).not.toBeNull();
+    expect(within(screen.getByTestId("match-10")).getByText("ARAM: Chaos")).toBeInTheDocument();
+    expect(screen.queryByText(/Pierwszy mecz/)).toBeNull();
+  });
+
+  it("otwarte pole notatki ma od razu „Zapisz” (nieaktywny przy pustym tekście) i „Usuń” zamykające pole", async () => {
+    searchPlayers.mockResolvedValue(rows);
+    playerPage.mockResolvedValue(pageFor("p1"));
+    render(<History saveNote={saveNote} deleteNote={deleteNote} />);
+
+    await user.click(
+      within(await screen.findByTestId("match-9")).getByRole("button", { name: "Dodaj notatkę do tego meczu" }),
+    );
+    expect(within(field(9)).getByRole("button", { name: "Zapisz" })).toBeDisabled();
+    await user.type(within(field(9)).getByRole("textbox"), "tekst");
+    expect(within(field(9)).getByRole("button", { name: "Zapisz" })).toBeEnabled();
+    await user.click(within(field(9)).getByRole("button", { name: "Usuń" }));
+
+    expect(
+      await within(field(9)).findByRole("button", { name: "Dodaj notatkę do tego meczu" }),
+    ).toBeInTheDocument();
+    expect(saveNote).not.toHaveBeenCalled();
   });
 
   it("kliknięcie meczu rozwija jego szczegóły, drugie kliknięcie zwija", async () => {

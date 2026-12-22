@@ -90,10 +90,11 @@ describe("Postgame", () => {
     expect(screen.getAllByPlaceholderText("Dodaj notatkę do tego meczu")[0]).toHaveFocus();
   });
 
-  it("przyciski pojawiają się po wpisaniu tekstu; Enter zapisuje i przechodzi do następnego pola", async () => {
+  it("przyciski są zawsze widoczne; Zapisz staje się aktywny po wpisaniu tekstu; Enter zapisuje i przechodzi dalej", async () => {
     const { saveNote } = setup();
     const first = screen.getAllByPlaceholderText("Dodaj notatkę do tego meczu")[0];
-    expect(within(field("p1")).queryByRole("button", { name: "Zapisz" })).toBeNull();
+    expect(within(field("p1")).getByRole("button", { name: "Zapisz" })).toBeDisabled();
+    expect(within(field("p1")).getByRole("button", { name: "Usuń" })).toBeEnabled();
 
     await userEvent.type(first, "W tej grze zaniósł");
 
