@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api } from "./api";
+import { History } from "./components/History";
 import { Now } from "./components/Now";
 import { Postgame } from "./components/Postgame";
 import { TopBar } from "./components/TopBar";
 import { dirtyNotes } from "./lib/notes";
+import type { MatchDraft } from "./lib/notes";
 import type { AppState, NoteRecord, NowView, PostgameView, View } from "./types";
 import "./styles/base.css";
 import "./styles/cards.css";
 import "./styles/now.css";
 import "./styles/postgame.css";
+import "./styles/history.css";
 
 export default function App() {
   const [appState, setAppState] = useState<AppState | null>(null);
@@ -18,6 +21,7 @@ export default function App() {
   // Ekran pokazywany z opóźnieniem względem stanu, gdy trzeba najpierw zapisać notatki [D20].
   const [shownView, setShownView] = useState<View>("now");
   const drafts = useRef<Map<string, string>>(new Map());
+  const historyDrafts = useRef<MatchDraft[]>([]);
   const savedOnScreen = useRef<Map<string, string>>(new Map());
   const latestPostgame = useRef<PostgameView | null>(null);
   latestPostgame.current = postgame;
@@ -59,7 +63,14 @@ export default function App() {
           dirty.map((note) => api.saveNote(note.puuid, note.gameId, note.text).catch(() => null)),
         );
       }
+      // To samo dla niezapisanych notatek na ekranie „Historia”.
+      await Promise.all(
+        historyDrafts.current
+          .filter((note) => note.text.trim() !== "")
+          .map((note) => api.saveNote(note.puuid, note.gameId, note.text).catch(() => null)),
+      );
       drafts.current = new Map();
+      historyDrafts.current = [];
       if (!cancelled) setShownView(view);
     })();
     return () => {
@@ -104,7 +115,15 @@ export default function App() {
           ) : (
             <Placeholder title="Koniec gry" />
           ))}
-        {shownView === "history" && <Placeholder title="Historia" />}
+        {shownView === "history" && (
+          <History
+            saveNote={api.saveNote}
+            deleteNote={api.deleteNote}
+            onDraftsChange={(current) => {
+              historyDrafts.current = current;
+            }}
+          />
+        )}
         {shownView === "setup" && <Placeholder title="Pierwsze uruchomienie" />}
       </div>
     </div>

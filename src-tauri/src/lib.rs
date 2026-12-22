@@ -106,6 +106,11 @@ pub fn run() {
             commands::asset_url,
             commands::item_meta,
             commands::champion_names,
+            commands::search_players,
+            commands::player_page,
+            commands::match_player_detail,
+            commands::spell_names,
+            commands::perk_names,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

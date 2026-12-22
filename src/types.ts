@@ -141,6 +141,52 @@ export interface PlayerMatch {
   myChampionId: number;
 }
 
+/** Statystyki gracza z jednego meczu. */
+export interface PlayerStats {
+  champLevel: number;
+  kills: number;
+  deaths: number;
+  assists: number;
+  goldEarned: number;
+  totalDamageDealtToChampions: number;
+  magicDamageDealtToChampions: number;
+  physicalDamageDealtToChampions: number;
+  trueDamageDealtToChampions: number;
+  totalDamageTaken: number;
+  damageSelfMitigated: number;
+  totalHeal: number;
+  timeCCingOthers: number;
+  totalMinionsKilled: number;
+  visionScore: number;
+  wardsPlaced: number;
+  wardsKilled: number;
+  turretKills: number;
+  inhibitorKills: number;
+  doubleKills: number;
+  tripleKills: number;
+  quadraKills: number;
+  pentaKills: number;
+  largestKillingSpree: number;
+  longestTimeSpentLiving: number;
+  firstBloodKill: boolean | null;
+  firstTowerKill: boolean | null;
+}
+
+/** Wszystko o występie gracza w meczu — rozwinięty mecz w „Historia”. */
+export interface MatchPlayerDetail {
+  /** Siedem slotów; indeks 6 to przedmiot dodatkowy. `null` = pusty slot. */
+  items: Array<number | null>;
+  spells: Array<number | null>;
+  /** `null`, gdy tryb nie używa run. */
+  perks: number[] | null;
+  perkPrimaryStyle: number | null;
+  perkSubStyle: number | null;
+  stats: PlayerStats;
+  teamKills: number;
+  teamGold: number;
+  durationS: number | null;
+}
+
 export interface PlayerPage {
   player: Player;
   summary: Summary;

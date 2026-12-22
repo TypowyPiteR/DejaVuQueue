@@ -1,0 +1,896 @@
+/* Ekran „Historia” — przeniesione z makiety people-list-v16.html (zakres .wd → .history);
+   pole notatki i przyciski jak na ekranie „Koniec gry”. */
+
+.history {
+  background: var(--bg);
+  color: var(--text);
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 20px;
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+/* Nagłówek ekranu: wyszukiwarka na środku */
+.history .top {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+.history .search {
+  width: min(480px, 100%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #0f1823;
+  border: 1px solid #2a3b52;
+  border-radius: 999px;
+  padding: 0 14px;
+  height: 34px;
+  transition: border-color 0.15s ease;
+}
+
+.history .search:focus-within {
+  border-color: var(--gold);
+}
+
+.history .search svg {
+  width: 15px;
+  height: 15px;
+  color: var(--muted);
+  flex: none;
+}
+
+.history .search input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  outline: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+}
+
+.history .search input::placeholder {
+  color: #5f7088;
+}
+
+.history .layout {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(300px, 400px) 1fr;
+  gap: 16px;
+  width: 100%;
+  max-width: 1600px;
+  margin: 0 auto;
+}
+
+/* Lista graczy */
+.history .list {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #0f1823;
+  border: 1px solid #1f2d40;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.history .list-h {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.history .list-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #2a3b52 transparent;
+}
+
+.history .list-body::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.history .list-body::-webkit-scrollbar-thumb {
+  background: #2a3b52;
+  border-radius: 999px;
+}
+
+.history .list-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.history .prow {
+  width: 100%;
+  text-align: left;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  align-items: center;
+  column-gap: 10px;
+  padding: 7px 12px;
+  border-bottom: 1px solid #18253a;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.history .prow:hover {
+  background: #16222f;
+}
+
+.history .prow:hover .n {
+  color: #f0d48f;
+}
+
+.history .prow.sel {
+  background: #16222f;
+  box-shadow: inset 3px 0 0 var(--gold);
+}
+
+.history .prow .mini {
+  grid-row: 1 / span 2;
+}
+
+.history .prow .n {
+  grid-column: 2;
+  grid-row: 1;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.history .prow .c {
+  grid-column: 2;
+  grid-row: 2;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.history .prow .t {
+  grid-column: 3;
+  grid-row: 2;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.history .prow .t::before {
+  content: "·";
+  margin-right: 6px;
+}
+
+.history .empty {
+  padding: 18px 12px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.history .more {
+  display: block;
+  width: 100%;
+  padding: 9px 12px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  transition:
+    color 0.15s ease,
+    background-color 0.12s ease;
+}
+
+.history .more:hover {
+  color: var(--text);
+  background: #16222f;
+}
+
+/* Portrety: zdjęcie powiększone w okręgu, żeby okrąg wycinał w zdjęciu i nie prześwitywała ciemna szczelina;
+   izolacja wymusza przycinanie do okręgu także dla zdjęcia pozycjonowanego absolutnie */
+.history :is(.champ, .mini) {
+  position: relative;
+  display: inline-block;
+  border-radius: 50%;
+  flex: none;
+  background: #1d2b3d;
+  border: 1px solid var(--line);
+  overflow: hidden;
+  isolation: isolate;
+  z-index: 0;
+}
+
+.history .champ {
+  width: 46px;
+  height: 46px;
+}
+
+.history .mini {
+  width: 28px;
+  height: 28px;
+}
+
+.history .pfchip .mini {
+  width: 22px;
+  height: 22px;
+}
+
+.history :is(.champ, .mini)::before {
+  content: attr(data-k);
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.history :is(.champ, .mini) img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scale(1.08);
+  transform-origin: center;
+  transition: transform 0.2s ease;
+}
+
+.history .prow:hover .mini img {
+  transform: scale(1.16);
+}
+
+/* Strona gracza: bez poziomego przewijania, z wąskim ciemnym suwakiem */
+.history .detail {
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: #0f1823;
+  border: 1px solid #1f2d40;
+  border-radius: 10px;
+  padding: 14px 16px;
+  scrollbar-width: thin;
+  scrollbar-color: #2a3b52 transparent;
+}
+
+.history .detail::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.history .detail::-webkit-scrollbar-thumb {
+  background: #2a3b52;
+  border-radius: 999px;
+}
+
+.history .detail::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.history .dhead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  row-gap: 8px;
+}
+
+.history .name {
+  font-size: 20px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.history .pf {
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.history .pfchip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  color: #c9d3df;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 3px 12px;
+  white-space: nowrap;
+}
+
+.history .cells {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.history .cell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #13202f;
+  border-radius: 7px;
+  padding: 3px 6px;
+  height: 42px;
+  min-width: 0;
+  transition: background-color 0.15s ease;
+}
+
+.history .cell:hover {
+  background: #172534;
+}
+
+.history .val {
+  font-size: clamp(16px, 1.7vh, 22px);
+  font-weight: 700;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.history .val.avg {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+}
+
+.history .b {
+  color: var(--blue);
+}
+
+.history .r {
+  color: var(--red);
+}
+
+.history .g {
+  color: var(--win);
+}
+
+/* Znacznik K/D/A przy wyniku gracza */
+.history .tag {
+  display: inline-block;
+  flex: none;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 14px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 5px;
+}
+
+.history .sec {
+  margin-top: 10px;
+  margin-bottom: 6px;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+/* Etykieta pola, plakietki i przedmiotu — dopiero po najechaniu, pod elementem;
+   panel gracza się przewija, więc dymek przy jego prawej krawędzi wyrównany do niej od wnętrza */
+.history :is(.cell, .pfchip, .it)::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 6px);
+  transform: translateX(-50%);
+  background: rgba(3, 8, 14, 0.97);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 9px;
+  border-radius: 5px;
+  border: 1px solid #2a3b52;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+  z-index: 30;
+}
+
+.history :is(.cell, .pfchip, .it):hover::after {
+  opacity: 1;
+}
+
+.history .pfchip:last-child::after {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
+/* Wspólne mecze: każdy mecz to zamknięty blok z ramką */
+.history .match {
+  padding: 8px 14px;
+  margin: 0 0 4px;
+  border: 1px solid #1f2d40;
+  border-radius: 9px;
+  background: #0f1823;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.history .match:last-child {
+  margin-bottom: 0;
+}
+
+.history .match:hover {
+  border-color: #34507a;
+  background: #13202f;
+}
+
+.history .match.open {
+  border-color: #34507a;
+}
+
+/* Kolumny wiersza meczu: łączna szerokość sztywnych kolumn mieści się w minimalnym oknie (720 px),
+   nazwa trybu zwęża się i kończy wielokropkiem */
+.history .m-row {
+  width: 100%;
+  text-align: left;
+  display: grid;
+  grid-template-columns: 18px 96px minmax(0, 1fr) 110px 104px 116px 36px;
+  align-items: center;
+  justify-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+
+button.m-row {
+  cursor: pointer;
+}
+
+.history .m-row > span:first-child {
+  justify-self: start;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* Nazwa trybu wypełnia swoją kolumnę (zostaje przycięta wielokropkiem, zamiast wchodzić pod plakietkę) */
+.history .m-row > span:nth-child(3) {
+  justify-self: stretch;
+  text-align: left;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.history .m-none {
+  color: var(--muted);
+}
+
+.history .chev {
+  font-size: 16px;
+  line-height: 1;
+  transition: transform 0.15s ease;
+}
+
+.history .match.open .chev {
+  transform: rotate(90deg);
+}
+
+.history .m-kda {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+}
+
+.history .chip {
+  display: inline-block;
+  font-size: clamp(12px, 1.2vh, 15px);
+  font-weight: 700;
+  border-radius: 5px;
+  padding: 0 8px 0.05em;
+  line-height: 1.6;
+  white-space: nowrap;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  transition: filter 0.15s ease;
+}
+
+.history .chip.with {
+  color: var(--blue);
+  background: rgba(74, 163, 240, 0.14);
+}
+
+.history .chip.vs {
+  color: var(--red);
+  background: rgba(227, 85, 106, 0.14);
+}
+
+.history .chip.win {
+  color: var(--win);
+  background: rgba(78, 203, 113, 0.14);
+}
+
+.history .chip.loss {
+  color: var(--red);
+  background: rgba(227, 85, 106, 0.14);
+}
+
+/* Rozwinięty wiersz meczu: wyposażenie i zaklęcia z lewej, trzy grupy pól z prawej */
+.history .mx {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  gap: 18px;
+  margin: 4px 0 0 18px;
+}
+
+.history .mx-t {
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 0 0 6px;
+}
+
+.history .mts + .mx-t,
+.history .items + .mx-t {
+  margin-top: 7px;
+}
+
+/* Wyposażenie jak w grze: 3 przedmioty | przedmiot dodatkowy (przerywana ramka), pod spodem 3;
+   ikony wypełniają swoje kolumny, więc odstępy w poziomie są równe odstępom w pionie */
+.history .items {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  justify-items: stretch;
+}
+
+.history .it {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 10px;
+  line-height: 1.2;
+  color: var(--muted);
+  text-align: center;
+}
+
+.history .it .ic {
+  position: relative;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  border-radius: 8px;
+  background: #1d2b3d;
+  border: 1px solid var(--line);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+
+.history .it .ic img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.history .it .ic.sm {
+  width: 30px;
+  height: 30px;
+  aspect-ratio: auto;
+  border-radius: 50%;
+}
+
+.history .it.trinket .ic {
+  border-style: dashed;
+}
+
+.history .spells {
+  display: flex;
+  gap: 8px;
+}
+
+.history .runes {
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Pola statystyk: duża liczba u góry, mały podpis pod nią */
+.history .mts {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+}
+
+/* Pola statystyk: duża liczba u góry, mały podpis pod nią — zawija się do dwóch wierszy zamiast
+   być ucinany; pola w jednym rzędzie mają tę samą wysokość */
+.history .mt {
+  background: #16222f;
+  border-radius: 7px;
+  padding: 6px 6px 5px;
+  min-width: 0;
+  text-align: center;
+}
+
+.history .mt .v {
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.history .mt .l {
+  font-size: 9.5px;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--muted);
+  line-height: 1.2;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
+/* Notatka do meczu: złote pole albo przycisk „+” */
+.history .notearea {
+  display: contents;
+}
+
+.history .saved {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+  min-height: 28px;
+  padding: 3px 12px;
+  border-left: 3px solid var(--gold);
+  background: rgba(200, 155, 60, 0.08);
+  border-radius: 0 7px 7px 0;
+  white-space: nowrap;
+  overflow: hidden;
+  transition: background-color 0.15s ease;
+}
+
+.history .saved:hover {
+  background: rgba(200, 155, 60, 0.13);
+}
+
+.history .saved .txt {
+  flex: 1;
+  min-width: 0;
+  color: #e6c57a;
+  font-style: italic;
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.history .field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.history .field input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  background: #0f1823;
+  border: 1px solid #2a3b52;
+  border-radius: 7px;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  padding: 0 12px;
+  outline: none;
+  cursor: text;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.history .field input::placeholder {
+  color: #5f7088;
+}
+
+.history .field input:focus {
+  border-color: var(--gold);
+}
+
+.history .field:not(.edit) input:hover:not(:focus) {
+  border-color: #34507a;
+}
+
+/* Edycja istniejącej notatki: pole ma złoty wygląd jak zapisana notatka */
+.history .field.edit input {
+  border-color: rgba(200, 155, 60, 0.55);
+  background: rgba(200, 155, 60, 0.08);
+  color: #e6c57a;
+  font-style: italic;
+}
+
+/* Przyciski ikonowe; nazwa w dymku po najechaniu */
+.history .btn,
+.history .iconbtn {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  transition:
+    filter 0.15s ease,
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.history .btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 7px;
+  border: 1px solid var(--gold);
+  background: var(--gold);
+  color: #0b1119;
+}
+
+.history .btn.danger {
+  background: transparent;
+  color: var(--red);
+  border-color: rgba(227, 85, 106, 0.55);
+}
+
+.history .iconbtn {
+  width: 26px;
+  height: 26px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+}
+
+.history .btn svg {
+  width: 62%;
+  height: 62%;
+}
+
+.history .iconbtn svg {
+  width: 62%;
+  height: 62%;
+}
+
+.history .btn::after,
+.history .iconbtn::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%);
+  background: rgba(3, 8, 14, 0.97);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 9px;
+  border-radius: 5px;
+  border: 1px solid #2a3b52;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+  z-index: 30;
+}
+
+.history .btn:hover::after,
+.history .iconbtn:hover::after {
+  opacity: 1;
+}
+
+.history .btn:hover {
+  filter: brightness(1.12);
+}
+
+.history .btn.danger:hover {
+  background: rgba(227, 85, 106, 0.14);
+}
+
+.history .iconbtn:hover {
+  color: var(--text);
+  border-color: #34507a;
+}
+
+/* Przycisk „Dodaj notatkę”: większy i wyraźniejszy; dymek wyrównany do lewej krawędzi przycisku */
+.history .iconbtn.add {
+  width: 40px;
+  height: 40px;
+  margin-top: 4px;
+  border: 1px solid var(--gold);
+  border-radius: 8px;
+  background: rgba(200, 155, 60, 0.14);
+  color: #e6c57a;
+}
+
+.history .iconbtn.add svg {
+  width: 20px;
+  height: 20px;
+}
+
+.history .iconbtn.add::after {
+  left: 0;
+  transform: none;
+}
+
+.history .iconbtn.add:hover {
+  background: rgba(200, 155, 60, 0.26);
+  border-color: #e0b557;
+  color: #f0d48f;
+}
+
+.history .saved .iconbtn::after {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
+/* Wąskie okno: lista nad stroną gracza, całość się przewija; poziomo nic nie wychodzi
+   (niewidoczne dymki przy prawej krawędzi nie mogą robić poziomego suwaka) */
+@media (max-width: 1200px) {
+  .history {
+    height: auto;
+    min-height: 100%;
+    overflow-x: hidden;
+  }
+
+  .history .layout {
+    flex: none;
+    grid-template-columns: 1fr;
+  }
+
+  .history .list {
+    max-height: 320px;
+  }
+
+  .history .detail {
+    overflow: visible;
+  }
+}
+
+@media (max-width: 900px) {
+  /* Pięć pól nie mieści się w jednym rzędzie (K/D/A jest najszersze): dwa rzędy */
+  .history .cells {
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  }
+
+  .history .mx {
+    grid-template-columns: 1fr;
+  }
+}

@@ -10,8 +10,8 @@ export function IconButton({
   children,
 }: {
   label: string;
-  /** `btn` — wypełniony (zapisz), `btn danger` — kontur (usuń), `iconbtn` — mały (edytuj). */
-  kind?: "btn" | "btn danger" | "iconbtn";
+  /** `btn` — wypełniony (zapisz), `btn danger` — kontur (usuń), `iconbtn` — mały (edytuj), `iconbtn add` — „+”. */
+  kind?: "btn" | "btn danger" | "iconbtn" | "iconbtn add";
   onClick: () => void;
   disabled?: boolean;
   children: ReactNode;

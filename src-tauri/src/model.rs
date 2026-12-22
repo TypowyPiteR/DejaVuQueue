@@ -223,6 +223,59 @@ pub struct PostgamePlayer {
     pub older_notes_count: u32,
 }
 
+/// Statystyki gracza z jednego meczu (pola ze `stats` klienta).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PlayerStats {
+    pub champ_level: i64,
+    pub kills: i32,
+    pub deaths: i32,
+    pub assists: i32,
+    pub gold_earned: i64,
+    pub total_damage_dealt_to_champions: i64,
+    pub magic_damage_dealt_to_champions: i64,
+    pub physical_damage_dealt_to_champions: i64,
+    pub true_damage_dealt_to_champions: i64,
+    pub total_damage_taken: i64,
+    pub damage_self_mitigated: i64,
+    pub total_heal: i64,
+    #[serde(rename = "timeCCingOthers")]
+    pub time_ccing_others: i64,
+    pub total_minions_killed: i64,
+    pub vision_score: i64,
+    pub wards_placed: i64,
+    pub wards_killed: i64,
+    pub turret_kills: i64,
+    pub inhibitor_kills: i64,
+    pub double_kills: i64,
+    pub triple_kills: i64,
+    pub quadra_kills: i64,
+    pub penta_kills: i64,
+    pub largest_killing_spree: i64,
+    pub longest_time_spent_living: i64,
+    pub first_blood_kill: Option<bool>,
+    pub first_tower_kill: Option<bool>,
+}
+
+/// Wszystko o występie gracza w meczu — do rozwiniętego meczu w „Historia”.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchPlayerDetail {
+    /// Siedem slotów; indeks 6 to przedmiot dodatkowy. `None` = pusty slot.
+    pub items: Vec<Option<i64>>,
+    pub spells: [Option<i64>; 2],
+    /// `None`, gdy tryb nie używa run.
+    pub perks: Option<[i64; 6]>,
+    pub perk_primary_style: Option<i64>,
+    pub perk_sub_style: Option<i64>,
+    pub stats: PlayerStats,
+    /// Zabójstwa drużyny gracza (bez botów).
+    pub team_kills: i32,
+    /// Złoto drużyny gracza (bez botów).
+    pub team_gold: i64,
+    pub duration_s: Option<i64>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
