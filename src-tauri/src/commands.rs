@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
-use tauri::{AppHandle, Emitter as _, State, Window};
+use tauri::{AppHandle, Emitter as _, Manager as _, State, Window};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::mpsc::UnboundedSender;
@@ -77,6 +77,12 @@ pub fn set_settings(
     if cfg.lang() != was_lang {
         crate::texts::set_lang(cfg.lang());
         tray::set_language(&app);
+        // Przykładowe notatki demo idą za językiem interfejsu, żeby ekrany demo były w jednym języku.
+        if crate::demo::enabled()
+            && let Some(db) = app.try_state::<Arc<Db>>()
+        {
+            let _ = crate::demo::relabel_notes(&db, cfg.lang());
+        }
     }
     settings_view()
 }

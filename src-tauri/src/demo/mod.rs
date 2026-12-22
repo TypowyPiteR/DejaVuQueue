@@ -15,11 +15,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rusqlite::params;
 use serde_json::json;
 use tokio::sync::broadcast;
+use tokio::sync::mpsc::UnboundedSender;
 
 use crate::db::Db;
 use crate::db::matches::upsert_full;
 use crate::error::{AppError, AppResult, LcuError};
 use crate::flow::source::{EventFeed, Source};
+use crate::flow::state::Input;
 use crate::lcu::finder::Credentials;
 use crate::lcu::raw::{
     CurrentSummoner, FullMatch, GameflowGameData, GameflowSession, Identity, IdentityPlayer,
@@ -27,6 +29,7 @@ use crate::lcu::raw::{
 };
 use crate::lcu::ws::{LcuEvent, ReconnectPolicy};
 use crate::matches::{merge_full_match, skeleton_from_session};
+use crate::texts::Lang;
 
 /// Czy uruchomiono w trybie demo: zmienna `DEJAVU_QUEUE_DEMO=1` albo argument `--demo`.
 pub fn enabled() -> bool {
@@ -59,48 +62,48 @@ pub fn reset(data_dir: &Path) -> AppResult<()> {
 /// Właściciel konta w demo.
 const OWNER: DemoPlayer = DemoPlayer {
     summoner_id: 1,
-    name: "TwojNick",
-    tag: "EUNE",
+    name: "YourNick",
+    tag: "EUW",
 };
 
 /// Gracze, z którymi „gramy” — wszyscy wymyśleni.
 const POOL: [DemoPlayer; 36] = [
-    player(101, "Zębak", "EUNE"),
-    player(102, "KtośInny", "123"),
-    player(103, "Mirel", "WR"),
+    player(101, "Fang", "EUW"),
+    player(102, "Somebody", "123"),
+    player(103, "Mirage", "WR"),
     player(104, "Xanter", "777"),
     player(105, "Lilith", "owo"),
-    player(106, "Bartek", "GG"),
+    player(106, "Bramble", "GG"),
     player(107, "qqq", "qqq"),
     player(108, "Nadia", "NRG"),
-    player(109, "Krusinka", "PL"),
-    player(110, "Piotrek", "EUNE"),
-    player(111, "Marlena", "XD"),
-    player(112, "Gh0st", "PL"),
-    player(113, "Wiewiór", "EUNE"),
-    player(114, "Saper", "GG"),
-    player(115, "Kicia", "123"),
-    player(116, "Brzoskwinka", "PL"),
-    player(117, "Kwas", "XD"),
-    player(118, "Młody", "EUNE"),
-    player(119, "StaryNinja", "PL"),
-    player(120, "Zielony", "777"),
-    player(121, "CzarnyLotos", "owo"),
-    player(122, "BiałyKruk", "GG"),
-    player(123, "Fala", "EUNE"),
-    player(124, "Grom", "NRG"),
-    player(125, "Iskra", "PL"),
-    player(126, "Jarzębina", "123"),
-    player(127, "Klops", "XD"),
-    player(128, "Mors", "EUNE"),
-    player(129, "Nil", "PL"),
-    player(130, "Orka", "GG"),
+    player(109, "Crumb", "NA1"),
+    player(110, "Pike", "EUNE"),
+    player(111, "Marlow", "XD"),
+    player(112, "Gh0st", "GG"),
+    player(113, "Acorn", "EUNE"),
+    player(114, "Sapper", "GG"),
+    player(115, "Kitten", "123"),
+    player(116, "Peaches", "OCE"),
+    player(117, "Sour", "XD"),
+    player(118, "Rookie", "EUNE"),
+    player(119, "OldNinja", "EZ"),
+    player(120, "Verdant", "777"),
+    player(121, "BlackLotus", "owo"),
+    player(122, "WhiteRaven", "GG"),
+    player(123, "Tide", "EUNE"),
+    player(124, "Thunder", "NRG"),
+    player(125, "Spark", "MVP"),
+    player(126, "Rowan", "123"),
+    player(127, "Meatball", "XD"),
+    player(128, "Walrus", "EUNE"),
+    player(129, "Zero", "1v9"),
+    player(130, "Orca", "GG"),
     player(131, "Puma", "777"),
-    player(132, "Ryś", "owo"),
-    player(133, "Sowa", "EUNE"),
-    player(134, "Tarpn", "PL"),
+    player(132, "Lynx", "owo"),
+    player(133, "Owl", "EUNE"),
+    player(134, "Trapper", "ACE"),
     player(135, "Watt", "XD"),
-    player(136, "Zumer", "123"),
+    player(136, "Zoomer", "123"),
 ];
 
 const CHAMPIONS: [i64; 48] = [
@@ -118,7 +121,9 @@ const ITEMS: [i64; 47] = [
 ];
 const TRINKETS: [i64; 3] = [3340, 3363, 3364];
 
-const NOTES: [&str; 8] = [
+/// Przykładowe notatki w języku interfejsu — polskie i angielskie pod tymi samymi numerami,
+/// żeby demo mogło je przemianować przy zmianie języka.
+const NOTES_PL: [&str; 8] = [
     "dobry engage",
     "ten sam build co wtedy",
     "gra agresywnie w pierwszych minutach",
@@ -129,6 +134,35 @@ const NOTES: [&str; 8] = [
     "nie przepuszcza smoka",
 ];
 
+const NOTES_EN: [&str; 8] = [
+    "good engage",
+    "same build as last time",
+    "plays aggressive early",
+    "avoids fights",
+    "deep wards — careful",
+    "weak early, strong late",
+    "ganks from level 2",
+    "never skips dragon",
+];
+
+fn notes(lang: Lang) -> &'static [&'static str] {
+    match lang {
+        Lang::Pl => &NOTES_PL,
+        Lang::En => &NOTES_EN,
+    }
+}
+
+/// Przykładowa notatka w drugim języku, jeśli `text` jest jedną z notatek demo.
+fn translated_note(lang: Lang, text: &str) -> Option<&'static str> {
+    let other = match lang {
+        Lang::Pl => &NOTES_EN,
+        Lang::En => &NOTES_PL,
+    };
+    other
+        .iter()
+        .position(|note| *note == text)
+        .map(|index| notes(lang)[index])
+}
 #[derive(Clone, Copy)]
 struct Queue {
     id: i64,
@@ -466,7 +500,7 @@ pub fn seed_history(db: &Db, seed: u64) -> AppResult<usize> {
                 params![
                     seat.player.puuid(),
                     record.game_id,
-                    rng.pick(&NOTES),
+                    rng.pick(notes(crate::texts::lang())),
                     created_ms + 3_600_000
                 ],
             )?;
@@ -475,6 +509,26 @@ pub fn seed_history(db: &Db, seed: u64) -> AppResult<usize> {
     }
     drop(conn);
     Ok(seeded)
+}
+
+/// Zmienia w bazie demo przykładowe notatki na język `lang` (tylko tryb demo, po zmianie języka
+/// w ustawieniach). Podaje liczbę zmienionych notatek; notatki wpisane ręcznie zostają.
+pub fn relabel_notes(db: &Db, lang: Lang) -> AppResult<usize> {
+    let conn = db.lock()?;
+    let notes: Vec<(i64, String)> = conn
+        .prepare("SELECT id, text FROM note ORDER BY id")?
+        .query_map([], |row| -> rusqlite::Result<(i64, String)> {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let changes: Vec<(i64, &str)> = notes
+        .iter()
+        .filter_map(|(id, text)| Some((*id, translated_note(lang, text)?)))
+        .collect();
+    for (id, text) in &changes {
+        conn.execute("UPDATE note SET text = ?2 WHERE id = ?1", params![id, text])?;
+    }
+    Ok(changes.len())
 }
 
 /// Nazwy postaci używanych w demo (z klienta League, 2026-12-22) — do kafelków z literą,
@@ -557,6 +611,8 @@ struct DemoState {
     picks_known: usize,
     /// Pełne mecze dostępne już „w historii” klienta.
     matches: HashMap<i64, FullMatch>,
+    /// Klient działa, ale nie odpowiada (do pokazania ekranu „klient niedostępny”).
+    unreachable: bool,
 }
 
 /// Scenariusz demo: trzyma bieżącą fazę, sesję i gotowe mecze oraz ogłasza zmiany fazy.
@@ -603,6 +659,11 @@ impl Demo {
         self.running.store(running, Ordering::Relaxed);
     }
 
+    /// Klient działa, ale nie odpowiada na żądania — jak klient, który się zawiesił.
+    pub fn set_unreachable(&self, unreachable: bool) {
+        self.lock().unreachable = unreachable;
+    }
+
     /// Zmienia fazę i ogłasza ją, jak klient League przez WebSocket.
     pub fn set_phase(&self, phase: &str) {
         self.lock().phase = phase.to_string();
@@ -647,22 +708,39 @@ impl Demo {
 }
 
 /// Odgrywa `games` meczów (0 = bez końca) w tempie `base` (jeden „tyk” scenariusza).
-pub async fn play(demo: Arc<Demo>, base: Duration, games: usize, seed: u64) {
+/// `input` to kanał wejść automatu — scenariusz zgłasza przez niego błąd zapisu.
+pub async fn play(
+    demo: Arc<Demo>,
+    base: Duration,
+    games: usize,
+    seed: u64,
+    input: Option<UnboundedSender<Input>>,
+) {
     let mut rng = Rng::new(seed);
     let pause = |ticks: u64| tokio::time::sleep(base * ticks as u32);
 
+    demo.set_unreachable(false);
     demo.set_running(true);
     demo.set_phase("Lobby");
     let mut index = 0;
     while games == 0 || index < games {
         index += 1;
-        // Co trzeci mecz klient znika na chwilę i wraca.
-        if index % 3 == 0 {
-            demo.set_running(false);
-            pause(4).await;
-            demo.set_running(true);
+        // Początek cyklu to trasa ekranów stanu [zgłoszenie 6, pkt 18]: czekanie, klient wyłączony,
+        // klient niedostępny, znów połączenie, błąd zapisu. Każdy stan trwa dłużej niż tyk
+        // supervisora, bo ten zauważa klienta dopiero przy swoim tyknięciu.
+        pause(6).await;
+        demo.set_running(false);
+        pause(10).await;
+        demo.set_running(true);
+        demo.set_unreachable(true);
+        pause(10).await;
+        demo.set_unreachable(false);
+        pause(6).await;
+        if let Some(input) = &input {
+            let failure = AppError::core_system_args("core.error.db", &["database is locked"]);
+            let _ = input.send(Input::Problem(failure.to_string()));
         }
-        pause(4).await;
+        pause(8).await;
         let plan = plan_game(&mut rng, 1000 + index);
 
         demo.start_game(&plan);
@@ -728,7 +806,14 @@ impl Source for DemoSource {
     }
 
     async fn phase(&self) -> AppResult<String> {
-        Ok(self.demo.lock().phase.clone())
+        let state = self.demo.lock();
+        if state.unreachable {
+            // Błąd połączenia: tylko taki supervisor uznaje za „klient niedostępny”.
+            return Err(AppError::Lcu(LcuError::Transport(
+                "connection refused (demo)".into(),
+            )));
+        }
+        Ok(state.phase.clone())
     }
 
     /// Jak u klienta: bez gry (faza `None`) nie ma sesji.
@@ -912,12 +997,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unreachable_client_reports_a_transport_error() {
+        let demo = Demo::new();
+        demo.set_unreachable(true);
+        let error = demo.source().phase().await.unwrap_err();
+        assert!(
+            matches!(error, AppError::Lcu(LcuError::Transport(_))),
+            "błąd: {error}"
+        );
+        demo.set_unreachable(false);
+        assert_eq!(demo.source().phase().await.unwrap(), "Lobby");
+    }
+
+    #[tokio::test]
     async fn scenario_plays_whole_games_and_announces_phases() {
         let demo = Demo::new();
         let mut feed = demo.subscribe();
         let player = demo.clone();
         tokio::spawn(async move {
-            play(player, Duration::from_millis(2), 2, 42).await;
+            play(player, Duration::from_millis(2), 2, 42, None).await;
         });
 
         let mut phases = Vec::new();
@@ -943,6 +1041,56 @@ mod tests {
                 "brak fazy {expected}: {phases:?}"
             );
         }
+    }
+
+    #[test]
+    fn sample_names_are_english_like() {
+        let polish = |text: &str| text.chars().any(|c| "ąćęłńóśźż".contains(c));
+        assert!(!polish(OWNER.name) && !polish(OWNER.tag));
+        for player in &POOL {
+            assert!(
+                !polish(player.name) && !polish(player.tag),
+                "{}#{}",
+                player.name,
+                player.tag
+            );
+        }
+    }
+
+    #[test]
+    fn sample_notes_follow_the_interface_language() {
+        let db = crate::db::open_in_memory().unwrap();
+        seed_history(&db, 7).unwrap();
+        conn_of(&db)
+            .execute(
+                "INSERT INTO note (puuid, game_id, text, created_at_ms, updated_at_ms)
+                 SELECT puuid, (SELECT min(game_id) FROM \"match\"), 'moja notatka', 1, 1
+                 FROM player LIMIT 1
+                 ON CONFLICT (puuid, game_id) DO NOTHING",
+                [],
+            )
+            .unwrap();
+        let texts = |list: &[&str]| -> usize {
+            let conn = conn_of(&db);
+            let mut rows = conn.prepare("SELECT text FROM note").unwrap();
+            rows.query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .map(|text| text.unwrap())
+                .inspect(|text| {
+                    assert!(
+                        list.contains(&text.as_str()) || text == "moja notatka",
+                        "{text}"
+                    )
+                })
+                .count()
+        };
+        assert!(texts(&NOTES_PL) >= 5);
+        assert_eq!(relabel_notes(&db, Lang::En).unwrap(), texts(&NOTES_EN) - 1);
+        assert_eq!(relabel_notes(&db, Lang::Pl).unwrap(), texts(&NOTES_PL) - 1);
+    }
+
+    fn conn_of(db: &Db) -> std::sync::MutexGuard<'_, rusqlite::Connection> {
+        db.lock().unwrap()
     }
 
     #[test]
