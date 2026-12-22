@@ -17,11 +17,9 @@ pub struct Db(pub Mutex<Connection>);
 
 impl Db {
     pub fn lock(&self) -> AppResult<MutexGuard<'_, Connection>> {
-        self.0.lock().map_err(|_| {
-            AppError::InvalidData(
-                "blokada bazy danych została przejęta po błędzie w innym wątku".into(),
-            )
-        })
+        self.0
+            .lock()
+            .map_err(|_| AppError::core_invalid("core.error.dbLockPoisoned"))
     }
 }
 

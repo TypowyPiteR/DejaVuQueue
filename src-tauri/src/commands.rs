@@ -27,6 +27,7 @@ use crate::model::{
     RestoreReport, SettingsView,
 };
 use crate::sync::{self, account_of};
+use crate::texts::{Lang, text};
 use crate::tray;
 use crate::update::{self, PendingUpdate, Progress, ReleaseSource, Stage, Update};
 
@@ -48,27 +49,45 @@ pub fn get_settings() -> AppResult<SettingsView> {
 }
 
 /// Zmienia ustawienia; `None` zostawia wartość bez zmian. Autostart jest od razu dopasowany
-/// do nowego ustawienia.
+/// do nowego ustawienia, a zmiana języka od razu zastosowana (także w menu zasobnika).
 #[tauri::command]
 pub fn set_settings(
     app: AppHandle,
     autostart: Option<bool>,
     check_updates: Option<bool>,
+    language: Option<String>,
 ) -> AppResult<SettingsView> {
     let data_dir = config::active_data_dir()?;
     let mut cfg = Config::load(&data_dir)?;
     let was_autostart = cfg.autostart;
+    let was_lang = cfg.lang();
     if let Some(value) = autostart {
         cfg.autostart = value;
     }
     if let Some(value) = check_updates {
         cfg.check_updates = value;
     }
+    if let Some(value) = &language {
+        cfg.language = Some(parse_lang(value)?);
+    }
     cfg.save(&data_dir)?;
     if was_autostart != cfg.autostart && !crate::demo::enabled() {
-        tray::sync_autostart(&cfg, &tray::PluginAutostart(app))?;
+        tray::sync_autostart(&cfg, &tray::PluginAutostart(app.clone()))?;
+    }
+    if cfg.lang() != was_lang {
+        crate::texts::set_lang(cfg.lang());
+        tray::set_language(&app);
     }
     settings_view()
+}
+
+/// Język z ustawień: „pl” albo „en”; każdy inny jest błędem.
+fn parse_lang(value: &str) -> AppResult<Lang> {
+    match value {
+        "pl" => Ok(Lang::Pl),
+        "en" => Ok(Lang::En),
+        other => Err(AppError::core_args("core.error.unknownLanguage", &[other])),
+    }
 }
 
 /// Okno wyboru folderu danych; `None`, gdy użytkownik je zamknął.
@@ -77,7 +96,7 @@ pub async fn choose_data_dir(app: AppHandle) -> Option<String> {
     tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
             .file()
-            .set_title("Wybierz folder danych Déjà Queue")
+            .set_title(text("core.dialog.pickDataDir"))
             .blocking_pick_folder()
     })
     .await
@@ -91,9 +110,7 @@ pub async fn choose_data_dir(app: AppHandle) -> Option<String> {
 #[tauri::command]
 pub async fn move_data_dir(db: State<'_, Arc<Db>>, new_dir: String) -> AppResult<SettingsView> {
     if crate::demo::enabled() {
-        return Err(AppError::InvalidData(
-            "w trybie demo folderu danych nie da się zmienić".into(),
-        ));
+        return Err(AppError::core_invalid("core.error.demoNoDataDirChange"));
     }
     relocate(&db, &new_dir)?;
     settings_view()
@@ -106,7 +123,9 @@ pub fn open_data_dir(app: AppHandle) -> AppResult<()> {
     std::fs::create_dir_all(&dir)?;
     app.opener()
         .open_path(dir.to_string_lossy().into_owned(), None::<&str>)
-        .map_err(|error| AppError::System(format!("otwarcie folderu danych: {error}")))?;
+        .map_err(|error| {
+            AppError::core_system_args("core.error.openDataDir", &[&error.to_string()])
+        })?;
     Ok(())
 }
 
@@ -154,9 +173,9 @@ pub async fn export_zip(app: AppHandle) -> AppResult<Option<String>> {
     let chosen = tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
             .file()
-            .set_title("Zapisz kopię danych Déjà Queue")
+            .set_title(text("core.dialog.saveBackup"))
             .set_file_name("deja-queue-dane.zip")
-            .add_filter("Kopia danych", &["zip"])
+            .add_filter(text("core.dialog.zipFilter"), &["zip"])
             .blocking_save_file()
     })
     .await
@@ -183,15 +202,13 @@ pub async fn import_zip(
     to_machine: State<'_, ToMachine>,
 ) -> AppResult<Option<RestoreReport>> {
     if crate::demo::enabled() {
-        return Err(AppError::InvalidData(
-            "w trybie demo nie wczytuje się kopii danych".into(),
-        ));
+        return Err(AppError::core_invalid("core.error.demoNoRestore"));
     }
     let chosen = tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
             .file()
-            .set_title("Wybierz kopię danych Déjà Queue")
-            .add_filter("Kopia danych", &["zip"])
+            .set_title(text("core.dialog.pickBackup"))
+            .add_filter(text("core.dialog.zipFilter"), &["zip"])
             .blocking_pick_file()
     })
     .await
@@ -254,7 +271,7 @@ pub async fn install_update(
     let update = pending
         .lock()?
         .take()
-        .ok_or_else(|| AppError::Message("najpierw sprawdź, czy jest nowa wersja".into()))?;
+        .ok_or_else(|| AppError::core("core.error.checkUpdateFirst"))?;
     let source = source.inner().clone();
     tokio::spawn(async move {
         let installed = install_checked(&app, &source, &update).await;
@@ -293,7 +310,7 @@ async fn install_checked(
     let name = std::env::current_exe()?
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
-        .ok_or_else(|| AppError::Message("nieznana nazwa programu".into()))?;
+        .ok_or_else(|| AppError::core("core.error.unknownProgramName"))?;
     update::install(&update::extract_executable(&bytes, &name)?).map(|_| ())
 }
 
@@ -386,6 +403,7 @@ fn settings_view() -> AppResult<SettingsView> {
         check_updates: cfg.check_updates,
         data_dir: data_dir.to_string_lossy().into_owned(),
         setup_done: cfg.setup_done,
+        language: cfg.lang(),
         version: crate::VERSION.to_string(),
     })
 }
@@ -529,7 +547,10 @@ pub fn search_players(
 pub fn player_page(db: State<'_, Arc<Db>>, puuid: String) -> AppResult<PlayerPage> {
     let conn = db.lock()?;
     let Some(owner) = crate::db::players::owner_puuid(&conn)? else {
-        return Err(AppError::NotFound(format!("gracz {puuid}")));
+        return Err(AppError::core_not_found_args(
+            "core.error.playerNotFound",
+            &[&puuid],
+        ));
     };
     crate::db::players::player_page(&conn, &owner, &puuid)
 }
@@ -577,7 +598,7 @@ fn client() -> AppResult<LcuClient> {
 #[tauri::command]
 pub async fn asset_url(db: State<'_, Arc<Db>>, kind: String, id: i64) -> AppResult<String> {
     let kind = AssetKind::parse(&kind)
-        .ok_or_else(|| AppError::InvalidData(format!("nieznany rodzaj ikony: {kind}")))?;
+        .ok_or_else(|| AppError::core_invalid_args("core.error.unknownAssetKind", &[&kind]))?;
     let data_dir = config::active_data_dir()?;
     let cache = AssetCache::new(&data_dir);
     let path = match cache.cached(kind, id) {
@@ -601,9 +622,10 @@ fn joined<T, E: Into<AppError>>(
     match result {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(error)) => Err(error.into()),
-        Err(error) => Err(AppError::InvalidData(format!(
-            "zadanie w tle nie doszło do skutku: {error}"
-        ))),
+        Err(error) => Err(AppError::core_invalid_args(
+            "core.error.backgroundTaskFailed",
+            &[&error.to_string()],
+        )),
     }
 }
 

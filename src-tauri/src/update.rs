@@ -25,10 +25,6 @@ pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// Platforma w manifeście, którą czyta ta aplikacja.
 const PLATFORM: &str = "windows-x86_64";
 
-fn invalid(what: &str) -> AppError {
-    AppError::InvalidData(format!("aktualizacja: {what}"))
-}
-
 /// Nagłówki każdego zapytania o wydanie: nazwa programu i akceptowana odpowiedź.
 pub fn update_headers() -> Vec<(String, String)> {
     vec![
@@ -74,8 +70,9 @@ pub struct ReleaseSource {
 }
 
 pub fn parse_manifest(json: &str) -> AppResult<Update> {
-    let value: Value = serde_json::from_str(json).map_err(|_| invalid("manifest nie jest JSON"))?;
-    let shape = || invalid("manifest ma nieoczekiwany kształt");
+    let value: Value = serde_json::from_str(json)
+        .map_err(|_| AppError::core_invalid("core.error.manifestNotJson"))?;
+    let shape = || AppError::core_invalid("core.error.manifestShape");
     let platform = value
         .pointer(&format!("/platforms/{PLATFORM}"))
         .ok_or_else(shape)?;
@@ -111,7 +108,7 @@ fn numbers(version: &str) -> Option<Vec<u64>> {
 /// Sprawdza, że `bytes` są podpisane kluczem prywatnym odpowiadającym `public_key`.
 pub fn verify(public_key: &str, bytes: &[u8], signature_base64: &str) -> AppResult<()> {
     fn mismatch<T>(_: T) -> AppError {
-        invalid("podpis nie pasuje do pobranego pliku")
+        AppError::core_invalid("core.error.signatureMismatch")
     }
     let signature = String::from_utf8(
         base64::engine::general_purpose::STANDARD
@@ -136,10 +133,10 @@ pub fn verify(public_key: &str, bytes: &[u8], signature_base64: &str) -> AppResu
 /// Zawartość pliku programu z paczki aktualizacji; paczka może mieć inne pliki.
 pub fn extract_executable(zip_bytes: &[u8], exe_name: &str) -> AppResult<Vec<u8>> {
     let mut archive = ZipArchive::new(Cursor::new(zip_bytes))
-        .map_err(|_| invalid("paczka aktualizacji nie jest plikiem ZIP"))?;
+        .map_err(|_| AppError::core_invalid("core.error.updateNotZip"))?;
     let mut file = archive
         .by_name(exe_name)
-        .map_err(|_| invalid(&format!("w paczce nie ma pliku {exe_name}")))?;
+        .map_err(|_| AppError::core_invalid_args("core.error.updateMissingFile", &[exe_name]))?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     Ok(bytes)
@@ -159,9 +156,10 @@ async fn get_bytes(url: &str, headers: &[(String, String)]) -> AppResult<Vec<u8>
     let response = request.send().await?;
     let status = response.status();
     if !status.is_success() {
-        return Err(AppError::Message(format!(
-            "serwer aktualizacji odpowiedział kodem {status}"
-        )));
+        return Err(AppError::core_args(
+            "core.error.serverStatus",
+            &[&status.to_string()],
+        ));
     }
     Ok(response.bytes().await?.to_vec())
 }
@@ -170,7 +168,8 @@ async fn get_bytes(url: &str, headers: &[(String, String)]) -> AppResult<Vec<u8>
 pub async fn check(source: &ReleaseSource, current: &str) -> AppResult<Option<Update>> {
     let manifest = get_bytes(&source.manifest_url, &update_headers()).await?;
     let manifest = parse_manifest(
-        std::str::from_utf8(&manifest).map_err(|_| invalid("manifest nie jest tekstem"))?,
+        std::str::from_utf8(&manifest)
+            .map_err(|_| AppError::core_invalid("core.error.manifestNotText"))?,
     )?;
     Ok(version_is_newer(current, &manifest.version).then_some(manifest))
 }
@@ -187,9 +186,10 @@ pub async fn download(
     let mut response = request.send().await?;
     let status = response.status();
     if !status.is_success() {
-        return Err(AppError::Message(format!(
-            "serwer aktualizacji odpowiedział kodem {status}"
-        )));
+        return Err(AppError::core_args(
+            "core.error.serverStatus",
+            &[&status.to_string()],
+        ));
     }
     let total = response.content_length().filter(|total| *total > 0);
     let mut bytes = Vec::new();
@@ -210,12 +210,12 @@ pub fn install(bytes: &[u8]) -> AppResult<PathBuf> {
     let current = std::env::current_exe()?;
     let name = current
         .file_name()
-        .ok_or_else(|| invalid("nieznana nazwa programu"))?
+        .ok_or_else(|| AppError::core_invalid("core.error.unknownProgramName"))?
         .to_string_lossy()
         .into_owned();
     let dir = current
         .parent()
-        .ok_or_else(|| invalid("nieznany folder programu"))?;
+        .ok_or_else(|| AppError::core_invalid("core.error.unknownProgramDir"))?;
     let staged = dir.join(format!(".{name}-update"));
     let old = dir.join(format!("{name}.old"));
     std::fs::write(&staged, bytes)?;
@@ -231,9 +231,10 @@ pub fn install(bytes: &[u8]) -> AppResult<PathBuf> {
     })();
     if let Err(error) = replaced {
         let _ = std::fs::remove_file(&staged);
-        return Err(AppError::Message(format!(
-            "nie udało się podmienić pliku programu: {error}"
-        )));
+        return Err(AppError::core_args(
+            "core.error.replaceFailed",
+            &[&error.to_string()],
+        ));
     }
     Ok(current)
 }
@@ -256,7 +257,7 @@ pub fn remove_leftovers() {
 /// Skąd brać wydania: sekcja `plugins.updater` konfiguracji Tauri (klucz publiczny
 /// autorstwa aktualizacji i adres manifestu — pierwszy z listy).
 pub fn source_from_plugins(plugins: &HashMap<String, Value>) -> AppResult<ReleaseSource> {
-    let missing = || invalid("w konfiguracji brak plugins.updater (pubkey, endpoints)");
+    let missing = || AppError::core_invalid("core.error.updaterConfigMissing");
     let updater = plugins.get("updater").ok_or_else(missing)?;
     let public_key = updater
         .get("pubkey")
@@ -307,11 +308,9 @@ pub struct PendingUpdate(pub std::sync::Mutex<Option<Update>>);
 
 impl PendingUpdate {
     pub fn lock(&self) -> AppResult<std::sync::MutexGuard<'_, Option<Update>>> {
-        self.0.lock().map_err(|_| {
-            AppError::InvalidData(
-                "blokada oczekującej aktualizacji została przejęta po błędzie w innym wątku".into(),
-            )
-        })
+        self.0
+            .lock()
+            .map_err(|_| AppError::core_invalid("core.error.pendingLockPoisoned"))
     }
 }
 

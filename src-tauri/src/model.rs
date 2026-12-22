@@ -209,6 +209,8 @@ pub struct SettingsView {
     /// Obecny katalog z danymi.
     pub data_dir: String,
     pub setup_done: bool,
+    /// Język interfejsu: wybrany w ustawieniach albo język systemu.
+    pub language: crate::texts::Lang,
     /// Wersja tego programu.
     pub version: String,
 }

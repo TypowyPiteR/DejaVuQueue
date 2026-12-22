@@ -205,7 +205,7 @@ async fn open(creds: &Credentials) -> AppResult<Socket> {
         ),
     )
     .await
-    .map_err(|_| LcuError::Transport("timeout gniazda zdarzeń".into()))?
+    .map_err(|_| LcuError::Transport(crate::texts::text("core.error.wsTimeout")))?
     .map_err(|error| match error {
         WsError::Http(response) if response.status() == 401 => LcuError::Unauthorized,
         error => LcuError::Transport(error.to_string()),

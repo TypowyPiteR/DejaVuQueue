@@ -22,6 +22,7 @@ const settings: SettingsView = {
   checkUpdates: true,
   dataDir: "C:\\Gry\\DejaVuQueue\\dane",
   setupDone: true,
+  language: "pl",
   version: "0.1.0",
 };
 function panel() {

@@ -207,6 +207,8 @@ export interface PlayerPage {
   matches: PlayerMatch[];
 }
 
+import type { Lang } from "./i18n";
+
 /** Ustawienia aplikacji i stan pierwszego uruchomienia. */
 export interface SettingsView {
   autostart: boolean;
@@ -214,6 +216,8 @@ export interface SettingsView {
   /** Obecny katalog z danymi. */
   dataDir: string;
   setupDone: boolean;
+  /** Język interfejsu: wybrany w ustawieniach albo język systemu. */
+  language: Lang;
   /** Wersja tego programu. */
   version: string;
 }

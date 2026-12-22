@@ -15,6 +15,7 @@ pub mod lcu;
 pub mod matches;
 pub mod model;
 pub mod sync;
+pub mod texts;
 pub mod tray;
 pub mod update;
 
@@ -76,6 +77,8 @@ pub fn run() {
 
             // Konfiguracja: czy pierwsze uruchomienie zostało już dokończone (ekran z zadania 17).
             let cfg = config::Config::load(&data_dir)?;
+            // Język tekstów rdzenia (zasobnik, okna, komunikaty) — przed pierwszym z nich.
+            texts::set_lang(cfg.lang());
             let db = Arc::new(db::open(&data_dir)?);
             let latest = Arc::new(Latest::default());
             app.manage(latest.clone());

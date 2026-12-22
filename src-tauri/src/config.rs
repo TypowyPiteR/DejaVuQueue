@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
+use crate::texts::{Lang, system_lang};
 
 const CONFIG_FILE: &str = "config.json";
 const REG_PATH: &str = r"Software\DejaVuQueue";
@@ -71,9 +72,7 @@ pub fn require_absolute(path: &Path) -> AppResult<()> {
     if path.is_absolute() {
         Ok(())
     } else {
-        Err(AppError::InvalidData(
-            "ścieżka folderu danych musi być pełna (z literą dysku)".into(),
-        ))
+        Err(AppError::core_invalid("core.error.dataDirAbsolute"))
     }
 }
 
@@ -87,15 +86,11 @@ const ICONS_DIR: &str = "ikony";
 pub fn move_data_dir(from: &Path, to: &Path) -> AppResult<()> {
     require_absolute(to)?;
     if to.is_file() {
-        return Err(AppError::InvalidData(
-            "wybrane miejsce na dane jest plikiem, a nie folderem".into(),
-        ));
+        return Err(AppError::core_invalid("core.error.dataDirIsFile"));
     }
     let database = Path::new(crate::db::DB_FILE);
     if to.join(database).exists() {
-        return Err(AppError::InvalidData(
-            "wybrany folder zawiera już bazę Déjà Queue".into(),
-        ));
+        return Err(AppError::core_invalid("core.error.dataDirHasDatabase"));
     }
     let created = !to.exists();
     std::fs::create_dir_all(to)?;
@@ -163,6 +158,9 @@ pub struct Config {
     pub autostart: bool,
     pub check_updates: bool,
     pub setup_done: bool,
+    /// Język interfejsu wybrany w ustawieniach; `None` — język systemu Windows.
+    #[serde(deserialize_with = "optional_lang")]
+    pub language: Option<Lang>,
 }
 
 impl Default for Config {
@@ -171,11 +169,17 @@ impl Default for Config {
             autostart: true,
             check_updates: true,
             setup_done: false,
+            language: None,
         }
     }
 }
 
 impl Config {
+    /// Język interfejsu: wybrany w ustawieniach, a przy braku wyboru — język systemu Windows.
+    pub fn lang(&self) -> Lang {
+        self.language.unwrap_or_else(system_lang)
+    }
+
     /// Brak pliku oznacza ustawienia domyślne; brakujące pola też.
     pub fn load(data_dir: &Path) -> AppResult<Self> {
         let path = data_dir.join(CONFIG_FILE);
@@ -196,9 +200,24 @@ impl Config {
     }
 }
 
+/// Język z pliku konfiguracji: „pl” albo „en”; nieznana wartość znaczy wybór automatyczny,
+/// żeby ręcznie zmieniony plik nie uniemożliwił uruchomienia.
+fn optional_lang<'de, D>(deserializer: D) -> Result<Option<Lang>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value: Option<String> = Option::deserialize(deserializer)?;
+    Ok(value.and_then(|value| match value.as_str() {
+        "pl" => Some(Lang::Pl),
+        "en" => Some(Lang::En),
+        _ => None,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::texts::{Lang, system_lang};
     use std::cell::RefCell;
     use std::collections::HashMap;
 
@@ -277,6 +296,7 @@ mod tests {
                 autostart: true,
                 check_updates: true,
                 setup_done: false,
+                language: None,
             }
         );
 
@@ -284,10 +304,20 @@ mod tests {
             autostart: false,
             check_updates: true,
             setup_done: true,
+            language: Some(Lang::En),
         };
         changed.save(dir.path()).unwrap();
 
         assert_eq!(Config::load(dir.path()).unwrap(), changed);
+    }
+
+    #[test]
+    fn unknown_language_in_config_falls_back_to_automatic() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("config.json"), r#"{"language":"xx"}"#).unwrap();
+
+        assert_eq!(Config::load(dir.path()).unwrap().language, None);
+        assert_eq!(Config::default().lang(), system_lang());
     }
 
     #[test]

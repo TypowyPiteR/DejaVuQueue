@@ -147,11 +147,10 @@ fn skeleton_player(
 /// Pola, których pełny mecz nie zawiera (np. opis kolejki), zostają z szkieletu.
 pub fn merge_full_match(rec: &mut MatchRecord, full: &FullMatch) -> AppResult<()> {
     if full.game_id != 0 && full.game_id != rec.game_id {
-        return Err(AppError::InvalidData(format!(
-            "pełny mecz {} nie jest meczem {game_id}",
-            full.game_id,
-            game_id = rec.game_id
-        )));
+        return Err(AppError::core_invalid_args(
+            "core.error.mergeMismatch",
+            &[&full.game_id.to_string(), &rec.game_id.to_string()],
+        ));
     }
     let team_win = |team_id: i64| {
         full.teams

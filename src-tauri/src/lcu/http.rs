@@ -58,7 +58,7 @@ impl LcuClient {
                 .map_err(transport),
             StatusCode::UNAUTHORIZED => Err(LcuError::Unauthorized.into()),
             StatusCode::NOT_FOUND => Err(LcuError::NotFound.into()),
-            status => Err(LcuError::Protocol(format!("HTTP {status} dla {path}")).into()),
+            status => Err(LcuError::Protocol(format!("HTTP {status} ({path})")).into()),
         }
     }
 }

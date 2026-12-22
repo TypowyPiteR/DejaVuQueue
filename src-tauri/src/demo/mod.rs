@@ -714,7 +714,7 @@ impl Source for DemoSource {
         let demo = ACTIVE
             .get()
             .map(Arc::clone)
-            .ok_or_else(|| AppError::InvalidData("tryb demo nie został uruchomiony".into()))?;
+            .ok_or_else(|| AppError::core_invalid("core.error.demoNotLaunched"))?;
         let feed = want_events.then(|| {
             Box::new(DemoFeed {
                 receiver: demo.subscribe(),

@@ -44,7 +44,7 @@ pub fn export_zip(db_path: &Path, config_path: &Path, dest: &Path) -> AppResult<
 
 /// Błąd pliku ZIP jako błąd aplikacji.
 fn zip_error(error: zip::result::ZipError) -> AppError {
-    AppError::InvalidData(format!("kopia danych: {error}"))
+    AppError::core_invalid_args("core.error.backupPrefix", &[&error.to_string()])
 }
 
 /// Wczytuje dane z pliku ZIP do katalogu danych: bazę i konfigurację (jeśli jest). Poprzednia
@@ -53,19 +53,20 @@ fn zip_error(error: zip::result::ZipError) -> AppError {
 /// bieżących danych. Tego, kogo nie ma w kopii, ta funkcja nie dotyka; wywołujący otwiera bazę
 /// ponownie.
 pub fn import_zip(zip_path: &Path, data_dir: &Path) -> AppResult<Option<String>> {
-    let invalid = |what: &str| AppError::InvalidData(format!("kopia danych: {what}"));
     let file = std::fs::File::open(zip_path)?;
-    let mut archive = ZipArchive::new(file).map_err(|_| invalid("to nie jest plik ZIP"))?;
+    let mut archive =
+        ZipArchive::new(file).map_err(|_| AppError::core_invalid("core.error.backupNotZip"))?;
 
-    let version = read_entry(&mut archive, VERSION_FILE, &invalid)?
-        .ok_or_else(|| invalid("brak numeru wersji"))?;
+    let version = read_entry(&mut archive, VERSION_FILE)?
+        .ok_or_else(|| AppError::core_invalid("core.error.backupNoVersion"))?;
     let version = String::from_utf8_lossy(&version).trim().to_string();
     if version != VERSION {
-        return Err(invalid(&format!(
-            "wersja formatu {version} — ta wersja aplikacji czyta kopie w wersji {VERSION}"
-        )));
+        return Err(AppError::core_invalid_args(
+            "core.error.backupVersion",
+            &[&version, VERSION],
+        ));
     }
-    let config = read_entry(&mut archive, CONFIG, &invalid)?;
+    let config = read_entry(&mut archive, CONFIG)?;
 
     // Baza trafia najpierw do pliku tymczasowego w katalogu danych i jest sprawdzana.
     let extracted = tempfile::Builder::new()
@@ -74,7 +75,7 @@ pub fn import_zip(zip_path: &Path, data_dir: &Path) -> AppResult<Option<String>>
     copy(
         &mut archive
             .by_name(DATABASE)
-            .map_err(|_| invalid("brak bazy danych"))?,
+            .map_err(|_| AppError::core_invalid("core.error.backupNoDatabase"))?,
         &mut std::fs::File::create(extracted.path())?,
     )?;
     check_database(extracted.path())?;
@@ -111,35 +112,36 @@ pub fn import_zip(zip_path: &Path, data_dir: &Path) -> AppResult<Option<String>>
 fn read_entry<R: std::io::Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     name: &str,
-    invalid: &dyn Fn(&str) -> AppError,
 ) -> AppResult<Option<Vec<u8>>> {
     match archive.by_name(name) {
         Ok(mut entry) => {
             let mut bytes = Vec::new();
-            entry
-                .read_to_end(&mut bytes)
-                .map_err(|_| invalid(&format!("nie udało się odczytać wpisu {name}")))?;
+            entry.read_to_end(&mut bytes).map_err(|_| {
+                AppError::core_invalid_args("core.error.backupEntryUnreadable", &[name])
+            })?;
             Ok(Some(bytes))
         }
         Err(zip::result::ZipError::FileNotFound) => Ok(None),
-        Err(_) => Err(invalid(&format!("uszkodzony wpis {name}"))),
+        Err(_) => Err(AppError::core_invalid_args(
+            "core.error.backupEntryCorrupt",
+            &[name],
+        )),
     }
 }
 
 /// Baza z kopii ma się dać otworzyć, ma być cała i nie może pochodzić z nowszej wersji schematu.
 fn check_database(path: &Path) -> AppResult<()> {
-    let invalid = |what: &str| AppError::InvalidData(format!("kopia danych: {what}"));
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|_| invalid("plik bazy nie jest bazą danych"))?;
+        .map_err(|_| AppError::core_invalid("core.error.backupNotDatabase"))?;
     let check: String = conn
         .query_row("PRAGMA quick_check", [], |row| row.get(0))
-        .map_err(|_| invalid("plik bazy nie jest bazą danych"))?;
+        .map_err(|_| AppError::core_invalid("core.error.backupNotDatabase"))?;
     if check != "ok" {
-        return Err(invalid("baza w kopii jest uszkodzona"));
+        return Err(AppError::core_invalid("core.error.backupDatabaseCorrupt"));
     }
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version > crate::db::schema_version() {
-        return Err(invalid("kopia pochodzi z nowszej wersji aplikacji"));
+        return Err(AppError::core_invalid("core.error.backupFromNewer"));
     }
     Ok(())
 }
