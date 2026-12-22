@@ -289,6 +289,26 @@ describe("History", () => {
     expect(screen.queryByText(/Pierwszy mecz/)).toBeNull();
   });
 
+  it("nowa notatka zaczyna się od przerywanej ramki „Dodaj notatkę” na miejscu edytora", async () => {
+    searchPlayers.mockResolvedValue(rows);
+    playerPage.mockResolvedValue(pageFor("p1"));
+    render(<History saveNote={saveNote} deleteNote={deleteNote} />);
+
+    const box = within(await screen.findByTestId("match-9")).getByRole("button", {
+      name: "Dodaj notatkę do tego meczu",
+    });
+    expect(box).toHaveClass("addnote");
+    expect(box).toHaveTextContent("Dodaj notatkę");
+    expect(within(field(9)).queryByRole("textbox")).toBeNull();
+
+    await user.click(box);
+
+    expect(within(field(9)).getByRole("textbox")).toHaveFocus();
+    expect(
+      within(field(9)).queryByRole("button", { name: "Dodaj notatkę do tego meczu" }),
+    ).toBeNull();
+  });
+
   it("otwarte pole notatki ma od razu „Zapisz” (nieaktywny przy pustym tekście) i „Usuń” zamykające pole", async () => {
     searchPlayers.mockResolvedValue(rows);
     playerPage.mockResolvedValue(pageFor("p1"));

@@ -71,8 +71,15 @@ export function Postgame({
       return next;
     });
 
-  // Pole jest otwarte (ma pole tekstowe), gdy nie ma zapisanej notatki albo jest edytowana.
-  const isOpen = (player: PostgamePlayer) => !notes.has(player.puuid) || editing.has(player.puuid);
+  // Pole tekstowe jest otwarte tylko po kliknięciu ramki „Dodaj notatkę” albo „Edytuj”;
+  // bez tego na miejscu edytora jest przerywana ramka [zgłoszenie 5, pkt 8].
+  const isOpen = (player: PostgamePlayer) => editing.has(player.puuid);
+  // Otwiera pole nowej notatki (z tekstem zostawionym w szkicu, jeśli jakiś był).
+  const openNew = (player: PostgamePlayer) => {
+    setDraft(player.puuid, drafts.get(player.puuid) ?? "");
+    focusAfterRender.current = player.puuid;
+    setEditing((current) => new Set(current).add(player.puuid));
+  };
   const present = players.map((player, index) => (isOpen(player) ? index : -1)).filter((index) => index >= 0);
 
   const focusRelative = (index: number, direction: 1 | -1) => {
@@ -89,7 +96,7 @@ export function Postgame({
 
   // Kosz: przy edycji usuwa zapisaną notatkę, przy nowym wpisie czyści pole.
   const trash = async (player: PostgamePlayer) => {
-    if (editing.has(player.puuid)) {
+    if (notes.has(player.puuid)) {
       await deleteNote(player.puuid);
       setNotes((current) => {
         const next = new Map(current);
@@ -110,6 +117,9 @@ export function Postgame({
       if (text.trim() !== "") {
         void commit(player.puuid, text).then(() => focusRelative(index, 1));
       } else {
+        // Puste pole się zamyka (wraca ramka), a kursor idzie do następnego otwartego pola.
+        dropDraft(player.puuid);
+        stopEditing(player.puuid);
         focusRelative(index, 1);
       }
     } else if (event.key === "Escape") {
@@ -171,6 +181,19 @@ export function Postgame({
         {content}
       </div>
     );
+    if (!saved && !isOpen(player)) {
+      return area(
+        <button
+          type="button"
+          className="addnote"
+          data-testid={`note-add-${player.puuid}`}
+          aria-label={t("notes.addForPlayer", { name: playerName(player) })}
+          onClick={() => openNew(player)}
+        >
+          {t("notes.add")}
+        </button>,
+      );
+    }
     if (saved && !editing.has(player.puuid)) {
       return area(
         <div className="saved">

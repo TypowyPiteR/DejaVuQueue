@@ -62,8 +62,12 @@ function field(puuid: string): HTMLElement {
   return screen.getByTestId(`note-field-${puuid}`);
 }
 
+function box(puuid: string): HTMLElement {
+  return screen.getByTestId(`note-add-${puuid}`);
+}
+
 describe("Postgame", () => {
-  it("pokazuje kolumny, własną kartę bez pola notatki i pola graczy bez notatki", () => {
+  it("pokazuje kolumny, własną kartę bez pola notatki i ramki „Dodaj notatkę” zamiast pól", () => {
     setup();
 
     expect(screen.getByText("TwojNick#EUNE")).toBeInTheDocument();
@@ -74,67 +78,97 @@ describe("Postgame", () => {
     expect(screen.getAllByText("2 mecze")).toHaveLength(2);
     expect(screen.getByText("1 mecz")).toBeInTheDocument();
     expect(screen.getAllByText("📝 1 wcześniejsza")).toHaveLength(2);
-    // Gracze bez notatki mają pola; gracz z zapisaną notatkę ma złote pole z tekstem.
-    expect(screen.getAllByPlaceholderText("Dodaj notatkę do tego meczu")).toHaveLength(2);
+    // Gracz bez notatki ma przerywaną ramkę na miejscu edytora, a nie otwarte pole; gracz
+    // z zapisaną notatką ma złote pole z tekstem.
+    expect(box("p1")).toHaveTextContent("Dodaj notatkę");
+    expect(box("p2")).toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.getByText("📝 „Yasuo jak zawsze na froncie”")).toBeInTheDocument();
-    expect(within(field("ja")).queryByRole("textbox")).toBeNull();
+    expect(within(field("ja")).queryByTestId("note-add-ja")).toBeNull();
     const allies = document.querySelector(".col.with");
     const enemies = document.querySelector(".col.vs");
     expect(within(allies as HTMLElement).getByText("Gracz-p1#EUNE")).toBeInTheDocument();
     expect(within(enemies as HTMLElement).getByText("Gracz-e1#EUNE")).toBeInTheDocument();
   });
 
-  it("kursor od razu jest w pierwszym polu", () => {
+  it("kliknięcie ramki zastępuje ją edytorem i daje mu kursor", async () => {
     setup();
+    expect(screen.queryByRole("textbox")).toBeNull();
 
-    expect(screen.getAllByPlaceholderText("Dodaj notatkę do tego meczu")[0]).toHaveFocus();
+    await userEvent.click(box("p2"));
+
+    const editor = within(field("p2")).getByRole("textbox");
+    expect(editor).toHaveFocus();
+    expect(editor).toHaveAttribute("aria-label", "Notatka do Gracz-p2#EUNE");
+    // Ramka ustępuje edytorowi; pozostałe ramki zostają.
+    expect(screen.queryByTestId("note-add-p2")).toBeNull();
+    expect(box("p1")).toBeInTheDocument();
   });
 
-  it("przyciski są zawsze widoczne; Zapisz staje się aktywny po wpisaniu tekstu; Enter zapisuje i przechodzi dalej", async () => {
+  it("w otwartym polu Zapisz staje się aktywny po wpisaniu tekstu; Enter zapisuje", async () => {
     const { saveNote } = setup();
-    const first = screen.getAllByPlaceholderText("Dodaj notatkę do tego meczu")[0];
+    await userEvent.click(box("p1"));
     expect(within(field("p1")).getByRole("button", { name: "Zapisz" })).toBeDisabled();
     expect(within(field("p1")).getByRole("button", { name: "Usuń" })).toBeEnabled();
 
-    await userEvent.type(first, "W tej grze zaniósł");
-
-    expect(within(field("p1")).getByRole("button", { name: "Zapisz" })).toBeInTheDocument();
+    await userEvent.type(within(field("p1")).getByRole("textbox"), "W tej grze zaniósł");
+    expect(within(field("p1")).getByRole("button", { name: "Zapisz" })).toBeEnabled();
     await userEvent.keyboard("{Enter}");
 
     expect(saveNote).toHaveBeenCalledWith("p1", "W tej grze zaniósł");
     expect(await screen.findByText("📝 „W tej grze zaniósł”")).toBeInTheDocument();
-    // Następne pole (p2) dostaje fokus.
-    expect(screen.getByPlaceholderText("Dodaj notatkę do tego meczu")).toHaveFocus();
   });
 
-  it("puste pole nie zapisuje się — Enter przechodzi dalej", async () => {
+  it("Enter zapisuje i przechodzi do następnego otwartego pola", async () => {
     const { saveNote } = setup();
+    await userEvent.click(box("p1"));
+    await userEvent.click(box("p2"));
+    await userEvent.click(within(field("p1")).getByRole("textbox"));
+
+    await userEvent.type(within(field("p1")).getByRole("textbox"), "W tej grze zaniósł");
+    await userEvent.keyboard("{Enter}");
+
+    expect(saveNote).toHaveBeenCalledTimes(1);
+    expect(within(field("p2")).getByRole("textbox")).toHaveFocus();
+  });
+
+  it("puste pole nie zapisuje się — Enter zamyka je i przechodzi do następnego otwartego pola", async () => {
+    const { saveNote } = setup();
+    await userEvent.click(box("p1"));
+    await userEvent.click(box("p2"));
+    await userEvent.click(within(field("p1")).getByRole("textbox"));
 
     await userEvent.keyboard("{Enter}");
 
     expect(saveNote).not.toHaveBeenCalled();
-    expect(screen.getAllByPlaceholderText("Dodaj notatkę do tego meczu")[1]).toHaveFocus();
+    expect(box("p1")).toBeInTheDocument();
+    expect(within(field("p2")).getByRole("textbox")).toHaveFocus();
   });
 
   it("Esc zamyka pole bez zapisu i porzuca tekst", async () => {
     const { saveNote } = setup();
+    await userEvent.click(box("p1"));
 
-    await userEvent.type(screen.getAllByPlaceholderText("Dodaj notatkę do tego meczu")[0], "scribble");
+    await userEvent.type(within(field("p1")).getByRole("textbox"), "scribble");
     await userEvent.keyboard("{Escape}");
 
     expect(saveNote).not.toHaveBeenCalled();
-    expect(screen.getAllByPlaceholderText("Dodaj notatkę do tego meczu")[0]).toHaveValue("");
+    // Ramka wraca, a porzucony tekst nie wraca z nią.
+    expect(box("p1")).toBeInTheDocument();
+    await userEvent.click(box("p1"));
+    expect(within(field("p1")).getByRole("textbox")).toHaveValue("");
   });
 
-  it("kosz przy nowym wpisie czyści pole", async () => {
+  it("kosz przy nowym wpisie zamyka pole", async () => {
     const { saveNote, deleteNote } = setup();
+    await userEvent.click(box("p1"));
 
-    await userEvent.type(screen.getAllByPlaceholderText("Dodaj notatkę do tego meczu")[0], "chwilowy wpis");
+    await userEvent.type(within(field("p1")).getByRole("textbox"), "chwilowy wpis");
     await userEvent.click(within(field("p1")).getByRole("button", { name: "Usuń" }));
 
-    expect(screen.getAllByPlaceholderText("Dodaj notatkę do tego meczu")[0]).toHaveValue("");
     expect(saveNote).not.toHaveBeenCalled();
     expect(deleteNote).not.toHaveBeenCalled();
+    expect(box("p1")).toBeInTheDocument();
   });
 
   it("zapisana notatka: edycja w złotym polu, kosz ją usuwa", async () => {
@@ -148,16 +182,20 @@ describe("Postgame", () => {
     await userEvent.click(within(field("e1")).getByRole("button", { name: "Usuń" }));
 
     expect(deleteNote).toHaveBeenCalledWith("e1");
-    expect(await within(field("e1")).findByRole("textbox")).toHaveValue("");
     expect(saveNote).not.toHaveBeenCalled();
+    // Po usunięciu notatki na jej miejscu jest ramka „Dodaj notatkę”.
+    expect(await within(field("e1")).findByRole("button", { name: /Dodaj notatkę/ })).toBeInTheDocument();
   });
 
-  it("Tab przechodzi do pola następnego gracza", async () => {
+  it("Tab przechodzi do pola następnego otwartego gracza", async () => {
     setup();
+    await userEvent.click(box("p1"));
+    await userEvent.click(box("p2"));
+    await userEvent.click(within(field("p1")).getByRole("textbox"));
 
     await userEvent.keyboard("{Tab}");
 
-    expect(screen.getAllByPlaceholderText("Dodaj notatkę do tego meczu")[1]).toHaveFocus();
+    expect(within(field("p2")).getByRole("textbox")).toHaveFocus();
   });
 
   it("bez statystyk pokazuje myślniki zamiast liczb", () => {
@@ -175,8 +213,9 @@ describe("Postgame", () => {
 
   it("zmiany w polach są zgłaszane nadrzędnemu widokowi", async () => {
     const { onDraftsChange } = setup();
+    await userEvent.click(box("p1"));
 
-    await userEvent.type(screen.getAllByPlaceholderText("Dodaj notatkę do tego meczu")[0], "ab");
+    await userEvent.type(within(field("p1")).getByRole("textbox"), "ab");
 
     const calls = onDraftsChange.mock.calls;
     const last = calls[calls.length - 1]?.[0] as Map<string, string>;

@@ -154,7 +154,8 @@ describe("App", () => {
     getPostgame.mockResolvedValue(postgameView);
     getAppState.mockResolvedValue({ ...idle, view: "postgame" });
     render(<App />);
-    const input = await screen.findByPlaceholderText("Dodaj notatkę do tego meczu");
+    await userEvent.click(await screen.findByTestId("note-add-p1"));
+    const input = screen.getByPlaceholderText("Dodaj notatkę do tego meczu");
     await userEvent.type(input, "Notatka przed ustawieniami");
     expect(saveNote).not.toHaveBeenCalled();
 
