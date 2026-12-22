@@ -645,6 +645,56 @@ async fn demo_scenario_drives_the_real_supervisor() {
         play(player, Duration::from_millis(20), 1, 1, Some(input)).await;
     });
 
+    // Cykl zaczyna się od meczu w wyborze postaci, z którego ktoś unika [zgłoszenie 6, pkt 16]:
+    // karty tego meczu dochodzą do interfejsu, potem przychodzi stan bez bieżącego meczu,
+    // a szkielet znika z bazy.
+    let timeline = || {
+        events
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(name, payload)| {
+                (
+                    name.clone(),
+                    serde_json::from_str::<Value>(payload).unwrap_or(Value::Null),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    // Pierwszy widok „Teraz” w cyklu należy do meczu unikniętego.
+    let dodged_id = events.first("now", |_| true).await["gameId"]
+        .as_i64()
+        .expect("identyfikator unikniętego meczu");
+    let dodged = json!(dodged_id);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let dodged_at = timeline()
+            .iter()
+            .position(|(name, value)| name == "now" && value["gameId"] == dodged)
+            .expect("karty unikniętego meczu");
+        let forgotten = timeline()[dodged_at..].iter().any(|(name, value)| {
+            name == "app-state" && value["view"] == "now" && value["gameId"] == json!(null)
+        });
+        if forgotten || Instant::now() > deadline {
+            assert!(
+                forgotten,
+                "po uniku brak stanu bez bieżącego meczu: {:?}",
+                timeline()
+                    .iter()
+                    .filter(|(name, _)| name == "app-state")
+                    .map(|(_, value)| format!("{:?}/{:?}", value["view"].as_str(), value["gameId"]))
+                    .collect::<Vec<_>>()
+            );
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        !has_match(&db.lock().unwrap(), dodged_id).unwrap(),
+        "szkielet unikniętego meczu został"
+    );
+
     // Początek cyklu to trasa ekranów stanu [zgłoszenie 6, pkt 18]: czekanie, klient wyłączony,
     // klient niedostępny, znów połączenie, błąd zapisu — każdy zgłoszony interfejsowi, w tej kolejności.
     // Komunikat „niedostępny” to sam szczegół techniczny — napis nad nim mówi już o braku połączenia.
@@ -707,9 +757,10 @@ async fn demo_scenario_drives_the_real_supervisor() {
     // Wybór postaci: karty dziewięciu graczy z nazwami.
     let now = events
         .first("now", |now| {
-            now["allies"]
-                .as_array()
-                .is_some_and(|allies| allies.len() == 4)
+            now["gameId"] != dodged
+                && now["allies"]
+                    .as_array()
+                    .is_some_and(|allies| allies.len() == 4)
         })
         .await;
     let game_id = now["gameId"].as_i64().unwrap();
