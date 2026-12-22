@@ -78,6 +78,36 @@ export interface NowView {
   enemies: NowPlayer[];
 }
 
+export interface PostgamePlayer {
+  puuid: string;
+  gameName: string;
+  tagLine: string;
+  championId: number;
+  isAlly: boolean;
+  /** `null` w meczu-szkieletcie. */
+  kills: number | null;
+  deaths: number | null;
+  assists: number | null;
+  /** Wspólne mecze łącznie z tym. */
+  matchesAfter: number;
+  /** Notatka z tego meczu. */
+  note: NoteRecord | null;
+  /** Notatki o graczu z wcześniejszych meczów. */
+  olderNotesCount: number;
+}
+
+/** Ekran „Koniec gry”: zakończony mecz i notatki do graczy z tego meczu. */
+export interface PostgameView {
+  gameId: number;
+  queueName: string;
+  /** `null`, dopóki statystyki nie są dostępne. */
+  ownerWin: boolean | null;
+  durationS: number | null;
+  me: PostgamePlayer;
+  /** Sojusznicy, potem przeciwnicy; bez użytkownika. */
+  players: PostgamePlayer[];
+}
+
 export interface Player {
   puuid: string;
   gameName: string;

@@ -492,5 +492,25 @@ async fn demo_scenario_drives_the_real_supervisor() {
     let record = wait_saved(&db, game_id, |record| record.stats_fetched).await;
     assert_eq!(record.players.len(), 10);
     assert!(record.players.iter().all(|player| player.kills.is_some()));
+
+    // Ekran „Koniec gry” dostaje dane z statystykami i z historią z bazy demo.
+    let postgame = events
+        .first("postgame", |view| {
+            view["players"]
+                .as_array()
+                .is_some_and(|players| players.iter().all(|player| !player["kills"].is_null()))
+        })
+        .await;
+    assert_eq!(postgame["gameId"], json!(game_id));
+    assert_eq!(postgame["players"].as_array().unwrap().len(), 9);
+    assert!(
+        postgame["players"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|player| player["matchesAfter"]
+                .as_u64()
+                .is_some_and(|count| count > 1))
+    );
     task.abort();
 }

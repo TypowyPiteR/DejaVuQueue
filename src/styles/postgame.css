@@ -1,0 +1,200 @@
+/* Ekran „Koniec gry” — własne reguły; karty, kolumny i pola wspólne z „Teraz” są w cards.css.
+   Przeniesione z makiety postgame-notes-v11.html (zakres .wd → .post). */
+
+.post .prev {
+  margin-left: auto;
+  padding-left: 12px;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+/* Dane meczu, który się skończył: jeden rząd pól o tej samej wysokości co rząd pól na ekranie „Teraz” */
+.post .cells {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-top: 9px;
+  height: clamp(38px, 5.1vh, 66px);
+}
+
+/* Miejsce na notatkę — otoczka tylko do celów testów i układu (nie wnosi własnego pudełka). */
+.post .notearea {
+  display: contents;
+}
+
+/* Pole notatki */
+.post .field {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.post .field input {
+  flex: 1;
+  min-width: 0;
+  height: clamp(32px, 3.4vh, 40px);
+  background: var(--field);
+  border: 1px solid #2a3b52;
+  border-radius: 7px;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  padding: 0 12px;
+  outline: none;
+}
+
+.post .field input::placeholder {
+  color: #5f7088;
+}
+
+.post .field input:focus {
+  border-color: var(--gold);
+}
+
+/* Edycja istniejącej notatki: pole ma złoty wygląd jak zapisana notatka */
+.post .field.edit input {
+  border-color: rgba(200, 155, 60, 0.55);
+  background: rgba(200, 155, 60, 0.08);
+  color: #e6c57a;
+  font-style: italic;
+}
+
+/* Przyciski ikonowe; nazwa pojawia się w dymku po najechaniu (otwiera się do góry, żeby nie wychodzić poza ekran) */
+.post .btn,
+.post .iconbtn {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  transition:
+    filter 0.15s ease,
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.post .btn {
+  width: clamp(32px, 3.4vh, 40px);
+  height: clamp(32px, 3.4vh, 40px);
+  border-radius: 7px;
+  border: 1px solid var(--gold);
+  background: var(--gold);
+  color: #0b1119;
+}
+
+.post .btn.danger {
+  background: transparent;
+  color: var(--red);
+  border-color: rgba(227, 85, 106, 0.55);
+}
+
+.post .iconbtn {
+  width: clamp(26px, 2.8vh, 32px);
+  height: clamp(26px, 2.8vh, 32px);
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+}
+
+.post .btn svg,
+.post .iconbtn svg {
+  width: 62%;
+  height: 62%;
+}
+
+.post .btn::after,
+.post .iconbtn::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%);
+  background: rgba(3, 8, 14, 0.97);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  font-style: normal;
+  padding: 4px 9px;
+  border-radius: 5px;
+  border: 1px solid #2a3b52;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+  z-index: 30;
+}
+
+.post .btn:hover::after,
+.post .iconbtn:hover::after {
+  opacity: 1;
+}
+
+.post .field input {
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease;
+  cursor: text;
+}
+
+.post .field:not(.edit) input:hover:not(:focus) {
+  border-color: #34507a;
+}
+
+.post .btn:hover {
+  filter: brightness(1.12);
+}
+
+.post .btn.danger:hover {
+  background: rgba(227, 85, 106, 0.14);
+}
+
+.post .iconbtn:hover {
+  color: var(--text);
+  border-color: #34507a;
+}
+
+/* Zapisana notatka */
+.post .saved {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+  height: clamp(32px, 3.4vh, 40px);
+  border-left: 3px solid var(--gold);
+  background: rgba(200, 155, 60, 0.08);
+  border-radius: 0 7px 7px 0;
+  padding: 0 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  transition: background-color 0.15s ease;
+}
+
+.post .saved:hover {
+  background: rgba(200, 155, 60, 0.13);
+}
+
+.post .saved .txt {
+  flex: 1;
+  min-width: 0;
+  color: #e6c57a;
+  font-style: italic;
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Wąskie okno: jedna kolumna (cards.css), karty mają więcej treści */
+@media (max-width: 1200px) {
+  .post .pcard {
+    min-height: clamp(190px, 19vh, 260px);
+  }
+}

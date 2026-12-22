@@ -41,6 +41,18 @@ export function formatKda(kda: { kills: number; deaths: number; assists: number 
   return `${kda.kills}/${kda.deaths}/${kda.assists}`;
 }
 
+/** Czas meczu w minutach i sekundach: „25:00”. */
+export function formatDuration(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return `${minutes}:${String(rest).padStart(2, "0")}`;
+}
+
+/** Liczba wcześniejszych notatek: „1 wcześniejsza”, „2 wcześniejsze”, „5 wcześniejszych”. */
+export function formatOlderNotes(count: number): string {
+  return plural(count, ["wcześniejsza", "wcześniejsze", "wcześniejszych"]);
+}
+
 /** Nazwa z tagiem: „Zębak#EUNE”, a bez tagu sama nazwa. */
 export function fullName(gameName: string, tagLine: string): string {
   return tagLine ? `${gameName}#${tagLine}` : gameName;
