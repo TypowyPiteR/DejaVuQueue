@@ -37,7 +37,7 @@ export function Popover({ player }: { player: NowPlayer }) {
               </span>
               <span className="m-champ">
                 <Portrait championId={match.championId} size="mini" />
-                {match.queueName}
+                <span className="qname">{match.queueName}</span>
               </span>
             </div>
           ))}

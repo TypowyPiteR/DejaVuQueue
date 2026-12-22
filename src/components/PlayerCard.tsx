@@ -120,7 +120,7 @@ export function PlayerCard({
             <Cell tip={t("common.tip.lastChampion")} edge="right">
               <div className="val small">
                 <Portrait championId={last.championId} size="mini" />
-                {last.queueName}
+                <span className="qname">{last.queueName}</span>
               </div>
             </Cell>
           </div>
