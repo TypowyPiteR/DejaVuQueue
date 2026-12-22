@@ -2,6 +2,7 @@
 // w ustawieniach; historia (20 najnowszych meczów) importuje się w tle po zapisaniu.
 
 import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { api } from "../api";
 import { message } from "../lib/errors";
 
@@ -15,6 +16,7 @@ export function Setup({
   onComplete: (dataDir: string | null) => Promise<void>;
 }) {
   // Proponowany folder (obok programu), dopóki użytkownik nie wybierze innego.
+  const { t } = useTranslation();
   const [proposed, setProposed] = useState<string | null>(null);
   const [dir, setDir] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -61,17 +63,16 @@ export function Setup({
         <h1>Déjà Queue</h1>
 
         <section>
-          <h2>Gdzie trzymać dane?</h2>
+          <h2>{t("setup.dataFolder")}</h2>
           <div className="dir">
             <code dir="ltr">{dir ?? "…"}</code>
             <button type="button" className="btn" onClick={() => void choose()}>
-              Wybierz inny folder
+              {t("setup.chooseFolder")}
             </button>
           </div>
           {dir && SYNCED.test(dir) && (
             <p className="warn" role="alert">
-              Ten folder jest synchronizowany w chmurze. Nie uruchamiaj Déjà Queue na dwóch komputerach
-              naraz — baza z notatkami może się uszkodzić.
+              {t("setup.syncedWarning")}
             </p>
           )}
         </section>
@@ -83,7 +84,7 @@ export function Setup({
         )}
 
         <button type="button" className="primary" disabled={busy} onClick={() => void save()}>
-          {busy ? "Zapisywanie…" : "Zapisz i zacznij"}
+          {busy ? t("setup.saving") : t("setup.start")}
         </button>
       </div>
     </div>
