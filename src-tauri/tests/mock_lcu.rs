@@ -1,34 +1,54 @@
 //! Serwer udający lokalne API klienta League: HTTPS z certyfikatem self-signed,
-//! kontrola nagłówka `Authorization` i odpowiedzi z podanej listy tras.
+//! kontrola nagłówka `Authorization`, odpowiedzi z podanej listy tras i gniazdo WebSocket.
+#![allow(dead_code)]
 
 use std::collections::HashMap;
-use std::io;
+use std::io::{self, Cursor};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::Duration;
 
 use base64::Engine;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use futures_util::stream::SplitSink;
+use futures_util::{SinkExt, StreamExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio_rustls::server::TlsStream;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+
+type WsSink = Arc<AsyncMutex<SplitSink<WebSocketStream<Prefixed>, Message>>>;
 
 pub struct MockLcu {
     pub port: u16,
     pub token: String,
     /// Pełne cele żądań (ścieżka z zapytaniem) w kolejności nadejścia.
     pub hits: Arc<Mutex<Vec<String>>>,
+    sockets: Arc<Mutex<Vec<WsSink>>>,
+    stop: watch::Sender<bool>,
 }
 
 impl MockLcu {
     /// Uruchamia serwer na wolnym porcie w bieżącym środowisku tokio; `routes`: ścieżka → bajty odpowiedzi.
     pub async fn start(routes: Vec<(String, Vec<u8>)>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("wolny port");
-        let port = listener.local_addr().expect("adres lokalny").port();
+        let port = free_port().await;
+        Self::start_on(port, routes).await
+    }
+
+    /// Wiąże podany port — służy do symulowania restartu klienta na tym samym porcie.
+    pub async fn start_on(port: u16, routes: Vec<(String, Vec<u8>)>) -> Self {
+        let listener = bind_with_retry(port).await;
         let tls = TlsAcceptor::from(Arc::new(self_signed_tls()));
         let token = "mock-token".to_string();
         let routes: HashMap<String, Vec<u8>> = routes.into_iter().collect();
         let hits = Arc::new(Mutex::new(Vec::new()));
+        let sockets = Arc::new(Mutex::new(Vec::new()));
+        let (stop, stopped) = watch::channel(false);
 
         tokio::spawn(serve(
             listener,
@@ -36,10 +56,67 @@ impl MockLcu {
             token.clone(),
             Arc::new(routes),
             hits.clone(),
+            sockets.clone(),
+            stopped,
         ));
 
-        Self { port, token, hits }
+        Self {
+            port,
+            token,
+            hits,
+            sockets,
+            stop,
+        }
     }
+
+    /// Czeka, aż jakiś klient połączy się przez WebSocket.
+    pub async fn wait_for_socket(&self) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while self.sockets.lock().expect("gniazda").is_empty() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "brak połączenia WebSocket"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Wysyła wiadomość tekstową do wszystkich podłączonych gniazd.
+    pub async fn send(&self, text: &str) {
+        let sinks = self.sockets.lock().expect("gniazda").clone();
+        for sink in sinks {
+            let _ = sink.lock().await.send(Message::Text(text.into())).await;
+        }
+    }
+
+    /// Zamyka gniazda i przestaje nasłuchiwać — jak zakończony klient League.
+    pub async fn stop(self) {
+        let sinks = self.sockets.lock().expect("gniazda").clone();
+        for sink in sinks {
+            let _ = sink.lock().await.send(Message::Close(None)).await;
+        }
+        self.stop.send_replace(true);
+    }
+}
+
+/// Wiąże port, odczekując do 3 s, gdy poprzedni serwer właśnie zwalnia połączenia.
+async fn bind_with_retry(port: u16) -> TcpListener {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        match TcpListener::bind(("127.0.0.1", port)).await {
+            Ok(listener) => return listener,
+            Err(_) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(error) => panic!("port {port}: {error}"),
+        }
+    }
+}
+
+/// Port, którego nikt właśnie teraz nie nasłuchuje.
+pub async fn free_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("wolny port");
+    listener.local_addr().expect("adres lokalny").port()
 }
 
 fn self_signed_tls() -> ServerConfig {
@@ -59,18 +136,35 @@ fn self_signed_tls() -> ServerConfig {
     .expect("konfiguracja TLS")
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn serve(
     listener: TcpListener,
     tls: TlsAcceptor,
     token: String,
     routes: Arc<HashMap<String, Vec<u8>>>,
     hits: Arc<Mutex<Vec<String>>>,
+    sockets: Arc<Mutex<Vec<WsSink>>>,
+    mut stopped: watch::Receiver<bool>,
 ) {
-    while let Ok((stream, _)) = listener.accept().await {
-        let (tls, token, routes, hits) = (tls.clone(), token.clone(), routes.clone(), hits.clone());
+    loop {
+        let stream = tokio::select! {
+            _ = stopped.changed() => break,
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => stream,
+                Err(_) => continue,
+            },
+        };
+        let (tls, token, routes, hits, sockets, mut stopped) = (
+            tls.clone(),
+            token.clone(),
+            routes.clone(),
+            hits.clone(),
+            sockets.clone(),
+            stopped.clone(),
+        );
         tokio::spawn(async move {
             if let Ok(stream) = tls.accept(stream).await {
-                let _ = handle(stream, &token, &routes, &hits).await;
+                let _ = handle(stream, &token, &routes, &hits, &sockets, &mut stopped).await;
             }
         });
     }
@@ -81,6 +175,8 @@ async fn handle(
     token: &str,
     routes: &HashMap<String, Vec<u8>>,
     hits: &Mutex<Vec<String>>,
+    sockets: &Mutex<Vec<WsSink>>,
+    stopped: &mut watch::Receiver<bool>,
 ) -> io::Result<()> {
     let head = read_head(&mut stream).await?;
     let mut lines = head.split("\r\n");
@@ -92,19 +188,36 @@ async fn handle(
         .unwrap_or_default()
         .to_string();
     let path = target.split('?').next().unwrap_or_default().to_string();
+    let headers: Vec<&str> = lines.collect();
     let expected = format!(
         "authorization: basic {}",
         base64::engine::general_purpose::STANDARD.encode(format!("riot:{token}"))
     );
-    let authorized = lines.any(|line| line.eq_ignore_ascii_case(&expected));
+    let authorized = headers
+        .iter()
+        .any(|line| line.eq_ignore_ascii_case(&expected));
+    let upgrade = headers
+        .iter()
+        .any(|line| line.eq_ignore_ascii_case("upgrade: websocket"));
 
     hits.lock().expect("lista żądań").push(target);
 
-    let (status, body): (&str, &[u8]) = match routes.get(&path) {
-        _ if !authorized => ("401 Unauthorized", br#""Unauthorized""#),
-        Some(body) => ("200 OK", body.as_slice()),
-        None => ("404 Not Found", br#""Not found""#),
-    };
+    if upgrade {
+        return if authorized {
+            accept_websocket(stream, head, sockets, stopped.clone()).await
+        } else {
+            respond(&mut stream, "401 Unauthorized", br#""Unauthorized""#).await
+        };
+    }
+
+    match routes.get(&path) {
+        _ if !authorized => respond(&mut stream, "401 Unauthorized", br#""Unauthorized""#).await,
+        Some(body) => respond(&mut stream, "200 OK", body).await,
+        None => respond(&mut stream, "404 Not Found", br#""Not found""#).await,
+    }
+}
+
+async fn respond(stream: &mut TlsStream<TcpStream>, status: &str, body: &[u8]) -> io::Result<()> {
     let mut response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
@@ -113,6 +226,41 @@ async fn handle(
     response.extend_from_slice(body);
     stream.write_all(&response).await?;
     stream.shutdown().await
+}
+
+/// Przejmuje uaktualnienie do WebSocket; przeczytany już nagłówek żądania jest oddawany handshake'owi.
+async fn accept_websocket(
+    stream: TlsStream<TcpStream>,
+    head: String,
+    sockets: &Mutex<Vec<WsSink>>,
+    mut stopped: watch::Receiver<bool>,
+) -> io::Result<()> {
+    let prefixed = Prefixed {
+        head: Cursor::new(head.into_bytes()),
+        inner: stream,
+    };
+    let Ok(socket) = tokio_tungstenite::accept_async(prefixed).await else {
+        return Ok(());
+    };
+    let (sink, mut incoming) = socket.split();
+    let sink: WsSink = Arc::new(AsyncMutex::new(sink));
+    sockets.lock().expect("gniazda").push(sink.clone());
+
+    loop {
+        tokio::select! {
+            _ = stopped.changed() => break,
+            message = incoming.next() => match message {
+                Some(Ok(message)) if !message.is_close() => {}
+                _ => break,
+            },
+        }
+    }
+    drop(incoming);
+    sockets
+        .lock()
+        .expect("gniazda")
+        .retain(|other| !Arc::ptr_eq(other, &sink));
+    Ok(())
 }
 
 /// Czyta nagłówek żądania do pustej linii.
@@ -127,4 +275,46 @@ async fn read_head(stream: &mut TlsStream<TcpStream>) -> io::Result<String> {
         head.extend_from_slice(&chunk[..read]);
     }
     Ok(String::from_utf8_lossy(&head).into_owned())
+}
+
+/// Strumień, który najpierw oddaje zapamiętany nagłówek, a potem czyta z gniazda.
+struct Prefixed {
+    head: Cursor<Vec<u8>>,
+    inner: TlsStream<TcpStream>,
+}
+
+impl AsyncRead for Prefixed {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let position = self.head.position() as usize;
+        let remaining = &self.head.get_ref()[position..];
+        if !remaining.is_empty() {
+            let length = remaining.len().min(buf.remaining());
+            buf.put_slice(&remaining[..length]);
+            self.head.set_position((position + length) as u64);
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Prefixed {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
 }

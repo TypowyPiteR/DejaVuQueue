@@ -1,0 +1,341 @@
+//! Strumień zdarzeń klienta League przez WebSocket `wss://127.0.0.1:<port>/`.
+//!
+//! Klient ma certyfikat self-signed, więc gniazdo — jak klient HTTP — akceptuje każdy certyfikat;
+//! łączy się wyłącznie z `127.0.0.1`, więc nic to nie otwiera.
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine;
+use futures_util::{SinkExt, StreamExt};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{DigitallySignedStruct, SignatureScheme};
+use tokio::net::TcpStream;
+use tokio::time::{sleep, timeout};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::error::Error as WsError;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::{
+    Connector, MaybeTlsStream, WebSocketStream, connect_async_tls_with_config,
+};
+
+use crate::error::{AppError, AppResult, LcuError};
+
+use super::finder::Credentials;
+
+const PHASE_URI: &str = "/lol-gameflow/v1/gameflow-phase";
+const SESSION_URI: &str = "/lol-gameflow/v1/session";
+/// Subskrypcja wszystkich zdarzeń JSON API klienta.
+const SUBSCRIBE: &str = "[5,\"OnJsonApiEvent\"]";
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// Czy klient wysyła zmiany fazy przez WebSocket; `false` oznacza odpytywanie co 5 s.
+pub const WS_PHASE_EVENTS: bool = true;
+
+/// Zdarzenie z gniazda klienta; aplikacja obserwuje tylko zmiany fazy gry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LcuEvent {
+    PhaseChanged(String),
+    Other,
+}
+
+/// Polityka ponownych połączeń: odstęp rośnie od `initial` do `max`,
+/// a po `max_failures` nieudanych próbach strumień się kończy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReconnectPolicy {
+    pub initial: Duration,
+    pub max: Duration,
+    pub max_failures: u32,
+}
+
+impl Default for ReconnectPolicy {
+    fn default() -> Self {
+        Self {
+            initial: Duration::from_secs(1),
+            max: Duration::from_secs(30),
+            max_failures: 5,
+        }
+    }
+}
+
+/// Rozpoznaje zmianę fazy w kopercie zdarzenia.
+pub fn parse_event(text: &str) -> LcuEvent {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return LcuEvent::Other;
+    };
+    // Klient wysyła `[kod, "OnJsonApiEvent", {uri, eventType, data}]`; sam obiekt też jest przyjmowany.
+    let envelope = match value.as_array().map(Vec::as_slice) {
+        Some([_, _, payload, ..]) => payload,
+        _ => &value,
+    };
+    let phase = match (envelope["uri"].as_str(), &envelope["data"]) {
+        (Some(PHASE_URI), data) => data.as_str(),
+        (Some(SESSION_URI), data) => data["phase"].as_str(),
+        _ => None,
+    };
+    phase.map_or(LcuEvent::Other, |phase| {
+        LcuEvent::PhaseChanged(phase.to_string())
+    })
+}
+
+pub async fn connect(creds: &Credentials) -> AppResult<EventStream> {
+    EventStream::connect_with_policy(creds, ReconnectPolicy::default()).await
+}
+
+/// Gniazdo zdarzeń klienta; samego ponownie łączy się po zerwaniu.
+pub struct EventStream {
+    creds: Credentials,
+    policy: ReconnectPolicy,
+    socket: Option<Socket>,
+    failures: u32,
+    backoff: Duration,
+}
+
+enum Received {
+    Text(String),
+    Closed,
+}
+
+impl EventStream {
+    #[doc(hidden)]
+    pub async fn connect_with_policy(
+        creds: &Credentials,
+        policy: ReconnectPolicy,
+    ) -> AppResult<Self> {
+        let socket = open(creds).await?;
+        Ok(Self {
+            creds: creds.clone(),
+            policy,
+            socket: Some(socket),
+            failures: 0,
+            backoff: policy.initial,
+        })
+    }
+
+    /// Czeka na następną zmianę fazy gry; zdarzenia innych typów są pomijane.
+    /// `None` — klient zniknął na tyle długo, że poświadczenia trzeba poszukać od nowa.
+    pub async fn next(&mut self) -> Option<LcuEvent> {
+        loop {
+            match self.read().await? {
+                Received::Text(text) => match parse_event(&text) {
+                    event @ LcuEvent::PhaseChanged(_) => return Some(event),
+                    LcuEvent::Other => {}
+                },
+                Received::Closed => {}
+            }
+        }
+    }
+
+    /// Surowa wiadomość tekstowa — dla sondy `ws_probe`.
+    #[doc(hidden)]
+    pub async fn next_text(&mut self) -> Option<String> {
+        loop {
+            if let Received::Text(text) = self.read().await? {
+                return Some(text);
+            }
+        }
+    }
+
+    async fn read(&mut self) -> Option<Received> {
+        loop {
+            let Some(socket) = self.socket.as_mut() else {
+                if self.failures >= self.policy.max_failures {
+                    return None;
+                }
+                self.reconnect().await;
+                continue;
+            };
+            match socket.next().await {
+                Some(Ok(Message::Text(text))) => {
+                    return Some(Received::Text(text.to_string()));
+                }
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
+                    self.socket = None;
+                    self.failures = 0;
+                    self.backoff = self.policy.initial;
+                    return Some(Received::Closed);
+                }
+                Some(Ok(_)) => {}
+            }
+        }
+    }
+
+    /// Odczekuje odstęp i próbuje się połączyć; nieudana próba podwaja odstęp na następny raz.
+    async fn reconnect(&mut self) {
+        sleep(self.backoff).await;
+        match open(&self.creds).await {
+            Ok(socket) => {
+                self.socket = Some(socket);
+                self.failures = 0;
+                self.backoff = self.policy.initial;
+            }
+            Err(_) => {
+                self.failures += 1;
+                self.backoff = self.backoff.saturating_mul(2).min(self.policy.max);
+            }
+        }
+    }
+}
+
+async fn open(creds: &Credentials) -> AppResult<Socket> {
+    let mut request = format!("wss://127.0.0.1:{}/", creds.port)
+        .into_client_request()
+        .map_err(protocol)?;
+    let auth = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("riot:{}", creds.token))
+    );
+    request.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&auth).map_err(protocol)?,
+    );
+
+    let connected = timeout(
+        HANDSHAKE_TIMEOUT,
+        connect_async_tls_with_config(
+            request,
+            None,
+            true,
+            Some(Connector::Rustls(Arc::new(client_config()))),
+        ),
+    )
+    .await
+    .map_err(|_| LcuError::Transport("timeout gniazda zdarzeń".into()))?
+    .map_err(|error| match error {
+        WsError::Http(response) if response.status() == 401 => LcuError::Unauthorized,
+        error => LcuError::Transport(error.to_string()),
+    })?;
+
+    let (mut socket, _response) = connected;
+    socket
+        .send(Message::Text(SUBSCRIBE.into()))
+        .await
+        .map_err(transport)?;
+    Ok(socket)
+}
+
+fn client_config() -> rustls::ClientConfig {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .expect("obsługiwane wersje TLS")
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert {
+            algorithms: provider.signature_verification_algorithms,
+        }))
+        .with_no_client_auth()
+}
+
+/// Klient League podpisuje się własnym certyfikatem, którego nie da się zweryfikować;
+/// podpis handshake'u jest nadal sprawdzany.
+#[derive(Debug)]
+struct AcceptAnyServerCert {
+    algorithms: rustls::crypto::WebPkiSupportedAlgorithms,
+}
+
+impl ServerCertVerifier for AcceptAnyServerCert {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
+}
+
+fn protocol<E: fmt::Display>(error: E) -> AppError {
+    AppError::Lcu(LcuError::Protocol(error.to_string()))
+}
+
+fn transport<E: fmt::Display>(error: E) -> AppError {
+    AppError::Lcu(LcuError::Transport(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_event_reads_both_envelopes() {
+        let plain = r#"{"uri":"/lol-gameflow/v1/gameflow-phase","eventType":"Update","data":"ChampSelect"}"#;
+        let named = r#"{"eventName":"OnJsonApiEvent","uri":"/lol-gameflow/v1/gameflow-phase","eventType":"Update","data":"Lobby"}"#;
+
+        assert_eq!(
+            parse_event(plain),
+            LcuEvent::PhaseChanged("ChampSelect".into())
+        );
+        assert_eq!(parse_event(named), LcuEvent::PhaseChanged("Lobby".into()));
+    }
+
+    #[test]
+    fn parse_event_reads_array_envelope() {
+        // Koperta zaobserwowana u prawdziwego klienta.
+        let live = r#"[8,"OnJsonApiEvent",{"data":"ChampSelect","eventType":"Update","uri":"/lol-gameflow/v1/gameflow-phase"}]"#;
+        let chat =
+            r#"[8,"OnJsonApiEvent",{"uri":"/lol-chat/v1/me","eventType":"Update","data":{}}]"#;
+
+        assert_eq!(
+            parse_event(live),
+            LcuEvent::PhaseChanged("ChampSelect".into())
+        );
+        assert_eq!(parse_event(chat), LcuEvent::Other);
+        assert_eq!(parse_event(""), LcuEvent::Other);
+    }
+
+    #[test]
+    fn parse_event_ignores_unrelated_uris() {
+        assert_eq!(
+            parse_event(r#"{"uri":"/lol-chat/v1/friends","eventType":"Update","data":[]}"#),
+            LcuEvent::Other
+        );
+        assert_eq!(
+            parse_event(r#"{"eventName":"OnJsonApiEvent"}"#),
+            LcuEvent::Other
+        );
+        assert_eq!(parse_event("[5,\"OnJsonApiEvent\"]"), LcuEvent::Other);
+        assert_eq!(parse_event("not json"), LcuEvent::Other);
+    }
+
+    #[test]
+    fn parse_event_reads_data_as_object() {
+        let session = r#"{"uri":"/lol-gameflow/v1/session","eventType":"Update","data":{"phase":"InProgress","gameData":{"gameId":1}}}"#;
+        assert_eq!(
+            parse_event(session),
+            LcuEvent::PhaseChanged("InProgress".into())
+        );
+        assert_eq!(
+            parse_event(r#"{"uri":"/lol-gameflow/v1/session","data":{"gameData":{}}}"#),
+            LcuEvent::Other
+        );
+    }
+}
