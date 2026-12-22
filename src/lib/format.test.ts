@@ -80,4 +80,9 @@ describe("pozostałe", () => {
     expect(fullName("Zębak", "EUNE")).toBe("Zębak#EUNE");
     expect(fullName("Zębak", "")).toBe("Zębak");
   });
+
+  it("gracz bez nazwy dostaje napis zastępczy", () => {
+    expect(fullName("", "")).toBe("Gracz bez nazwy");
+    expect(fullName("   ", "EUNE")).toBe("Gracz bez nazwy");
+  });
 });
