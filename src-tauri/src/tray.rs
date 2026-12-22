@@ -10,7 +10,7 @@ use crate::commands::ToMachine;
 use crate::config::Config;
 use crate::error::{AppError, AppResult};
 use crate::flow::state::Input;
-
+use crate::texts::text;
 /// Polecenie z menu zasobnika [D10].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
@@ -83,17 +83,30 @@ impl<R: Runtime> PluginAutostart<R> {
 }
 
 fn system_error(error: tauri_plugin_autostart::Error) -> AppError {
-    AppError::System(format!("autostart: {error}"))
+    AppError::core_system_args("core.error.autostartFailed", &[&error.to_string()])
 }
 
 /// Buduje ikonę w zasobniku z menu „Otwórz”, „Historia”, „Ustawienia”, „Zakończ” [D10].
 /// Kliknięcie ikony otwiera okno.
 pub fn create(app: &AppHandle, tooltip: &str) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, OPEN, "Otwórz", true, None::<&str>)?;
-    let history = MenuItem::with_id(app, HISTORY, "Historia", true, None::<&str>)?;
-    let settings = MenuItem::with_id(app, SETTINGS, "Ustawienia", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, QUIT, "Zakończ", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, OPEN, text("core.tray.open"), true, None::<&str>)?;
+    let history = MenuItem::with_id(app, HISTORY, text("core.tray.history"), true, None::<&str>)?;
+    let settings = MenuItem::with_id(
+        app,
+        SETTINGS,
+        text("core.tray.settings"),
+        true,
+        None::<&str>,
+    )?;
+    let quit = MenuItem::with_id(app, QUIT, text("core.tray.quit"), true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &history, &settings, &quit])?;
+    // Uchwyty zostają w stanie aplikacji, żeby zmiana języka mogła przemianować pozycje.
+    app.manage(TrayMenu {
+        open,
+        history,
+        settings,
+        quit,
+    });
 
     let mut builder = TrayIconBuilder::with_id("main")
         .tooltip(tooltip)
@@ -119,6 +132,25 @@ pub fn create(app: &AppHandle, tooltip: &str) -> tauri::Result<()> {
     }
     builder.build(app)?;
     Ok(())
+}
+
+/// Pozycje menu zasobnika — do zmiany ich nazw przy zmianie języka.
+pub struct TrayMenu {
+    open: MenuItem<tauri::Wry>,
+    history: MenuItem<tauri::Wry>,
+    settings: MenuItem<tauri::Wry>,
+    quit: MenuItem<tauri::Wry>,
+}
+
+/// Zmienia nazwy pozycji menu zasobnika na bieżący język.
+pub fn set_language(app: &AppHandle) {
+    use tauri::Manager as _;
+    if let Some(menu) = app.try_state::<TrayMenu>() {
+        let _ = menu.open.set_text(text("core.tray.open"));
+        let _ = menu.history.set_text(text("core.tray.history"));
+        let _ = menu.settings.set_text(text("core.tray.settings"));
+        let _ = menu.quit.set_text(text("core.tray.quit"));
+    }
 }
 
 /// Wykonuje polecenie z menu zasobnika.

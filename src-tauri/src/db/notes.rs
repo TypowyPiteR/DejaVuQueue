@@ -25,8 +25,9 @@ pub fn save_note(
          DO UPDATE SET text = excluded.text, updated_at_ms = excluded.updated_at_ms",
         params![puuid, game_id, text, now_ms()],
     )?;
-    note_for(conn, puuid, game_id)?
-        .ok_or_else(|| AppError::NotFound(format!("notatka {puuid}/{game_id}")))
+    note_for(conn, puuid, game_id)?.ok_or_else(|| {
+        AppError::core_not_found_args("core.error.noteNotFound", &[puuid, &game_id.to_string()])
+    })
 }
 
 /// Usuwa notatkę; `true`, gdy istniała.

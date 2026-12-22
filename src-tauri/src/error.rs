@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use crate::texts::{Lang, fill, text_in};
+
 /// Błąd komunikacji z klientem League.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LcuError {
@@ -26,13 +28,64 @@ pub enum AppError {
     /// Próba zapisania notatki z samej białej spacji.
     EmptyNote,
     /// Nie znaleziono żądanego obiektu (gracza, meczu, notatki).
-    NotFound(String),
+    NotFound(Text),
     /// Dane nie przeszły walidacji.
-    InvalidData(String),
+    InvalidData(Text),
     /// Błąd środowiska poza bazą danych i klientem League (np. autostart).
-    System(String),
+    System(Text),
     /// Komunikat dla użytkownika, który nie pasuje do innych kategorii.
-    Message(String),
+    Message(Text),
+}
+
+/// Tekst w ładunku błędu: gotowy (szczegół techniczny, np. tekst błędu plików) albo klucz części
+/// `core` plików tłumaczeń z wartościami do wstawienia — zamieniany na tekst w bieżącym języku
+/// dopiero przy pokazaniu komunikatu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Text {
+    Literal(String),
+    Core {
+        key: &'static str,
+        args: Vec<String>,
+    },
+}
+
+impl From<&str> for Text {
+    fn from(text: &str) -> Self {
+        Self::Literal(text.to_string())
+    }
+}
+
+impl From<String> for Text {
+    fn from(text: String) -> Self {
+        Self::Literal(text)
+    }
+}
+
+impl Text {
+    pub fn core(key: &'static str) -> Self {
+        Self::Core {
+            key,
+            args: Vec::new(),
+        }
+    }
+
+    pub fn core_args(key: &'static str, args: &[&str]) -> Self {
+        Self::Core {
+            key,
+            args: args.iter().map(|arg| arg.to_string()).collect(),
+        }
+    }
+
+    /// Tekst w danym języku.
+    pub fn resolve(&self, lang: Lang) -> String {
+        match self {
+            Self::Literal(text) => text.clone(),
+            Self::Core { key, args } => {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                fill(&text_in(lang, key), &args)
+            }
+        }
+    }
 }
 
 pub type AppResult<T> = Result<T, AppError>;
@@ -67,31 +120,79 @@ impl From<reqwest::Error> for AppError {
     }
 }
 
+impl LcuError {
+    /// Komunikat w danym języku; ładunek to szczegół techniczny (np. tekst błędu połączenia).
+    pub fn message(&self, lang: Lang) -> String {
+        match self {
+            Self::Unauthorized => text_in(lang, "core.error.lcuUnauthorized"),
+            Self::NotFound => text_in(lang, "core.error.lcuNotFound"),
+            Self::Transport(msg) => fill(&text_in(lang, "core.error.lcuTransport"), &[msg]),
+            Self::Protocol(msg) => fill(&text_in(lang, "core.error.lcuProtocol"), &[msg]),
+        }
+    }
+}
+
 impl fmt::Display for LcuError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message(crate::texts::lang()))
+    }
+}
+
+impl AppError {
+    /// Komunikat zwykły z klucza tłumaczeń (bez kategorii).
+    pub fn core(key: &'static str) -> Self {
+        Self::Message(Text::core(key))
+    }
+
+    pub fn core_args(key: &'static str, args: &[&str]) -> Self {
+        Self::Message(Text::core_args(key, args))
+    }
+
+    /// „Nieprawidłowe dane: …” z klucza tłumaczeń.
+    pub fn core_invalid(key: &'static str) -> Self {
+        Self::InvalidData(Text::core(key))
+    }
+
+    pub fn core_invalid_args(key: &'static str, args: &[&str]) -> Self {
+        Self::InvalidData(Text::core_args(key, args))
+    }
+
+    /// „Błąd systemu: …” z klucza tłumaczeń.
+    pub fn core_system_args(key: &'static str, args: &[&str]) -> Self {
+        Self::System(Text::core_args(key, args))
+    }
+
+    /// „Nie znaleziono: …” z klucza tłumaczeń.
+    pub fn core_not_found_args(key: &'static str, args: &[&str]) -> Self {
+        Self::NotFound(Text::core_args(key, args))
+    }
+
+    /// Komunikat dla użytkownika w danym języku.
+    pub fn user_message(&self, lang: Lang) -> String {
         match self {
-            Self::Unauthorized => write!(f, "Klient League odrzucił poświadczenia"),
-            Self::NotFound => write!(f, "Klient League nie ma jeszcze tych danych"),
-            Self::Transport(msg) => write!(f, "Brak połączenia z klientem League: {msg}"),
-            Self::Protocol(msg) => write!(f, "Nieoczekiwana odpowiedź klienta League: {msg}"),
+            Self::Lcu(e) => e.message(lang),
+            Self::Db(e) => fill(&text_in(lang, "core.error.db"), &[&e.to_string()]),
+            Self::Io(e) => fill(&text_in(lang, "core.error.io"), &[&e.to_string()]),
+            Self::Json(e) => fill(&text_in(lang, "core.error.json"), &[&e.to_string()]),
+            Self::Http(e) => fill(&text_in(lang, "core.error.http"), &[&e.to_string()]),
+            Self::EmptyNote => text_in(lang, "core.error.emptyNote"),
+            Self::NotFound(what) => fill(
+                &text_in(lang, "core.error.notFound"),
+                &[&what.resolve(lang)],
+            ),
+            Self::InvalidData(msg) => fill(
+                &text_in(lang, "core.error.invalidData"),
+                &[&msg.resolve(lang)],
+            ),
+            Self::System(msg) => fill(&text_in(lang, "core.error.system"), &[&msg.resolve(lang)]),
+            Self::Message(msg) => msg.resolve(lang),
         }
     }
 }
 
 impl fmt::Display for AppError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Lcu(e) => e.fmt(f),
-            Self::Db(e) => write!(f, "Błąd bazy danych: {e}"),
-            Self::Io(e) => write!(f, "Błąd plików: {e}"),
-            Self::Json(e) => write!(f, "Błąd formatu danych: {e}"),
-            Self::Http(e) => write!(f, "Błąd połączenia: {e}"),
-            Self::EmptyNote => write!(f, "Notatka jest pusta"),
-            Self::NotFound(what) => write!(f, "Nie znaleziono: {what}"),
-            Self::InvalidData(msg) => write!(f, "Nieprawidłowe dane: {msg}"),
-            Self::System(msg) => write!(f, "Błąd systemu: {msg}"),
-            Self::Message(msg) => write!(f, "{msg}"),
-        }
+        f.write_str(&self.user_message(crate::texts::lang()))
     }
 }
 
@@ -148,6 +249,33 @@ mod tests {
         assert!(matches!(db(), Err(AppError::Db(_))));
         assert!(matches!(json(), Err(AppError::Json(_))));
         assert!(matches!(lcu(), Err(AppError::Lcu(LcuError::Unauthorized))));
+    }
+
+    #[test]
+    fn messages_follow_the_language() {
+        use crate::texts::Lang;
+
+        assert_eq!(
+            AppError::EmptyNote.user_message(Lang::En),
+            "The note is empty"
+        );
+        assert_eq!(
+            AppError::core_invalid("core.error.dataDirAbsolute").user_message(Lang::En),
+            "Invalid data: the data folder path must be absolute (with a drive letter)"
+        );
+        assert_eq!(
+            AppError::core_not_found_args("core.error.playerNotFound", &["abc"])
+                .user_message(Lang::En),
+            "Not found: player abc"
+        );
+        assert_eq!(
+            AppError::EmptyNote.user_message(Lang::Pl),
+            "Notatka jest pusta"
+        );
+        assert_eq!(
+            AppError::core_invalid("core.error.dataDirAbsolute").user_message(Lang::Pl),
+            "Nieprawidłowe dane: ścieżka folderu danych musi być pełna (z literą dysku)"
+        );
     }
 
     #[test]

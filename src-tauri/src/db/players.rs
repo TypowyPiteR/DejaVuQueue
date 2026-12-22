@@ -165,7 +165,7 @@ pub fn player_page(conn: &Connection, account_puuid: &str, puuid: &str) -> AppRe
             },
         )
         .optional()?
-        .ok_or_else(|| AppError::NotFound(format!("gracz {puuid}")))?;
+        .ok_or_else(|| AppError::core_not_found_args("core.error.playerNotFound", &[puuid]))?;
 
     let summary = super::summary::summary(conn, account_puuid, puuid)?;
 

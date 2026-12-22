@@ -15,6 +15,7 @@ const settings: SettingsView = {
   checkUpdates: true,
   dataDir: PROPOSED,
   setupDone: false,
+  language: "pl",
   version: "0.1.0",
 };
 

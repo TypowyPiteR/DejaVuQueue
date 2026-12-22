@@ -61,7 +61,7 @@ export function usedKeys(sources) {
   for (const { kind, text } of sources) {
     const pattern =
       kind === "rs"
-        ? /\btext(?:_in)?\(\s*(?:[^,()]+,\s*)?["'`]([\w.]+)["'`]/g
+        ? /\b(?:text|text_in|core|core_args|core_invalid|core_invalid_args|core_system_args|core_not_found_args)\(\s*(?:[^,()]+,\s*)?["'`](core\.[\w.]+)["'`]/g
         : /\bt\(\s*["'`]([\w.]+)["'`]/g;
     for (const match of text.matchAll(pattern)) used.add(baseKey(match[1]));
   }
@@ -167,10 +167,12 @@ export function listSources(root = ROOT) {
 
 /** Raport zgodności; puste tablice oznaczają, że wszystko się zgadza. */
 export function analyse({ pl, en, sources, pending }) {
-  const section = (file, name) => (file[name] && typeof file[name] === "object" ? flattenKeys(file[name]) : new Map());
+  // Część `ui` zasila interfejs bez przedrostka; klucze rdzenia w kodzie mają przedrostek `core.`.
+  const section = (file, name, prefix = "") =>
+    file[name] && typeof file[name] === "object" ? flattenKeys(file[name], prefix) : new Map();
   const flat = {
-    pl: new Map([...section(pl, "ui"), ...section(pl, "core")]),
-    en: new Map([...section(en, "ui"), ...section(en, "core")]),
+    pl: new Map([...section(pl, "ui"), ...section(pl, "core", "core")]),
+    en: new Map([...section(en, "ui"), ...section(en, "core", "core")]),
   };
   const defined = { pl: new Set([...flat.pl.keys()].map(baseKey)), en: new Set([...flat.en.keys()].map(baseKey)) };
   const used = usedKeys(sources);
@@ -178,7 +180,7 @@ export function analyse({ pl, en, sources, pending }) {
   // równy zdefiniowanemu kluczowi w kodzie interfejsu też liczy się jako użycie.
   for (const key of defined.pl) {
     const quoted = sources.some(
-      ({ kind, text }) => kind === "ts" && (text.includes(`"${key}"`) || text.includes(`'${key}'`)),
+      ({ text }) => text.includes(`"${key}"`) || text.includes(`'${key}'`),
     );
     if (quoted) used.add(key);
   }

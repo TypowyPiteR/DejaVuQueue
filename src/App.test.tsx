@@ -18,6 +18,7 @@ const settings: SettingsView = {
   checkUpdates: true,
   dataDir: "C:\\Gry\\dane",
   setupDone: true,
+  language: "pl",
   version: "0.1.0",
 };
 const player = (puuid: string, isAlly: boolean) => ({
