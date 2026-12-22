@@ -632,16 +632,68 @@ async fn demo_scenario_drives_the_real_supervisor() {
         .with_timing(timing())
         .in_demo(true);
     let running = scenario.running_flag();
+    let supervisor_input = supervisor.input();
     let task = tokio::spawn(supervisor.run(Arc::new(move || {
         running.load(Ordering::Relaxed).then(|| Credentials {
             port: 0,
             token: "demo".into(),
         })
     })));
+    let input = supervisor_input;
     let player = scenario.clone();
     tokio::spawn(async move {
-        play(player, Duration::from_millis(20), 1, 1).await;
+        play(player, Duration::from_millis(20), 1, 1, Some(input)).await;
     });
+
+    // Początek cyklu to trasa ekranów stanu [zgłoszenie 6, pkt 18]: czekanie, klient wyłączony,
+    // klient niedostępny, znów połączenie, błąd zapisu — każdy zgłoszony interfejsowi, w tej kolejności.
+    let failure = events
+        .first("app-state", |state| {
+            state["problem"]["kind"] == json!("failure")
+        })
+        .await;
+    assert!(
+        failure["problem"]["text"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()),
+        "błąd działania ma komunikat: {failure}"
+    );
+    let seen = events.matching("app-state", &|_| true);
+    let kind = |state: &Value| -> &'static str {
+        match state["problem"]["kind"].as_str() {
+            Some("failure") => "failure",
+            Some("unreachable") => "unreachable",
+            _ if state["clientConnected"] == json!(true) => "waiting",
+            _ => "off",
+        }
+    };
+    let order: Vec<&str> = seen.iter().map(|state| kind(state as &Value)).collect();
+    let first_of = |name: &str| order.iter().position(|seen| *seen == name);
+    let (waiting, off, unreachable, failed) = (
+        first_of("waiting"),
+        first_of("off"),
+        first_of("unreachable"),
+        first_of("failure"),
+    );
+    assert_eq!(
+        (
+            waiting.is_some(),
+            off.is_some(),
+            unreachable.is_some(),
+            failed.is_some()
+        ),
+        (true, true, true, true),
+        "stany: {order:?}"
+    );
+    assert!(
+        waiting < off && off < unreachable && unreachable < failed,
+        "stany: {order:?}"
+    );
+    // Po „niedostępny” połączenie wraca, zanim pojawia się błąd zapisu.
+    assert!(
+        order[unreachable.unwrap()..failed.unwrap()].contains(&"waiting"),
+        "stany: {order:?}"
+    );
 
     // Wybór postaci: karty dziewięciu graczy z nazwami.
     let now = events
@@ -652,7 +704,7 @@ async fn demo_scenario_drives_the_real_supervisor() {
         })
         .await;
     let game_id = now["gameId"].as_i64().unwrap();
-    assert_eq!(now["me"]["gameName"], "TwojNick");
+    assert_eq!(now["me"]["gameName"], "YourNick");
     // Historia z bazy demo: ktoś z dziewięciu już z nami grał.
     let known = now["allies"]
         .as_array()

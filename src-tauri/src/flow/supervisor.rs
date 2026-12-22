@@ -231,6 +231,9 @@ impl<S: Source> Supervisor<S> {
                 self.idle(&mut receiver, &mut live, tick.tick()).await;
                 continue;
             }
+            // Najpierw „połączony”, dopiero potem kasowanie „niedostępny”: inaczej interfejs
+            // dostaje na moment stan „klient wyłączony”.
+            live.connected = true;
             if live
                 .problem
                 .as_ref()
@@ -239,7 +242,6 @@ impl<S: Source> Supervisor<S> {
                 self.set_problem(&mut live, None);
             }
 
-            live.connected = true;
             live.creds = Some(creds);
             live.lcu = Some(source.clone());
             live.account = None;

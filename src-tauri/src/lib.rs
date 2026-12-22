@@ -101,11 +101,7 @@ pub fn run() {
                 demo::seed_history(&db, 7)?;
                 let scenario = Demo::launch();
                 let running = scenario.running_flag();
-                let player = scenario.clone();
-                tauri::async_runtime::spawn(async move {
-                    demo::play(player, Duration::from_secs(1), 0, 7).await;
-                });
-                start::<DemoSource>(
+                let input = start::<DemoSource>(
                     db,
                     emitter,
                     Arc::new(move || {
@@ -116,7 +112,14 @@ pub fn run() {
                     }),
                     true,
                     true,
-                )
+                );
+                // Scenariusz startuje po supervisorze: zgłasza mu błąd zapisu przez jego wejście.
+                let player = scenario;
+                let script_input = input.0.clone();
+                tauri::async_runtime::spawn(async move {
+                    demo::play(player, Duration::from_secs(1), 0, 7, Some(script_input)).await;
+                });
+                input
             } else {
                 start::<LiveSource>(db, emitter, Arc::new(find_client), false, cfg.setup_done)
             };
