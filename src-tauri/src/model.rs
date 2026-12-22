@@ -173,6 +173,8 @@ pub struct SettingsView {
     pub setup_done: bool,
     /// Czy ustawiono token GitHuba do aktualizacji.
     pub github_token_set: bool,
+    /// Wersja tego programu.
+    pub version: String,
 }
 
 /// Wynik wczytania kopii danych z pliku ZIP.

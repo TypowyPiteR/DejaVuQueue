@@ -1,7 +1,8 @@
 // Panel ustawień [D11] nad bieżącym ekranem: uruchamianie, historia, folder danych,
-// kopia zapasowa w pliku ZIP, usuwanie danych. Token GitHuba dochodzi w zadaniu 19.
+// kopia zapasowa w pliku ZIP, aktualizacje z tokenem GitHuba, usuwanie danych.
 
 import { useEffect, useState } from "react";
+import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api } from "../api";
 import { message } from "../lib/errors";
 import { formatImportReport, formatRestore } from "../lib/format";
@@ -18,7 +19,17 @@ const IMPORT_COUNTS: Array<{ value: ImportCount; label: string }> = [
 /** Foldery synchronizowane w chmurze: dwa komputery naraz mogą uszkodzić bazę. */
 const SYNCED = /onedrive|dropbox|google drive/i;
 
-export function Settings({ onClose }: { onClose: () => void }) {
+export function Settings({
+  onClose,
+  updateVersion = null,
+  onUpdateAvailable,
+}: {
+  onClose: () => void;
+  /** Wersja znaleziona przez sprawdzanie w tle, jeśli jest nowsza. */
+  updateVersion?: string | null;
+  /** Zgłasza wynik sprawdzenia, żeby pasek okna mógł oznaczyć zębatkę. */
+  onUpdateAvailable?: (version: string | null) => void;
+}) {
   const [settings, setSettings] = useState<SettingsView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [count, setCount] = useState<ImportCount>(50);
@@ -29,6 +40,62 @@ export function Settings({ onClose }: { onClose: () => void }) {
   const [moving, setMoving] = useState(false);
   const [copying, setCopying] = useState(false);
   const [backupNote, setBackupNote] = useState<string | null>(null);
+  const [available, setAvailable] = useState<string | null>(updateVersion);
+  const [checked, setChecked] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<string | null>(null);
+  const [token, setToken] = useState("");
+
+  // Aktualizacje [D7]: sprawdzenie na żądanie; instalacja idzie w tle w rdzeniu i kończy się
+  // restartem aplikacji — stąd postęp i błędy przychodzą zdarzeniami.
+  const check = async () => {
+    setError(null);
+    setChecked(false);
+    setChecking(true);
+    try {
+      const version = await api.checkUpdate();
+      setAvailable(version);
+      onUpdateAvailable?.(version);
+      setChecked(true);
+    } catch (problem) {
+      setError(message(problem));
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const install = async () => {
+    setError(null);
+    setUpdating(true);
+    setUpdateStatus("Łączenie z serwerem aktualizacji…");
+    try {
+      await api.installUpdate();
+      setUpdateStatus("Pobieranie… 0%");
+    } catch (problem) {
+      setError(message(problem));
+      setUpdating(false);
+    }
+  };
+
+  const saveToken = async () => {
+    setError(null);
+    try {
+      setSettings(await api.setGithubToken(token.trim()));
+      setToken("");
+    } catch (problem) {
+      setError(message(problem));
+    }
+  };
+
+  const removeToken = async () => {
+    setError(null);
+    try {
+      setSettings(await api.clearGithubToken());
+    } catch (problem) {
+      setError(message(problem));
+    }
+  };
 
   // Kopia zapasowa: eksport zapisuje plik wybrany w oknie, import wczytuje go i zastępuje
   // bieżącą bazę (poprzednia zostaje obok jako `backup-….sqlite`).
@@ -66,6 +133,37 @@ export function Settings({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     api.getSettings().then(setSettings, (problem: unknown) => setError(message(problem)));
+  }, []);
+
+  // Postęp aktualizacji: sprawdzanie, pobieranie z procentem, instalacja, ewentualny błąd.
+  useEffect(() => {
+    let disposed = false;
+    const unlisteners: UnlistenFn[] = [];
+    const keep = (unlisten: UnlistenFn) => {
+      if (disposed) unlisten();
+      else unlisteners.push(unlisten);
+    };
+    api.onUpdateProgress((step) => {
+      if (step.stage === "downloading") {
+        setUpdating(true);
+        setUpdateStatus(`Pobieranie… ${step.detail ?? 0}%`);
+      } else if (step.stage === "installing") {
+        setUpdating(true);
+        setUpdateStatus("Instalowanie — aplikacja uruchomi się ponownie…");
+      } else {
+        setChecking(step.stage === "checking");
+      }
+    }).then(keep);
+    api.onUpdateFailed((text) => {
+      setError(text);
+      setUpdating(false);
+      setChecking(false);
+      setUpdateStatus(null);
+    }).then(keep);
+    return () => {
+      disposed = true;
+      unlisteners.forEach((unlisten) => unlisten());
+    };
   }, []);
 
   // Import w tle (także ten z pierwszego uruchomienia) zgłasza postęp zdarzeniem.
@@ -233,6 +331,63 @@ export function Settings({ onClose }: { onClose: () => void }) {
         <p className="hint">
           Jednym plikiem: mecze, graczy, notatki i ustawienia. Po imporcie poprzednia baza zostaje
           w folderze danych jako „backup-….sqlite”.
+        </p>
+
+        <h3>Aktualizacje</h3>
+        <div className="row">
+          <span>Wersja {settings?.version ?? "…"}</span>
+          {available ? (
+            <>
+              <span className="status">Dostępna wersja {available}</span>
+              <button type="button" className="btn" disabled={updating} onClick={() => void install()}>
+                Pobierz i zainstaluj
+              </button>
+            </>
+          ) : (
+            <>
+              {checked && <span className="status">Masz najnowszą wersję</span>}
+              <button type="button" className="btn" disabled={checking} onClick={() => void check()}>
+                {checking ? "Sprawdzanie…" : "Sprawdź teraz"}
+              </button>
+            </>
+          )}
+        </div>
+        {updateStatus && (
+          <p className="hint" aria-live="polite">
+            {updateStatus}
+          </p>
+        )}
+        <div className="row">
+          <label htmlFor="github-token">Token GitHuba</label>
+          {settings?.githubTokenSet ? (
+            <button type="button" className="btn" onClick={() => void removeToken()}>
+              Usuń token
+            </button>
+          ) : (
+            <>
+              <input
+                id="github-token"
+                className="token"
+                type="password"
+                autoComplete="off"
+                value={token}
+                onChange={(event) => setToken(event.target.value)}
+              />
+              <button
+                type="button"
+                className="btn"
+                disabled={token.trim() === ""}
+                onClick={() => void saveToken()}
+              >
+                Zapisz token
+              </button>
+            </>
+          )}
+        </div>
+        <p className="hint">
+          Sprawdzanie przy starcie i co 6 godzin. Token z uprawnieniem tylko do odczytu zawartości
+          jest potrzebny, bo repozytorium jest prywatne; aplikacja trzyma go w Menedżerze poświadczeń
+          Windows.
         </p>
 
         <h3>Dane</h3>

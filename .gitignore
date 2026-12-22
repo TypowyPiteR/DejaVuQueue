@@ -11,6 +11,8 @@ node_modules/
 dist/
 dist-ssr/
 target/
+# Programy i dane do lokalnego sprawdzenia aktualizacji (patrz docs/release.md)
+probe/
 
 # Klucze podpisu aktualizacji i folder CI z sekretami lokalnymi
 *.key

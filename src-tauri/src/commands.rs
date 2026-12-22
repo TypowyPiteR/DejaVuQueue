@@ -28,6 +28,7 @@ use crate::model::{
 };
 use crate::sync::{self, ImportReport, account_of};
 use crate::tray;
+use crate::update::{self, PendingUpdate, Progress, ReleaseSource, Stage, Update};
 
 /// Ostatnio wysłane stan aplikacji i widoki — komendy oddają je bez czekania na zdarzenie.
 #[derive(Default)]
@@ -208,6 +209,139 @@ pub async fn import_zip(
     Ok(Some(report))
 }
 
+/// Zapisuje token GitHuba w Menedżerze poświadczeń Windows [D7].
+#[tauri::command]
+pub fn set_github_token(token: String) -> AppResult<SettingsView> {
+    update::set_github_token(&token)?;
+    settings_view()
+}
+
+/// Usuwa token GitHuba z Menedżera poświadczeń.
+#[tauri::command]
+pub fn clear_github_token() -> AppResult<SettingsView> {
+    update::clear_github_token()?;
+    settings_view()
+}
+
+/// Sprawdza teraz, czy jest nowa wersja; wynikiem jest jej numer.
+#[tauri::command]
+pub async fn check_update(
+    app: AppHandle,
+    source: State<'_, Arc<ReleaseSource>>,
+) -> AppResult<Option<String>> {
+    let _ = app.emit(
+        "update-progress",
+        Progress {
+            stage: Stage::Checking,
+            detail: None,
+        },
+    );
+    let token = update::load_github_token()?;
+    let found = update::check(&source, token.as_deref(), crate::VERSION).await?;
+    let version = found.as_ref().map(|update| update.version.clone());
+    update::remember(&app, found);
+    let _ = app.emit(
+        "update-progress",
+        Progress {
+            stage: Stage::None,
+            detail: None,
+        },
+    );
+    Ok(version)
+}
+
+/// Wersja znaleziona przez ostatnie sprawdzenie, jeśli jest nowsza od tej; strona pyta o nią
+/// po zapisaniu się na zdarzenia, bo sprawdzenie przy starcie bywa szybsze niż strona.
+#[tauri::command]
+pub fn pending_update(pending: State<'_, PendingUpdate>) -> Option<String> {
+    pending
+        .lock()
+        .ok()
+        .and_then(|slot| slot.as_ref().map(|update| update.version.clone()))
+}
+
+/// Pobiera nową wersję, weryfikuje podpis, podmienia program i restartuje aplikację. Komenda
+/// wraca od razu; postęp idzie zdarzeniami `update-progress` i `update-failed`.
+#[tauri::command]
+pub async fn install_update(
+    app: AppHandle,
+    source: State<'_, Arc<ReleaseSource>>,
+    pending: State<'_, PendingUpdate>,
+) -> AppResult<()> {
+    let update = pending
+        .lock()?
+        .take()
+        .ok_or_else(|| AppError::Message("najpierw sprawdź, czy jest nowa wersja".into()))?;
+    let source = source.inner().clone();
+    tokio::spawn(async move {
+        let installed = install_checked(&app, &source, &update).await;
+        match installed {
+            Ok(()) => restart(&app),
+            Err(error) => {
+                let _ = app.emit("update-failed", error.to_string());
+            }
+        }
+    });
+    Ok(())
+}
+
+async fn install_checked(
+    app: &AppHandle,
+    source: &ReleaseSource,
+    update: &Update,
+) -> AppResult<()> {
+    let progress = |stage: Stage, detail: Option<u32>| {
+        let _ = app.emit("update-progress", Progress { stage, detail });
+    };
+    progress(Stage::Downloading, Some(0));
+    let reporting = app.clone();
+    let bytes = update::download(
+        source,
+        update::load_github_token()?.as_deref(),
+        update,
+        &move |percent| {
+            let _ = reporting.emit(
+                "update-progress",
+                Progress {
+                    stage: Stage::Downloading,
+                    detail: Some(percent),
+                },
+            );
+        },
+    )
+    .await?;
+    progress(Stage::Installing, None);
+    update::verify(&source.public_key, &bytes, &update.signature)?;
+    let name = std::env::current_exe()?
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or_else(|| AppError::Message("nieznana nazwa programu".into()))?;
+    update::install(&update::extract_executable(&bytes, &name)?).map(|_| ())
+}
+
+/// Startuje nowy program i kończy ten; nowy czeka na zakończenie starego (`--after-pid`).
+fn restart(app: &AppHandle) {
+    let failed = |message: String| {
+        let _ = app.emit("update-failed", message);
+    };
+    let Ok(exe) = std::env::current_exe() else {
+        return failed("nieznany plik programu".into());
+    };
+    let mut command = std::process::Command::new(&exe);
+    command
+        .arg("--after-pid")
+        .arg(std::process::id().to_string());
+    if std::env::args().any(|argument| argument == "--autostart") {
+        command.arg("--autostart");
+    }
+    match command.spawn() {
+        Ok(_) => app.exit(0),
+        Err(error) => failed(format!(
+            "nie udało się uruchomić nowej wersji: {error}. Uruchom aplikację jeszcze raz."
+        )),
+    }
+}
+
 /// Podmienia bazę na tę z kopii: zamyka bieżącą (zapisuje dziennik i zwalnia plik), wczytuje
 /// kopię i otwiera nową bazę. Przy błędzie stara baza wraca do użycia. Blokada bazy trzyma się
 /// przez cały czas, więc nikt nie pisze w trakcie.
@@ -274,7 +408,8 @@ fn settings_view() -> AppResult<SettingsView> {
         check_updates: cfg.check_updates,
         data_dir: data_dir.to_string_lossy().into_owned(),
         setup_done: cfg.setup_done,
-        github_token_set: false,
+        github_token_set: update::load_github_token()?.is_some(),
+        version: crate::VERSION.to_string(),
     })
 }
 

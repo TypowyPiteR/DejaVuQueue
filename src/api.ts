@@ -18,6 +18,7 @@ import type {
   PostgameView,
   RestoreReport,
   SettingsView,
+  UpdateProgress,
 } from "./types";
 
 export const api = {
@@ -56,6 +57,16 @@ export const api = {
   /** Wczytuje dane z pliku wybranego w oknie; `null`, gdy okno zamknięto. */
   importZip: () => invoke<RestoreReport | null>("import_zip"),
 
+  // Aktualizacje z GitHub Releases [D7].
+  /** Sprawdza teraz, czy jest nowa wersja; wynikiem jest jej numer. */
+  checkUpdate: () => invoke<string | null>("check_update"),
+  /** Wersja znaleziona przez ostatnie sprawdzenie (też przy starcie), jeśli jest nowsza. */
+  getPendingUpdate: () => invoke<string | null>("pending_update"),
+  /** Pobiera, weryfikuje i podmienia program, po czym aplikacja się restartuje; wraca od razu. */
+  installUpdate: () => invoke<void>("install_update"),
+  setGithubToken: (token: string) => invoke<SettingsView>("set_github_token", { token }),
+  clearGithubToken: () => invoke<SettingsView>("clear_github_token"),
+
   // Ikona jako adres `data:image/png;base64,…`; `NotFound`, gdy nie ma klienta League ani ikony w pamięci.
   assetUrl: (kind: "champion" | "item" | "spell", id: number) =>
     invoke<string>("asset_url", { kind, id }),
@@ -92,4 +103,11 @@ export const api = {
     listen<ImportProgress>("import-progress", (event) => handler(event.payload)),
   onOpenSettings: (handler: () => void): Promise<UnlistenFn> =>
     listen<unknown>("open-settings", () => handler()),
+  /** Sprawdzanie w tle znalazło nową wersję. */
+  onUpdateAvailable: (handler: (version: string) => void): Promise<UnlistenFn> =>
+    listen<string>("update-available", (event) => handler(event.payload)),
+  onUpdateProgress: (handler: (step: UpdateProgress) => void): Promise<UnlistenFn> =>
+    listen<UpdateProgress>("update-progress", (event) => handler(event.payload)),
+  onUpdateFailed: (handler: (message: string) => void): Promise<UnlistenFn> =>
+    listen<string>("update-failed", (event) => handler(event.payload)),
 };

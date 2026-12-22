@@ -64,4 +64,16 @@ describe("TopBar", () => {
     await userEvent.click(screen.getByRole("button", { name: "Ustawienia" }));
     expect(actions.onOpenSettings).toHaveBeenCalledTimes(1);
   });
+
+  it("gdy jest nowa wersja, zębatka ma znacznik", () => {
+    const { rerender } = render(<TopBar view="now" clientConnected updateVersion="0.1.1" {...noActions} />);
+    expect(screen.getByRole("button", { name: "Ustawienia" })).toHaveAttribute("data-update", "true");
+    expect(screen.getByRole("button", { name: "Ustawienia" })).toHaveAttribute(
+      "title",
+      "Ustawienia — dostępna wersja 0.1.1",
+    );
+
+    rerender(<TopBar view="now" clientConnected {...noActions} />);
+    expect(screen.getByRole("button", { name: "Ustawienia" })).toHaveAttribute("data-update", "false");
+  });
 });
