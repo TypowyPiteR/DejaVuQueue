@@ -31,6 +31,8 @@ pub enum AppError {
     InvalidData(String),
     /// Błąd środowiska poza bazą danych i klientem League (np. autostart).
     System(String),
+    /// Komunikat dla użytkownika, który nie pasuje do innych kategorii.
+    Message(String),
 }
 
 pub type AppResult<T> = Result<T, AppError>;
@@ -88,6 +90,7 @@ impl fmt::Display for AppError {
             Self::NotFound(what) => write!(f, "Nie znaleziono: {what}"),
             Self::InvalidData(msg) => write!(f, "Nieprawidłowe dane: {msg}"),
             Self::System(msg) => write!(f, "Błąd systemu: {msg}"),
+            Self::Message(msg) => write!(f, "{msg}"),
         }
     }
 }
@@ -109,7 +112,11 @@ impl std::error::Error for AppError {
             Self::Io(e) => Some(e),
             Self::Json(e) => Some(e),
             Self::Http(e) => Some(e),
-            Self::EmptyNote | Self::NotFound(_) | Self::InvalidData(_) | Self::System(_) => None,
+            Self::EmptyNote
+            | Self::NotFound(_)
+            | Self::InvalidData(_)
+            | Self::System(_)
+            | Self::Message(_) => None,
         }
     }
 }
@@ -157,6 +164,10 @@ mod tests {
         assert_eq!(
             AppError::System("autostart: odmowa dostępu".into()).to_string(),
             "Błąd systemu: autostart: odmowa dostępu"
+        );
+        assert_eq!(
+            AppError::Message("Klient League nie jest uruchomiony".into()).to_string(),
+            "Klient League nie jest uruchomiony"
         );
         assert_eq!(
             AppError::Lcu(LcuError::Unauthorized).to_string(),

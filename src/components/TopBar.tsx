@@ -1,13 +1,14 @@
-// Własny pasek górny okna: znak i nazwa | przycisk „Historia” | przyciski okna.
+// Własny pasek górny okna: znak i nazwa | przycisk „Historia” | zębatka i przyciski okna.
 
 import type { View } from "../types";
-import { IconClose, IconHistory, IconMax, IconMin } from "./ui/Icons";
+import { IconClose, IconGear, IconHistory, IconMax, IconMin } from "./ui/Icons";
 
 export function TopBar({
   view,
   clientConnected,
   demo = false,
   onToggleHistory,
+  onOpenSettings,
   onMinimize,
   onToggleMaximize,
   onClose,
@@ -16,6 +17,7 @@ export function TopBar({
   clientConnected: boolean;
   demo?: boolean;
   onToggleHistory: () => void;
+  onOpenSettings: () => void;
   onMinimize: () => void;
   onToggleMaximize: () => void;
   onClose: () => void;
@@ -45,6 +47,15 @@ export function TopBar({
         >
           <IconHistory />
           <span>Historia</span>
+        </button>
+        <button
+          type="button"
+          className="dqctl dqgear"
+          aria-label="Ustawienia"
+          title="Ustawienia"
+          onClick={onOpenSettings}
+        >
+          <IconGear />
         </button>
         <button type="button" className="dqctl" aria-label="Minimalizuj" title="Minimalizuj" onClick={onMinimize}>
           <IconMin />

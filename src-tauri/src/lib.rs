@@ -62,14 +62,12 @@ pub fn run() {
                 demo::reset(&data_dir)?;
             }
 
-            // Ekran pierwszego uruchomienia powstaje w zadaniu 17; do tego czasu
-            // aplikacja zachowuje się, jakby konfiguracja była już dokonana.
+            // Konfiguracja: czy pierwsze uruchomienie zostało już dokończone (ekran z zadania 17).
             let cfg = config::Config::load(&data_dir)?;
             let db = Arc::new(db::open(&data_dir)?);
             let latest = Arc::new(Latest::default());
             app.manage(latest.clone());
             app.manage(db.clone());
-            app.manage(commands::DataDir(data_dir.clone()));
             let emitter = Arc::new(AppEmitter {
                 app: handle.clone(),
                 latest,
@@ -93,9 +91,10 @@ pub fn run() {
                         })
                     }),
                     true,
+                    true,
                 )
             } else {
-                start::<LiveSource>(db, emitter, Arc::new(find_client), false)
+                start::<LiveSource>(db, emitter, Arc::new(find_client), false, cfg.setup_done)
             };
             app.manage(input);
 
@@ -154,6 +153,13 @@ pub fn run() {
             commands::spell_names,
             commands::perk_names,
             commands::run_import,
+            commands::get_settings,
+            commands::set_settings,
+            commands::choose_data_dir,
+            commands::move_data_dir,
+            commands::open_data_dir,
+            commands::complete_setup,
+            commands::delete_all_data,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -165,9 +171,10 @@ fn start<S: Source>(
     emitter: Arc<AppEmitter>,
     creds_source: Arc<dyn Fn() -> Option<Credentials> + Send + Sync>,
     demo: bool,
+    setup_done: bool,
 ) -> ToMachine {
     let supervisor = Supervisor::<S>::with_source(db, emitter)
-        .with_setup_done(true)
+        .with_setup_done(setup_done)
         .in_demo(demo);
     let input = ToMachine(supervisor.input());
     tauri::async_runtime::spawn(async move {

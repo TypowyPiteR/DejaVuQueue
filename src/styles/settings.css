@@ -1,0 +1,363 @@
+/* Pierwsze uruchomienie i panel ustawień — ten sam motyw co pozostałe ekrany. */
+
+/* ---------- Pierwsze uruchomienie ---------- */
+
+/* Wspólna reguła ekranów w base.css ustawia kolumnę flex; tu karta ma stać na środku. */
+.dqcontent > .app.setup {
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--bg);
+  color: var(--text);
+  overflow-y: auto;
+}
+
+.setupcard {
+  width: min(620px, 100%);
+  background: #0f1823;
+  border: 1px solid #1f2d40;
+  border-radius: 12px;
+  padding: 28px 32px 30px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.setupcard h1 {
+  color: var(--gold);
+  font-size: 26px;
+  letter-spacing: 0.06em;
+}
+
+.setupcard .lead {
+  color: var(--muted);
+  margin: 6px 0 22px;
+}
+
+.setupcard section + section {
+  margin-top: 22px;
+}
+
+.setupcard h2 {
+  font-size: 15px;
+  margin-bottom: 9px;
+}
+
+/* Ścieżka folderu i przyciski obok niej */
+.dir {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dir code {
+  flex: 1;
+  min-width: 0;
+  display: block;
+  background: var(--field);
+  border: 1px solid #2a3b52;
+  border-radius: 7px;
+  padding: 8px 12px;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+/* Wybór liczby meczów: kółka w formie pastylek */
+.counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.opt {
+  position: relative;
+  display: inline-block;
+}
+
+.opt input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.opt span {
+  display: inline-block;
+  padding: 5px 15px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: #c9d3df;
+  font-weight: 600;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.opt input:checked + span {
+  color: #e6c57a;
+  border-color: var(--gold);
+  background: rgba(200, 155, 60, 0.14);
+}
+
+.opt input:focus-visible + span {
+  outline: 2px solid var(--blue);
+}
+
+.hint {
+  color: var(--muted);
+  font-size: 12.5px;
+  margin-top: 8px;
+}
+
+.warn {
+  margin-top: 8px;
+  color: #e6c57a;
+  font-size: 13px;
+  border-left: 3px solid var(--gold);
+  background: rgba(200, 155, 60, 0.08);
+  border-radius: 0 7px 7px 0;
+  padding: 5px 11px;
+}
+
+.error {
+  color: var(--red);
+  font-size: 13.5px;
+  margin-top: 12px;
+}
+
+/* ---------- Przyciski ---------- */
+
+.btn {
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid #2a3b52;
+  border-radius: 7px;
+  background: #16222f;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    opacity 0.15s ease;
+}
+
+.btn:hover:not(:disabled) {
+  border-color: #34507a;
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.btn.icon {
+  width: 30px;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+}
+
+.btn.icon svg {
+  width: 12px;
+  height: 12px;
+}
+
+.btn.danger {
+  color: var(--red);
+  border-color: rgba(227, 85, 106, 0.55);
+  background: transparent;
+}
+
+.btn.danger:hover:not(:disabled) {
+  background: rgba(227, 85, 106, 0.14);
+  border-color: rgba(227, 85, 106, 0.55);
+}
+
+.btn.danger.confirm {
+  color: #ffffff;
+  border-color: var(--red);
+  background: rgba(227, 85, 106, 0.32);
+}
+
+.btn.danger.confirm:hover:not(:disabled) {
+  background: rgba(227, 85, 106, 0.45);
+}
+
+.primary {
+  margin-top: 26px;
+  height: 40px;
+  padding: 0 24px;
+  border: 1px solid var(--gold);
+  border-radius: 8px;
+  background: var(--gold);
+  color: #0b1119;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  transition:
+    filter 0.15s ease,
+    opacity 0.15s ease;
+}
+
+.primary:hover:not(:disabled) {
+  filter: brightness(1.12);
+}
+
+.primary:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* ---------- Panel ustawień nad bieżącym ekranem ---------- */
+
+.dqoverlay {
+  position: fixed;
+  top: 44px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(3, 8, 14, 0.72);
+}
+
+.settings {
+  width: min(640px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  background: #0f1823;
+  border: 1px solid #2a3b52;
+  border-radius: 12px;
+  padding: 16px 22px 22px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+  font-size: 14px;
+  line-height: 1.45;
+  scrollbar-width: thin;
+  scrollbar-color: #2a3b52 transparent;
+}
+
+.settings header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.settings h2 {
+  font-size: 18px;
+}
+
+.settings h3 {
+  margin: 18px 0 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.settings .error {
+  margin-top: 10px;
+  margin-bottom: -6px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.status {
+  color: #c9d3df;
+  font-size: 13px;
+}
+
+/* Przełącznik: kółko wypukłe, włączenie złote */
+.switch {
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 22px;
+}
+
+.switch input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.switch > span {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: #1d2b3d;
+  border: 1px solid var(--line);
+  pointer-events: none;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.switch > span::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition:
+    transform 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.switch input:checked + span {
+  background: rgba(200, 155, 60, 0.35);
+  border-color: var(--gold);
+}
+
+.switch input:checked + span::after {
+  transform: translateX(18px);
+  background: var(--gold);
+}
+
+.switch input:focus-visible + span {
+  outline: 2px solid var(--blue);
+}
+
+.switch input:disabled {
+  cursor: default;
+}
+
+/* Zębatka w pasku okna jest większa niż ikony okna */
+.dqctl.dqgear svg {
+  width: 15px;
+  height: 15px;
+}

@@ -162,6 +162,19 @@ pub struct AppState {
     pub demo: bool,
 }
 
+/// Ustawienia aplikacji i stan pierwszego uruchomienia — dla ekranu ustawień.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsView {
+    pub autostart: bool,
+    pub check_updates: bool,
+    /// Obecny katalog z danymi.
+    pub data_dir: String,
+    pub setup_done: bool,
+    /// Czy ustawiono token GitHuba do aktualizacji.
+    pub github_token_set: bool,
+}
+
 /// Ekran „Teraz”: bieżący mecz i wspólne historie z każdym graczem (bez bieżącego meczu).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
