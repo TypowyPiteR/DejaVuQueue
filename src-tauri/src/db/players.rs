@@ -48,8 +48,9 @@ pub fn owner_puuid(conn: &Connection) -> AppResult<Option<String>> {
     Ok(puuid)
 }
 
-/// Gracze z meczów konta — najwięcej meczów na początku, bez samego właściciela;
-/// co najwyżej `limit`. Lista „Historia” przy pustym polu wyszukiwania.
+/// Gracze z meczów konta — od ostatniego wspólnego meczu (najnowsze na początku), przy tej samej
+/// dacie od największej liczby meczów, bez samego właściciela; co najwyżej `limit`.
+/// Lista „Historia” przy pustym polu wyszukiwania.
 pub fn player_list(
     conn: &Connection,
     account_puuid: &str,
@@ -104,7 +105,7 @@ fn list(
               AND p.puuid != ?1
               AND (?2 IS NULL OR {} LIKE ?2 ESCAPE '\')
             GROUP BY p.puuid
-            ORDER BY matches DESC, last_at_ms DESC, p.game_name
+            ORDER BY last_at_ms DESC, matches DESC, p.game_name
             LIMIT ?3
             "#,
             folded_name_sql()
@@ -174,7 +175,7 @@ pub fn player_page(conn: &Connection, account_puuid: &str, puuid: &str) -> AppRe
             SELECT m.game_id, m.created_at_ms, m.queue_name, mp.team = m.owner_team,
                    coalesce(m.owner_win, 0), mp.champion_id,
                    coalesce(mp.kills, 0), coalesce(mp.deaths, 0), coalesce(mp.assists, 0),
-                   m.stats_fetched,
+                   m.stats_fetched, m.duration_s,
                    (SELECT me.champion_id FROM match_player me
                      WHERE me.game_id = m.game_id AND me.is_owner = 1),
                    n.id, n.puuid, n.game_id, n.text, n.created_at_ms, n.updated_at_ms
@@ -186,14 +187,14 @@ pub fn player_page(conn: &Connection, account_puuid: &str, puuid: &str) -> AppRe
             "#,
         )?
         .query_map(params![account_puuid, puuid], |row| {
-            let note = match row.get::<_, Option<i64>>(11)? {
+            let note = match row.get::<_, Option<i64>>(12)? {
                 Some(id) => Some(NoteRecord {
                     id,
-                    puuid: row.get(12)?,
-                    game_id: row.get(13)?,
-                    text: row.get(14)?,
-                    created_at_ms: row.get(15)?,
-                    updated_at_ms: row.get(16)?,
+                    puuid: row.get(13)?,
+                    game_id: row.get(14)?,
+                    text: row.get(15)?,
+                    created_at_ms: row.get(16)?,
+                    updated_at_ms: row.get(17)?,
                 }),
                 None => None,
             };
@@ -209,9 +210,10 @@ pub fn player_page(conn: &Connection, account_puuid: &str, puuid: &str) -> AppRe
                     deaths: row.get(7)?,
                     assists: row.get(8)?,
                     stats_fetched: row.get::<_, i64>(9)? == 1,
+                    duration_s: row.get(10)?,
                 },
                 note,
-                my_champion_id: row.get::<_, Option<i64>>(10)?.unwrap_or(0),
+                my_champion_id: row.get::<_, Option<i64>>(11)?.unwrap_or(0),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -238,7 +240,7 @@ pub fn shared_matches(
             SELECT m.game_id, m.created_at_ms, m.queue_name, mp.team = m.owner_team,
                    coalesce(m.owner_win, 0), mp.champion_id,
                    coalesce(mp.kills, 0), coalesce(mp.deaths, 0), coalesce(mp.assists, 0),
-                   m.stats_fetched
+                   m.stats_fetched, m.duration_s
             FROM match_player mp
             JOIN "match" m ON m.game_id = mp.game_id
             WHERE m.account_puuid = ?1 AND mp.puuid = ?2
@@ -261,6 +263,7 @@ pub fn shared_matches(
                     deaths: row.get(7)?,
                     assists: row.get(8)?,
                     stats_fetched: row.get::<_, i64>(9)? == 1,
+                    duration_s: row.get(10)?,
                 })
             },
         )?
@@ -364,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn search_excludes_the_owner_orders_by_matches_and_respects_limit() {
+    fn search_excludes_the_owner_orders_by_last_seen_then_matches_and_respects_limit() {
         let db = open_in_memory().unwrap();
         let conn = db.lock().unwrap();
         upsert_full(&conn, &record(1, 1000, Some(true), &five_vs_five())).unwrap();
@@ -391,7 +394,7 @@ mod tests {
     }
 
     #[test]
-    fn player_list_returns_everyone_by_matches_then_last_seen() {
+    fn player_list_returns_everyone_by_last_seen_then_matches() {
         let db = open_in_memory().unwrap();
         let conn = db.lock().unwrap();
         upsert_full(&conn, &record(1, 1000, Some(true), &five_vs_five())).unwrap();
@@ -415,6 +418,63 @@ mod tests {
         );
         assert!(rows.iter().all(|row| row.puuid != OWNER));
         assert_eq!(player_list(&conn, OWNER, 3).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn player_list_puts_the_most_recent_player_first() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        upsert_full(&conn, &record(1, 1000, Some(true), &five_vs_five())).unwrap();
+        upsert_full(
+            &conn,
+            &record(
+                2,
+                2000,
+                Some(true),
+                &[spec(OWNER, 100, true, 1), spec("p1", 100, false, 2)],
+            ),
+        )
+        .unwrap();
+        upsert_full(
+            &conn,
+            &record(
+                3,
+                3000,
+                Some(true),
+                &[spec(OWNER, 100, true, 1), spec("p10", 100, false, 2)],
+            ),
+        )
+        .unwrap();
+
+        let rows = player_list(&conn, OWNER, 20).unwrap();
+
+        // Mniej meczów, ale ostatni mecz później — na górze listy.
+        assert_eq!((rows[0].puuid.as_str(), rows[0].matches), ("p10", 1));
+        assert_eq!(rows[1].puuid, "p1");
+        let searched = search_players(&conn, OWNER, "gracz", 20).unwrap();
+        assert_eq!(searched[0].puuid, "p10");
+    }
+
+    #[test]
+    fn match_lines_carry_the_match_duration() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        upsert_full(
+            &conn,
+            &record(
+                1,
+                1000,
+                Some(true),
+                &[spec(OWNER, 100, true, 1), spec("p1", 100, false, 2)],
+            ),
+        )
+        .unwrap();
+
+        // Oba zapytania budują `MatchLine`: strona gracza w „Historia” i karty „Teraz”.
+        let page = player_page(&conn, OWNER, "p1").unwrap();
+        assert_eq!(page.matches[0].line.duration_s, Some(1500));
+        let lines = shared_matches(&conn, OWNER, "p1", 0, 5).unwrap();
+        assert_eq!(lines[0].duration_s, Some(1500));
     }
 
     #[test]

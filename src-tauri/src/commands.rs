@@ -504,8 +504,8 @@ pub fn delete_note(db: State<'_, Arc<Db>>, puuid: String, game_id: i64) -> AppRe
     crate::db::notes::delete_note(&conn, &puuid, game_id)
 }
 
-/// Lista „Historia”: przy pustym fragmencie wszyscy gracze z historii (najwięcej meczów
-/// na początku), przy fragmencie nazwy lub tagu (co najmniej 2 znaki) — pasujący.
+/// Lista „Historia”: przy pustym fragmencie wszyscy gracze z historii (od ostatniego meczu),
+/// przy fragmencie nazwy lub tagu (co najmniej 2 znaki) — pasujący.
 #[tauri::command]
 pub fn search_players(
     db: State<'_, Arc<Db>>,
