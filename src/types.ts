@@ -202,6 +202,17 @@ export interface SettingsView {
   setupDone: boolean;
   /** Czy ustawiono token GitHuba do aktualizacji. */
   githubTokenSet: boolean;
+  /** Wersja tego programu. */
+  version: string;
+}
+
+/** Etapy zdarzenia `update-progress`. */
+export type UpdateStage = "checking" | "downloading" | "installing" | "none";
+
+export interface UpdateProgress {
+  stage: UpdateStage;
+  /** Przy pobieraniu: procent. */
+  detail: number | null;
 }
 
 /** Liczba meczów do zaimportowania: `0` — żadnego, `null` — wszystkie. */

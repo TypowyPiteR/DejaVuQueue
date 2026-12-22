@@ -1,5 +1,8 @@
 //! Déjà Queue — rdzeń aplikacji i jej start.
 
+/// Wersja programu (z `Cargo.toml`, ta sama co w `tauri.conf.json`).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub mod backup;
 pub mod commands;
 pub mod config;
@@ -13,6 +16,7 @@ pub mod matches;
 pub mod model;
 pub mod sync;
 pub mod tray;
+pub mod update;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -29,6 +33,13 @@ use lcu::finder::{Credentials, find_client};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Po aktualizacji: najpierw czekamy, aż stary program się zakończy (trzyma on swój plik
+    // `.old`), dopiero potem sprzątamy ślady podmiany.
+    if let Some(pid) = update::after_pid(&std::env::args().collect::<Vec<_>>()) {
+        update::wait_for_exit(pid);
+    }
+    update::remove_leftovers();
+
     // Tryb demo ma własny katalog danych, czyszczony przy każdym starcie.
     let demo = demo::enabled();
     let mut builder = tauri::Builder::default()
@@ -73,6 +84,15 @@ pub fn run() {
                 app: handle.clone(),
                 latest,
             });
+
+            // Aktualizacje [D7]: źródło wydań z konfiguracji, a w trybie prawdziwym — sprawdzanie
+            // przy starcie i co 6 godzin.
+            let releases = Arc::new(update_source(&handle)?);
+            app.manage(releases.clone());
+            app.manage(update::PendingUpdate::default());
+            if !demo {
+                tauri::async_runtime::spawn(update::run_checks(handle.clone(), releases));
+            }
 
             let input = if demo {
                 demo::seed_history(&db, 7)?;
@@ -163,9 +183,27 @@ pub fn run() {
             commands::delete_all_data,
             commands::export_zip,
             commands::import_zip,
+            commands::set_github_token,
+            commands::clear_github_token,
+            commands::check_update,
+            commands::pending_update,
+            commands::install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+/// Skąd brać wydania: sekcja `plugins.updater` konfiguracji. Zmienna środowiskowa
+/// `DEJAVU_QUEUE_UPDATE_MANIFEST` podmienia adres manifestu — do sprawdzania aktualizacji
+/// na własnym serwerze.
+fn update_source(app: &tauri::AppHandle) -> crate::error::AppResult<update::ReleaseSource> {
+    let mut source = update::source_from_plugins(&app.config().plugins.0)?;
+    if let Ok(url) = std::env::var("DEJAVU_QUEUE_UPDATE_MANIFEST")
+        && !url.trim().is_empty()
+    {
+        source.manifest_url = url;
+    }
+    Ok(source)
 }
 
 /// Uruchamia supervisor nad danym źródłem danych i zwraca kanał wejść automatu.

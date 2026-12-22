@@ -16,6 +16,7 @@ const settings: SettingsView = {
   dataDir: PROPOSED,
   setupDone: false,
   githubTokenSet: false,
+  version: "0.1.0",
 };
 
 const save = () => screen.getByRole("button", { name: /Zapisz i zacznij/ });

@@ -1,0 +1,90 @@
+# Wydanie Déjà Queue: przy wypchnięciu tagu `v*` buduje wersję przenośną (sam program, bez
+# instalatora), podpisuje paczkę kluczem aktualizacji i publikuje ją razem z manifestem
+# `latest.json` w Release na GitHubie.
+#
+# Potrzebne sekrety repozytorium (Menedżer poświadczeń nie ma z tym nic wspólnego):
+#   TAURI_SIGNING_PRIVATE_KEY           — treść pliku klucza prywatnego (patrz docs/release.md)
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  — hasło tego klucza
+
+name: Wydanie
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+
+      - name: Wersja z tagu
+        id: version
+        shell: bash
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      # Manifest musi obiecywać dokładnie tę wersję, którą ma zbudowany program.
+      - name: Zgodność wersji w tagu i w konfiguracji
+        shell: bash
+        run: |
+          expected="${{ steps.version.outputs.version }}"
+          actual="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          if [ "$actual" != "$expected" ]; then
+            echo "Tag mówi $expected, a tauri.conf.json — $actual." >&2
+            exit 1
+          fi
+
+      - name: Testy
+        run: |
+          npm test
+          cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Budowa bez instalatora
+        run: npx tauri build --no-bundle
+
+      - name: Paczka wersji przenośnej
+        id: pack
+        shell: pwsh
+        run: |
+          $zip = "DejaVuQueue_${{ steps.version.outputs.version }}_x64.zip"
+          Compress-Archive -Path src-tauri/target/release/dejavu-queue.exe -DestinationPath $zip
+          "zip=$zip" >> $env:GITHUB_OUTPUT
+
+      - name: Podpis aktualizacji
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx tauri signer sign "${{ steps.pack.outputs.zip }}"
+
+      - name: Manifest aktualizatora
+        shell: pwsh
+        run: >
+          node scripts/make-latest-json.mjs
+          "${{ steps.version.outputs.version }}"
+          "${{ steps.pack.outputs.zip }}.sig"
+          "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/${{ steps.pack.outputs.zip }}"
+
+      - name: Publikacja
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ steps.pack.outputs.zip }}
+            ${{ steps.pack.outputs.zip }}.sig
+            latest.json

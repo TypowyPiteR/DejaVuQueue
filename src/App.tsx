@@ -24,6 +24,7 @@ export default function App() {
   // Ekran pokazywany z opóźnieniem względem stanu, gdy trzeba najpierw zapisać notatki [D20].
   const [shownView, setShownView] = useState<View>("now");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [updateVersion, setUpdateVersion] = useState<string | null>(null);
   const drafts = useRef<Map<string, string>>(new Map());
   const historyDrafts = useRef<MatchDraft[]>([]);
   const savedOnScreen = useRef<Map<string, string>>(new Map());
@@ -45,6 +46,9 @@ export default function App() {
     api.onPostgame(setPostgame).then(keep);
     // „Ustawienia” z menu zasobnika otwierają panel nad bieżącym ekranem.
     api.onOpenSettings(() => setSettingsOpen(true)).then(keep);
+    // Sprawdzanie w tle znalazło nową wersję: zębatka dostaje znacznik.
+    api.onUpdateAvailable(setUpdateVersion).then(keep);
+    api.getPendingUpdate().then((version) => setUpdateVersion((current) => current ?? version));
     // Stan sprzed subskrypcji — zdarzenia mogły przyjść przed uruchomieniem interfejsu.
     api.getAppState().then((state) => setAppState((current) => current ?? state));
     api.getNow().then((view) => setNow((current) => current ?? view));
@@ -102,6 +106,7 @@ export default function App() {
         demo={appState?.demo ?? false}
         onToggleHistory={() => (view === "history" ? api.closeHistory() : api.openHistory())}
         onOpenSettings={() => setSettingsOpen(true)}
+        updateVersion={updateVersion}
         onMinimize={api.minimize}
         onToggleMaximize={api.toggleMaximize}
         onClose={api.hideWindow}
@@ -133,7 +138,13 @@ export default function App() {
         )}
         {shownView === "setup" && <Setup onComplete={api.completeSetup} />}
       </div>
-      {settingsOpen && <Settings onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && (
+        <Settings
+          onClose={() => setSettingsOpen(false)}
+          updateVersion={updateVersion}
+          onUpdateAvailable={setUpdateVersion}
+        />
+      )}
     </div>
   );
 }

@@ -7,6 +7,7 @@ export function TopBar({
   view,
   clientConnected,
   demo = false,
+  updateVersion = null,
   onToggleHistory,
   onOpenSettings,
   onMinimize,
@@ -16,6 +17,8 @@ export function TopBar({
   view: View;
   clientConnected: boolean;
   demo?: boolean;
+  /** Numer nowszej wersji, gdy jest do pobrania. */
+  updateVersion?: string | null;
   onToggleHistory: () => void;
   onOpenSettings: () => void;
   onMinimize: () => void;
@@ -52,7 +55,8 @@ export function TopBar({
           type="button"
           className="dqctl dqgear"
           aria-label="Ustawienia"
-          title="Ustawienia"
+          title={updateVersion ? `Ustawienia — dostępna wersja ${updateVersion}` : "Ustawienia"}
+          data-update={updateVersion ? "true" : "false"}
           onClick={onOpenSettings}
         >
           <IconGear />
