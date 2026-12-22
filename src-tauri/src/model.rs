@@ -171,8 +171,6 @@ pub struct SettingsView {
     /// Obecny katalog z danymi.
     pub data_dir: String,
     pub setup_done: bool,
-    /// Czy ustawiono token GitHuba do aktualizacji.
-    pub github_token_set: bool,
     /// Wersja tego programu.
     pub version: String,
 }

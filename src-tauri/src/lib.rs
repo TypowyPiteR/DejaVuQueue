@@ -183,8 +183,6 @@ pub fn run() {
             commands::delete_all_data,
             commands::export_zip,
             commands::import_zip,
-            commands::set_github_token,
-            commands::clear_github_token,
             commands::check_update,
             commands::pending_update,
             commands::install_update,

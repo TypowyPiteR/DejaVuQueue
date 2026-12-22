@@ -37,7 +37,6 @@ tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tempfile = "3"
 zip = { version = "9", default-features = false, features = ["deflate"] }
-keyring = { version = "3", default-features = false, features = ["windows-native"] }
 minisign-verify = "0.2"
 
 

@@ -1,5 +1,5 @@
 // Panel ustawień [D11] nad bieżącym ekranem: uruchamianie, historia, folder danych,
-// kopia zapasowa w pliku ZIP, aktualizacje z tokenem GitHuba, usuwanie danych.
+// kopia zapasowa w pliku ZIP, aktualizacje, usuwanie danych.
 
 import { useEffect, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
@@ -45,7 +45,6 @@ export function Settings({
   const [checking, setChecking] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<string | null>(null);
-  const [token, setToken] = useState("");
 
   // Aktualizacje [D7]: sprawdzenie na żądanie; instalacja idzie w tle w rdzeniu i kończy się
   // restartem aplikacji — stąd postęp i błędy przychodzą zdarzeniami.
@@ -75,25 +74,6 @@ export function Settings({
     } catch (problem) {
       setError(message(problem));
       setUpdating(false);
-    }
-  };
-
-  const saveToken = async () => {
-    setError(null);
-    try {
-      setSettings(await api.setGithubToken(token.trim()));
-      setToken("");
-    } catch (problem) {
-      setError(message(problem));
-    }
-  };
-
-  const removeToken = async () => {
-    setError(null);
-    try {
-      setSettings(await api.clearGithubToken());
-    } catch (problem) {
-      setError(message(problem));
     }
   };
 
@@ -357,38 +337,6 @@ export function Settings({
             {updateStatus}
           </p>
         )}
-        <div className="row">
-          <label htmlFor="github-token">Token GitHuba</label>
-          {settings?.githubTokenSet ? (
-            <button type="button" className="btn" onClick={() => void removeToken()}>
-              Usuń token
-            </button>
-          ) : (
-            <>
-              <input
-                id="github-token"
-                className="token"
-                type="password"
-                autoComplete="off"
-                value={token}
-                onChange={(event) => setToken(event.target.value)}
-              />
-              <button
-                type="button"
-                className="btn"
-                disabled={token.trim() === ""}
-                onClick={() => void saveToken()}
-              >
-                Zapisz token
-              </button>
-            </>
-          )}
-        </div>
-        <p className="hint">
-          Sprawdzanie przy starcie i co 6 godzin. Token z uprawnieniem tylko do odczytu zawartości
-          jest potrzebny, bo repozytorium jest prywatne; aplikacja trzyma go w Menedżerze poświadczeń
-          Windows.
-        </p>
 
         <h3>Dane</h3>
         {confirmDelete ? (

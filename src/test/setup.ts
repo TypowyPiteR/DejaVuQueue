@@ -51,12 +51,6 @@ vi.mock("../api", () => ({
     checkUpdate: vi.fn(async (): Promise<string | null> => null),
     getPendingUpdate: vi.fn(async (): Promise<string | null> => null),
     installUpdate: vi.fn(async (): Promise<void> => {}),
-    setGithubToken: vi.fn(async (): Promise<SettingsView> => {
-      throw new Error("brak ustawień");
-    }),
-    clearGithubToken: vi.fn(async (): Promise<SettingsView> => {
-      throw new Error("brak ustawień");
-    }),
     onUpdateAvailable: vi.fn(async () => () => {}),
     onUpdateProgress: vi.fn(async () => () => {}),
     onUpdateFailed: vi.fn(async () => () => {}),

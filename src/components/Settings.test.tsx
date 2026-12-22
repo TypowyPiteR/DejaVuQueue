@@ -15,8 +15,6 @@ const exportZip = vi.mocked(api.exportZip);
 const importZip = vi.mocked(api.importZip);
 const checkUpdate = vi.mocked(api.checkUpdate);
 const installUpdate = vi.mocked(api.installUpdate);
-const setGithubToken = vi.mocked(api.setGithubToken);
-const clearGithubToken = vi.mocked(api.clearGithubToken);
 const onUpdateProgress = vi.mocked(api.onUpdateProgress);
 const onUpdateFailed = vi.mocked(api.onUpdateFailed);
 
@@ -25,7 +23,6 @@ const settings: SettingsView = {
   checkUpdates: true,
   dataDir: "C:\\Gry\\DejaVuQueue\\dane",
   setupDone: true,
-  githubTokenSet: false,
   version: "0.1.0",
 };
 const report: ImportReport = {
@@ -55,8 +52,6 @@ describe("Settings", () => {
     importZip.mockReset().mockResolvedValue(null);
     checkUpdate.mockReset().mockResolvedValue(null);
     installUpdate.mockReset().mockResolvedValue(undefined);
-    setGithubToken.mockReset().mockImplementation(async () => ({ ...settings, githubTokenSet: true }));
-    clearGithubToken.mockReset().mockImplementation(async () => ({ ...settings, githubTokenSet: false }));
     onUpdateProgress.mockReset().mockResolvedValue(() => {});
     onUpdateFailed.mockReset().mockResolvedValue(() => {});
   });
@@ -118,19 +113,6 @@ describe("Settings", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("podpis nie pasuje");
   });
 
-  it("token GitHuba da się zapisać i usunąć", async () => {
-    render(<Settings onClose={onClose} />);
-    await screen.findByRole("switch", { name: "Uruchamiaj z Windows" });
-
-    await userEvent.type(screen.getByLabelText("Token GitHuba"), "ghp_sekret");
-    await userEvent.click(screen.getByRole("button", { name: "Zapisz token" }));
-
-    expect(setGithubToken).toHaveBeenCalledWith("ghp_sekret");
-    await userEvent.click(await screen.findByRole("button", { name: "Usuń token" }));
-    expect(clearGithubToken).toHaveBeenCalledTimes(1);
-    expect(await screen.findByLabelText("Token GitHuba")).toBeInTheDocument();
-  });
-
   it("eksport zapisuje kopię danych i pokazuje, gdzie", async () => {
     exportZip.mockResolvedValue("D:\\kopie\\deja-queue-dane.zip");
     render(<Settings onClose={onClose} />);
@@ -170,6 +152,7 @@ describe("Settings", () => {
     expect(autostart).toBeChecked();
     expect(screen.getByRole("switch", { name: "Sprawdzaj aktualizacje" })).toBeChecked();
     expect(panel()).toHaveTextContent(settings.dataDir);
+    expect(panel()).not.toHaveTextContent("Token GitHuba");
 
     await userEvent.click(autostart);
 

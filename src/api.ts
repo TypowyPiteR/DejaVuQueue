@@ -64,8 +64,6 @@ export const api = {
   getPendingUpdate: () => invoke<string | null>("pending_update"),
   /** Pobiera, weryfikuje i podmienia program, po czym aplikacja się restartuje; wraca od razu. */
   installUpdate: () => invoke<void>("install_update"),
-  setGithubToken: (token: string) => invoke<SettingsView>("set_github_token", { token }),
-  clearGithubToken: () => invoke<SettingsView>("clear_github_token"),
 
   // Ikona jako adres `data:image/png;base64,…`; `NotFound`, gdy nie ma klienta League ani ikony w pamięci.
   assetUrl: (kind: "champion" | "item" | "spell", id: number) =>
