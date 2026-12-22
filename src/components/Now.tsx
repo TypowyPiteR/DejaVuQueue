@@ -2,7 +2,6 @@
 
 import type { NowPlayer, NowView } from "../types";
 import { PlayerCard } from "./PlayerCard";
-import type { PortraitSource } from "./ui/Portrait";
 
 // Dymek ostatnich kart w kolumnie otwiera się do góry, żeby nie wychodzić poza okno;
 // karty prawej kolumny otwierają dymek w lewo.
@@ -14,15 +13,13 @@ function tipFor(enemy: boolean, index: number, count: number) {
 export function Now({
   view,
   clientConnected,
-  source,
 }: {
   view: NowView | null;
   clientConnected: boolean;
-  source?: PortraitSource;
 }) {
   const cards = (players: NowPlayer[], enemy: boolean) =>
     players.map((player, index) => (
-      <PlayerCard key={player.puuid} player={player} tip={tipFor(enemy, index, players.length)} source={source} />
+      <PlayerCard key={player.puuid} player={player} tip={tipFor(enemy, index, players.length)} />
     ));
   const allies = view ? [view.me, ...view.allies] : [];
 
@@ -31,7 +28,7 @@ export function Now({
       <div className="cols">
         <div className="col with">
           <div className="coltitle">Sojusznicy</div>
-          {view && <PlayerCard player={view.me} isMe tip={tipFor(false, 0, allies.length)} source={source} />}
+          {view && <PlayerCard player={view.me} isMe tip={tipFor(false, 0, allies.length)} />}
           {view && cards(view.allies, false)}
         </div>
         <div className="col vs">

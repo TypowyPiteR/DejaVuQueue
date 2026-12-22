@@ -440,6 +440,75 @@ async fn polling_mode_detects_phase_change_without_websocket() {
     harness.task.abort();
 }
 
+/// Sesja nowego meczu z wybranymi postaciami: gracz o numerze `seat` (0 = właściciel) gra `champion`.
+fn picked_session(phase: &str, picks: &[(usize, i64)]) -> Vec<u8> {
+    let mut session: serde_json::Value = serde_json::from_slice(&fixture("session.json")).unwrap();
+    session["phase"] = json!(phase);
+    session["gameData"]["gameId"] = json!(NEW_GAME);
+    let mut index = 0;
+    for team in ["teamOne", "teamTwo"] {
+        for player in session["gameData"][team].as_array_mut().unwrap() {
+            let chosen = picks
+                .iter()
+                .find(|(seat, _)| *seat == index)
+                .map(|(_, champion)| *champion);
+            player["championId"] = json!(chosen.unwrap_or(0));
+            index += 1;
+        }
+    }
+    serde_json::to_vec(&session).unwrap()
+}
+
+#[tokio::test]
+async fn picks_arriving_in_champ_select_reach_the_now_view() {
+    let harness = start(true).await;
+
+    // Początek wyboru postaci: nikt jeszcze nic nie wybrał.
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+    let first = harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+    assert_eq!(first["me"]["championId"], json!(0));
+    assert_eq!(first["allies"][0]["championId"], json!(0));
+
+    // Gracze wybierają postacie; sesja jest odświeżana, a ekran ma je pokazać.
+    harness
+        .mock
+        .set(SESSION_PATH, picked_session("ChampSelect", &[(0, 64)]))
+        .await;
+    let picked = harness
+        .events
+        .first("now", |now| now["me"]["championId"] == json!(64))
+        .await;
+    assert_eq!(picked["gameId"], json!(NEW_GAME));
+    harness
+        .mock
+        .set(
+            SESSION_PATH,
+            picked_session("ChampSelect", &[(0, 64), (1, 103)]),
+        )
+        .await;
+    let picked = harness
+        .events
+        .first("now", |now| now["allies"][0]["championId"] == json!(103))
+        .await;
+    // Wczesniejsze wybory nie znikają.
+    assert_eq!(picked["me"]["championId"], json!(64));
+    // Ten sam mecz: okno nie wyskakuje drugi raz, a szkielet w bazie ma wybrane postacie.
+    assert_eq!(harness.events.count("show-window"), 1);
+    let saved = wait_saved(&harness.db, NEW_GAME, |record| {
+        record.players[0].champion_id == 64
+    })
+    .await;
+    assert!(!saved.stats_fetched);
+    harness.task.abort();
+}
+
 #[tokio::test]
 async fn demo_scenario_drives_the_real_supervisor() {
     use dejavu_queue_lib::demo::{Demo, DemoSource, play, seed_history};

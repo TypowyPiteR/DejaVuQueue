@@ -1,21 +1,19 @@
-// Portret postaci w okręgu; bez zdjęcia pokazuje początkową literę nazwy postaci.
+// Portret postaci w okręgu. Ikona pochodzi z klienta League (Rust cache'uje ją na dysku);
+// zanim przyjdzie — albo gdy klienta nie ma — w okręgu widać literę nazwy postaci.
 
-export type PortraitSource = (championId: number) => string | null;
+import { useChampionInitial, useIcon } from "../../lib/useAssets";
 
 export function Portrait({
   championId,
   size = "champ",
-  label = "?",
-  source,
 }: {
   championId: number;
   size?: "champ" | "mini";
-  label?: string;
-  source?: PortraitSource;
 }) {
-  const src = source?.(championId) ?? null;
+  const src = useIcon("champion", championId);
+  const initial = useChampionInitial(championId);
   return (
-    <span className={size} data-k={label}>
+    <span className={size} data-k={initial}>
       {src && <img src={src} alt="" draggable={false} />}
     </span>
   );

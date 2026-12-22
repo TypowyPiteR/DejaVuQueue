@@ -108,6 +108,15 @@ export interface PostgameView {
   players: PostgamePlayer[];
 }
 
+/** Przedmiot z listy klienta League. */
+export interface ItemMeta {
+  id: number;
+  name: string;
+  iconPath: string;
+  /** `null` dla przedmiotów bez ceny (np. dodatki). */
+  priceTotal: number | null;
+}
+
 export interface Player {
   puuid: string;
   gameName: string;

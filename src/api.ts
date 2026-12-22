@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { AppState, NoteRecord, NowView, PostgameView } from "./types";
+import type { AppState, ItemMeta, NoteRecord, NowView, PostgameView } from "./types";
 
 export const api = {
   getAppState: () => invoke<AppState | null>("get_app_state"),
@@ -18,6 +18,15 @@ export const api = {
     invoke<NoteRecord>("save_note", { puuid, gameId, text }),
   deleteNote: (puuid: string, gameId: number) =>
     invoke<boolean>("delete_note", { puuid, gameId }),
+
+  // Ikona jako adres `data:image/png;base64,…`; `NotFound`, gdy nie ma klienta League ani ikony w pamięci.
+  assetUrl: (kind: "champion" | "item" | "spell", id: number) =>
+    invoke<string>("asset_url", { kind, id }),
+  itemMeta: (id: number) => invoke<ItemMeta | null>("item_meta", { id }),
+  championNames: () =>
+    invoke<Record<string, string>>("champion_names").then(
+      (record) => new Map(Object.entries(record).map(([id, name]) => [Number(id), name])),
+    ),
 
   minimize: () => getCurrentWindow().minimize(),
   toggleMaximize: () => getCurrentWindow().toggleMaximize(),

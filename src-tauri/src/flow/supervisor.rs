@@ -394,7 +394,19 @@ impl<S: Source> Supervisor<S> {
         }
 
         if let Some(record) = skeleton_from_session(&session, &account, &live.names) {
-            live.skeletons.insert(record.game_id, record);
+            if live.machine.current_game() == Some(record.game_id) {
+                // Mecz, który już znamy (np. wybierane postacie): zapis od razu, bo ekran
+                // „Teraz” buduje się z bazy. Nowy mecz czeka na efekt `SaveSkeleton` automatu.
+                let saved = self
+                    .db
+                    .lock()
+                    .and_then(|conn| upsert_skeleton(&conn, &record));
+                if let Err(error) = saved {
+                    self.emitter.emit("error", &json(&error.to_string()));
+                }
+            } else {
+                live.skeletons.insert(record.game_id, record);
+            }
         }
         let _ = self.input.send(Input::Session(Box::new(session)));
     }

@@ -477,6 +477,72 @@ pub fn seed_history(db: &Db, seed: u64) -> AppResult<usize> {
     Ok(seeded)
 }
 
+/// Nazwy postaci używanych w demo (z klienta League, 2026-12-22) — do kafelków z literą,
+/// bo w demo nie ma klienta, z którego można by pobrać portrety.
+const CHAMPION_NAMES: [(i64, &str); 48] = [
+    (1, "Annie"),
+    (22, "Ashe"),
+    (32, "Amumu"),
+    (34, "Anivia"),
+    (42, "Corki"),
+    (51, "Caitlyn"),
+    (53, "Blitzcrank"),
+    (63, "Brand"),
+    (64, "Lee Sin"),
+    (67, "Vayne"),
+    (74, "Heimerdinger"),
+    (81, "Ezreal"),
+    (84, "Akali"),
+    (89, "Leona"),
+    (99, "Lux"),
+    (103, "Ahri"),
+    (105, "Fizz"),
+    (106, "Volibear"),
+    (110, "Varus"),
+    (112, "Viktor"),
+    (114, "Fiora"),
+    (119, "Draven"),
+    (120, "Hecarim"),
+    (122, "Darius"),
+    (131, "Diana"),
+    (136, "Aurelion Sol"),
+    (141, "Kayn"),
+    (143, "Zyra"),
+    (145, "Kai'Sa"),
+    (147, "Seraphine"),
+    (157, "Yasuo"),
+    (161, "Vel'Koz"),
+    (163, "Taliyah"),
+    (164, "Camille"),
+    (202, "Jhin"),
+    (203, "Kindred"),
+    (236, "Lucian"),
+    (238, "Zed"),
+    (245, "Ekko"),
+    (266, "Aatrox"),
+    (427, "Ivern"),
+    (497, "Rakan"),
+    (498, "Xayah"),
+    (516, "Ornn"),
+    (517, "Sylas"),
+    (523, "Aphelios"),
+    (526, "Rell"),
+    (875, "Sett"),
+];
+
+/// Wszystkie nazwy postaci z demo: `(id, nazwa)`.
+pub fn champion_names() -> impl Iterator<Item = (i64, &'static str)> {
+    CHAMPION_NAMES.iter().copied()
+}
+
+/// Nazwa postaci o identyfikatorze `id`, jeśli jest w demo.
+pub fn champion_name(id: i64) -> Option<&'static str> {
+    CHAMPION_NAMES
+        .iter()
+        .find(|(champion, _)| *champion == id)
+        .map(|(_, name)| *name)
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

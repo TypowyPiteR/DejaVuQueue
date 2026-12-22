@@ -4,9 +4,9 @@ import { formatAgo, formatKda } from "../lib/format";
 import { playerName } from "../lib/players";
 import type { NowPlayer } from "../types";
 import { Chip, relationChip, resultChip } from "./ui/Chip";
-import { Portrait, type PortraitSource } from "./ui/Portrait";
+import { Portrait } from "./ui/Portrait";
 
-export function Popover({ player, source }: { player: NowPlayer; source?: PortraitSource }) {
+export function Popover({ player }: { player: NowPlayer }) {
   const relation = (isAlly: boolean) => {
     const chip = relationChip(isAlly);
     return <Chip kind={chip.kind}>{chip.label}</Chip>;
@@ -34,7 +34,7 @@ export function Popover({ player, source }: { player: NowPlayer; source?: Portra
                 {match.statsFetched ? formatKda(match) : "—"}
               </span>
               <span className="m-champ">
-                <Portrait championId={match.championId} size="mini" source={source} />
+                <Portrait championId={match.championId} size="mini" />
                 {match.queueName}
               </span>
             </div>
