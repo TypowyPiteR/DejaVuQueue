@@ -1,0 +1,20 @@
+# Sekrety — nigdy do repozytorium
+Development API Key.txt
+.env
+.env.*
+
+# Podgląd makiet z burzy mózgów (pliki lokalne)
+.superpowers/
+
+# Zależności i wyniki budowy
+node_modules/
+dist/
+target/
+
+# Śmieci systemowe
+Thumbs.db
+.DS_Store
+
+# Klucze podpisu aktualizacji i folder CI z sekretami lokalnymi
+*.key
+ci/
