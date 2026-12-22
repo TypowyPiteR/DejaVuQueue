@@ -202,7 +202,12 @@
   line-height: 1.2;
   display: flex;
   align-items: center;
-  padding-top: 0.17em;
+}
+
+/* Sam tekst (wersaliki) w polu siedzi 1 px za nisko — dolna dopłata przesuwa go o pół piksela w górę;
+   w polu z plakietką tekst jest już wyśrodkowany w plakietce, więc pola się nie rusza */
+:is(.now, .post) .val.small:not(:has(.chip)) {
+  padding-bottom: 1px;
 }
 
 :is(.now, .post) .b {
@@ -217,13 +222,18 @@
   color: var(--win);
 }
 
+/* Plakietka: stała wysokość i tekst wyśrodkowany pionowo — bez dopłat, które w linii tekstu
+   przesuwały wersaliki do góry */
 :is(.now, .post) .chip {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 8px 1px;
   font-size: 13px;
   font-weight: 700;
+  line-height: 1;
   border-radius: 5px;
-  padding: 0 8px 0.05em;
-  line-height: 1.6;
   white-space: nowrap;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -256,12 +266,14 @@
 
 /* Znacznik K/D/A przy wyniku gracza */
 :is(.now, .post) .tag {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
   flex: none;
+  height: 14px;
   font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.06em;
-  line-height: 14px;
+  line-height: 1;
   color: var(--muted);
   border: 1px solid var(--line);
   border-radius: 4px;

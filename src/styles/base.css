@@ -105,9 +105,13 @@ button {
 /* Znacznik trybu demo przy nazwie — nikt nie pomyli danych przykładowych z prawdziwymi. */
 .dqdemo {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
   margin-left: 4px;
-  padding: 0 7px 1px;
+  padding: 0 7px;
   font-size: 10.5px;
+  line-height: 1;
   font-weight: 700;
   letter-spacing: 0.1em;
   text-transform: uppercase;
