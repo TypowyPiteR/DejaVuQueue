@@ -429,6 +429,18 @@
   transform: none;
 }
 
+/* Dymki skrajnych kolumn wyposażenia wyrównane do ikony od wnętrza panelu — nie są ucinane */
+.history .items .it:nth-child(4n + 1)::after {
+  left: 0;
+  transform: none;
+}
+
+.history .items .it:nth-child(4n)::after {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
 /* Wspólne mecze: każdy mecz to zamknięty blok z ramką */
 .history .match {
   padding: 8px 14px;
@@ -552,7 +564,7 @@ button.m-row {
   background: rgba(227, 85, 106, 0.14);
 }
 
-/* Rozwinięty wiersz meczu: wyposażenie i zaklęcia z lewej, trzy grupy pól z prawej */
+/* Rozwinięty wiersz meczu: wyposażenie, zaklęcia i runy z lewej, pola statystyk z prawej */
 .history .mx {
   display: grid;
   grid-template-columns: 236px minmax(0, 1fr);
@@ -615,20 +627,19 @@ button.m-row {
   display: block;
 }
 
-.history .it .ic.sm {
-  width: 30px;
-  height: 30px;
-  aspect-ratio: auto;
-  border-radius: 50%;
-}
-
 .history .it.trinket .ic {
   border-style: dashed;
 }
 
+/* Zaklęcia w rozmiarze przedmiotów: ta sama siatka czterech kolumn, każde zajmuje jedną */
 .history .spells {
-  display: flex;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.history .spells .it .ic {
+  border-radius: 50%;
 }
 
 .history .runes {
@@ -640,8 +651,18 @@ button.m-row {
 /* Pola statystyk: duża liczba u góry, mały podpis pod nią */
 .history .mts {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
   gap: 6px;
+}
+
+/* Plakietka pierwszej krwi — pole z konturem zamiast liczby */
+.history .mt.badge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(200, 155, 60, 0.55);
+  background: rgba(200, 155, 60, 0.08);
+  color: #e6c57a;
 }
 
 /* Pola statystyk: duża liczba u góry, mały podpis pod nią — zawija się do dwóch wierszy zamiast

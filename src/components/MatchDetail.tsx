@@ -1,11 +1,10 @@
 // Rozwinięty mecz w „Historia”: wyposażenie (3 | przedmiot dodatkowy / 3), zaklęcia, runy
-// i trzy grupy pól z liczbą nad podpisem — wszystkie dane tego gracza z tego meczu.
+// i cztery pola statystyk tego gracza z tego meczu oraz plakietka pierwszej krwi.
 
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import { formatDuration, formatNumber } from "../lib/format";
+import { formatNumber } from "../lib/format";
 import { perkName, spellName } from "../lib/game";
-import { goldPerMinute, goldShare, killParticipation } from "../lib/stats";
 import { useGameNames } from "../lib/useGame";
 import type { MatchPlayerDetail } from "../types";
 import { ItemIcon, SpellIcon } from "./ItemIcon";
@@ -18,10 +17,6 @@ function Tile({ value, label }: { value: string; label: string }) {
     </div>
   );
 }
-
-const seconds = (total: number) => `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
-const percent = (value: number | null) => (value === null ? "—" : `${value}%`);
-const yesNo = (value: boolean | null) => (value === null ? "—" : value ? "Tak" : "Nie");
 
 export function MatchDetail({ gameId, puuid }: { gameId: number; puuid: string }) {
   const [detail, setDetail] = useState<MatchPlayerDetail | null | undefined>(undefined);
@@ -87,43 +82,17 @@ export function MatchDetail({ gameId, puuid }: { gameId: number; puuid: string }
             <SpellIcon key={index} id={id} name={id === null ? null : spellName(id)} />
           ))}
         </div>
-        <div className="runes">{runes === null ? "Runy: ten tryb ich nie używa" : `Runy: ${runes}`}</div>
+        {/* Tryb bez run nie pokazuje linii o runach. */}
+        {runes !== null && <div className="runes">Runy: {runes}</div>}
       </div>
       <div className="mx-stats">
-        <div className="mx-t">Walka</div>
         <div className="mts">
-          <Tile
-            value={percent(killParticipation(s.kills, s.assists, detail.teamKills))}
-            label="Udział w zabójstwach"
-          />
-          <Tile value={formatNumber(s.largestKillingSpree)} label="Najdłuższa seria" />
-          <Tile value={formatNumber(s.doubleKills)} label="Podwójne zabójstwa" />
-          <Tile value={yesNo(s.firstBloodKill)} label="Pierwsza krew" />
-          <Tile value={formatNumber(s.champLevel)} label="Poziom postaci" />
-          <Tile value={seconds(s.longestTimeSpentLiving)} label="Najdłuższe życie" />
-        </div>
-        <div className="mx-t">Obrażenia</div>
-        <div className="mts">
-          <Tile value={formatNumber(s.totalDamageDealtToChampions)} label="Zadane bohaterom" />
-          <Tile value={formatNumber(s.magicDamageDealtToChampions)} label="Magiczne" />
-          <Tile value={formatNumber(s.physicalDamageDealtToChampions)} label="Fizyczne" />
-          <Tile value={formatNumber(s.trueDamageDealtToChampions)} label="Prawdziwe" />
-          <Tile value={formatNumber(s.totalDamageTaken)} label="Otrzymane" />
-          <Tile value={formatNumber(s.damageSelfMitigated)} label="Zablokowane" />
+          <Tile value={formatNumber(s.totalDamageDealtToChampions)} label="Zadane obrażenia" />
+          <Tile value={formatNumber(s.totalDamageTaken)} label="Otrzymane obrażenia" />
           <Tile value={formatNumber(s.totalHeal)} label="Leczenie" />
-          <Tile value={`${s.timeCCingOthers} s`} label="Czas CC" />
-        </div>
-        <div className="mx-t">Ekonomia</div>
-        <div className="mts">
           <Tile value={formatNumber(s.goldEarned)} label="Złoto" />
-          <Tile
-            value={detail.durationS === null ? "—" : formatNumber(goldPerMinute(s.goldEarned, detail.durationS) ?? 0)}
-            label="Złoto na minutę"
-          />
-          <Tile value={percent(goldShare(s.goldEarned, detail.teamGold))} label="Udział w złocie" />
-          <Tile value={formatNumber(s.totalMinionsKilled)} label="CS" />
-          <Tile value={formatNumber(s.wardsPlaced)} label="Wards postawione" />
-          <Tile value={detail.durationS === null ? "—" : formatDuration(detail.durationS)} label="Czas meczu" />
+          {/* Plakietka tylko wtedy, gdy gracz zdobył pierwszą krew. */}
+          {s.firstBloodKill === true && <div className="mt badge">Pierwsza krew</div>}
         </div>
       </div>
     </div>

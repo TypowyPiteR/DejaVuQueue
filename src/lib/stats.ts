@@ -2,24 +2,6 @@
 
 export { formatDuration } from "./format";
 
-/** Udział w zabójstwach drużyny w procentach, zaokrąglony; `null`, gdy drużyna nie miała zabójstw. */
-export function killParticipation(k: number, a: number, teamKills: number): number | null {
-  if (teamKills <= 0) return null;
-  return Math.round(((k + a) / teamKills) * 100);
-}
-
-/** Złoto na minutę, zaokrąglone; `null` dla meczu bez czasu trwania. */
-export function goldPerMinute(gold: number, durationS: number): number | null {
-  if (durationS <= 0) return null;
-  return Math.round((gold / durationS) * 60);
-}
-
-/** Udział w złocie drużyny w procentach, zaokrąglony; `null` przy zerowej sumie. */
-export function goldShare(gold: number, teamGold: number): number | null {
-  if (teamGold <= 0) return null;
-  return Math.round((gold / teamGold) * 100);
-}
-
 type Kda = { kills: number | null; deaths: number | null; assists: number | null };
 
 /** Liczba z jednym miejscem po przecinku: „9,0”. */

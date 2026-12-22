@@ -70,7 +70,7 @@ describe("MatchDetail", () => {
     perkNames.mockReset().mockResolvedValue(new Map());
   });
 
-  it("pokazuje wyposażenie (3 | dodatkowy / 3), zaklęcia, runy i trzy grupy statystyk", async () => {
+  it("pokazuje wyposażenie, zaklęcia i cztery pola; runy tylko gdy tryb ich używa", async () => {
     itemMeta.mockImplementation(async (id) =>
       id === 3006 ? { id, name: "Buty berserkera", iconPath: "", priceTotal: 1100 } : null,
     );
@@ -88,31 +88,35 @@ describe("MatchDetail", () => {
 
     const items = container.querySelectorAll(".items .it");
     expect(items).toHaveLength(7);
-    expect(container.querySelectorAll(".items .it.trinket")).toHaveLength(1);
-    expect(container.querySelectorAll(".items .ic.empty")).toHaveLength(2);
-    // Dymek z nazwą i ceną przedmiotu; bez danych o przedmiocie sama nazwa rodzaju.
-    // Biblioteka testowa spacje niełamiące normalizuje do zwykłych.
-    expect(items[0]).toHaveAttribute("data-tip", "Buty berserkera · 1\u00a0100 zł");
+    // Dymek przedmiotu to sama nazwa — bez ceny; bez danych o przedmiocie sama nazwa rodzaju.
+    expect(items[0]).toHaveAttribute("data-tip", "Buty berserkera");
     expect(items[1]).toHaveAttribute("data-tip", "Przedmiot");
     expect(items[3]).toHaveAttribute("data-tip", "Przedmiot dodatkowy");
+    // Zaklęcia w rozmiarze przedmiotów: ikona kwadratowa jak przedmiot, w kółku.
+    const spells = container.querySelectorAll(".spells .it");
+    expect(spells).toHaveLength(2);
     expect(container.querySelector('.spells .it[data-tip="Błysk"]')).not.toBeNull();
     expect(container.querySelector('.spells .it[data-tip="Barrera"]')).not.toBeNull();
-    expect(screen.getByText("Runy: ten tryb ich nie używa")).toBeInTheDocument();
-
-    for (const title of ["Walka", "Obrażenia", "Ekonomia"]) {
-      expect(screen.getByText(title)).toBeInTheDocument();
+    expect(container.querySelector(".spells .ic.sm")).toBeNull();
+    // Tryb bez run nie pokazuje linii o runach.
+    expect(screen.queryByText(/Runy:/)).toBeNull();
+    expect(container.querySelectorAll(".mts .mt:not(.badge)")).toHaveLength(4);
+    expect(container.querySelectorAll(".mts .mt.badge")).toHaveLength(1);
+    for (const label of ["Zadane obrażenia", "Otrzymane obrażenia", "Leczenie", "Złoto"]) {
+      expect(screen.getByText(label)).toBeInTheDocument();
     }
-    // Udział w zabójstwach: 14 + 9 z 31 → 74; najdłuższe życie 193 s → 3:13.
-    expect(screen.getByText("74%")).toBeInTheDocument();
-    expect(screen.getByText("3:13")).toBeInTheDocument();
-    expect(screen.getByText("Tak")).toBeInTheDocument();
-    expect(screen.getByText("32 366")).toBeInTheDocument();
-    expect(screen.getByText("12 s")).toBeInTheDocument();
-    expect(screen.getByText("15 333")).toBeInTheDocument();
-    // 15 333 zł w 1060 s → 868 na minutę; 15 333 z 72 000 → 21%; 1060 s → 17:40.
-    expect(screen.getByText("868")).toBeInTheDocument();
-    expect(screen.getByText("21%")).toBeInTheDocument();
-    expect(screen.getByText("17:40")).toBeInTheDocument();
+    for (const value of ["32 366", "20 000", "4 000", "15 333"]) {
+      expect(screen.getByText(value)).toBeInTheDocument();
+    }
+    expect(screen.getByText("Pierwsza krew")).toBeInTheDocument();
+    expect(screen.queryByText("Walka")).toBeNull();
+  });
+
+  it("bez pierwszej krwi nie ma plakietki", async () => {
+    setup({ ...detail, stats: { ...stats, firstBloodKill: false } });
+
+    await screen.findByText("Wyposażenie");
+    expect(screen.queryByText("Pierwsza krew")).not.toBeInTheDocument();
   });
 
   it("mecze z runami pokazują ich nazwy", async () => {
@@ -132,13 +136,5 @@ describe("MatchDetail", () => {
     const container = setup(null);
 
     await waitFor(() => expect(container.querySelector(".mx")).toBeNull());
-  });
-
-  it("bez zabójstw drużyny, bez złota drużyny i bez czasu meczu są myślniki", async () => {
-    setup({ ...detail, teamKills: 0, teamGold: 0, durationS: null });
-
-    await screen.findByText("Wyposażenie");
-    const dashed = screen.getAllByText("—").map((value) => value.parentElement?.querySelector(".l")?.textContent);
-    expect(dashed).toEqual(["Udział w zabójstwach", "Złoto na minutę", "Udział w złocie", "Czas meczu"]);
   });
 });
