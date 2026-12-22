@@ -29,51 +29,15 @@ fn invalid(what: &str) -> AppError {
     AppError::InvalidData(format!("aktualizacja: {what}"))
 }
 
-fn credential(error: keyring::Error) -> AppError {
-    AppError::Message(format!("Menedżer poświadczeń Windows: {error}"))
-}
-
-fn entry() -> AppResult<keyring::Entry> {
-    keyring::Entry::new("DejaVuQueue", "github-token").map_err(credential)
-}
-
-/// Nagłówki zapytań o wydania; bez tokena nie ma nagłówka `Authorization`.
-pub fn update_headers(token: Option<&str>) -> Vec<(String, String)> {
-    let mut headers = vec![
+/// Nagłówki każdego zapytania o wydanie: nazwa programu i akceptowana odpowiedź.
+pub fn update_headers() -> Vec<(String, String)> {
+    vec![
         ("User-Agent".to_string(), "DejaVuQueue".to_string()),
         (
             "Accept".to_string(),
             "application/vnd.github+json".to_string(),
         ),
-    ];
-    if let Some(token) = token.map(str::trim).filter(|token| !token.is_empty()) {
-        headers.push(("Authorization".to_string(), format!("Bearer {token}")));
-    }
-    headers
-}
-
-/// Token GitHuba z Menedżera poświadczeń; `None`, gdy go nie ma.
-pub fn load_github_token() -> AppResult<Option<String>> {
-    match entry()?.get_password() {
-        Ok(token) => Ok(Some(token)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(error) => Err(credential(error)),
-    }
-}
-
-pub fn set_github_token(token: &str) -> AppResult<()> {
-    let token = token.trim();
-    if token.is_empty() {
-        return Err(AppError::InvalidData("token GitHuba jest pusty".into()));
-    }
-    entry()?.set_password(token).map_err(credential)
-}
-
-pub fn clear_github_token() -> AppResult<()> {
-    match entry()?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(error) => Err(credential(error)),
-    }
+    ]
 }
 
 /// Etapy zdarzenia `update-progress`.
@@ -181,38 +145,6 @@ pub fn extract_executable(zip_bytes: &[u8], exe_name: &str) -> AppResult<Vec<u8>
     Ok(bytes)
 }
 
-/// Adres API GitHuba dla manifestu na `github.com`; `None` dla innych serwerów.
-pub fn github_api_base(manifest_url: &str) -> Option<String> {
-    let url = reqwest::Url::parse(manifest_url).ok()?;
-    if url.host_str()? != "github.com" {
-        return None;
-    }
-    let mut parts = url.path_segments()?.filter(|part| !part.is_empty());
-    let owner = parts.next()?;
-    let repo = parts.next()?;
-    Some(format!("https://api.github.com/repos/{owner}/{repo}"))
-}
-
-/// Nazwa pliku podanego w adresie.
-fn file_name(url: &str) -> Option<&str> {
-    let name = url.rsplit('/').next()?;
-    (!name.is_empty()).then_some(name)
-}
-
-/// Adres pobrania pliku wydania przez API GitHuba.
-pub fn asset_url(release: &Value, name: &str) -> AppResult<String> {
-    release
-        .get("assets")
-        .and_then(Value::as_array)
-        .ok_or_else(|| invalid("GitHub przysłał wydanie bez listy plików"))?
-        .iter()
-        .find(|asset| asset.get("name").and_then(Value::as_str) == Some(name))
-        .and_then(|asset| asset.get("url"))
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .ok_or_else(|| AppError::NotFound(format!("plik wydania {name}")))
-}
-
 fn http() -> AppResult<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
@@ -234,60 +166,22 @@ async fn get_bytes(url: &str, headers: &[(String, String)]) -> AppResult<Vec<u8>
     Ok(response.bytes().await?.to_vec())
 }
 
-/// Gdzie pobrać plik wydania: bezpośrednio z podanego adresu, a przez API GitHuba, gdy jest
-/// token — prywatne repozytorium udostępnia pliki tylko tak.
-async fn locate(
-    address: &str,
-    source: &ReleaseSource,
-    token: Option<&str>,
-) -> AppResult<(String, Vec<(String, String)>)> {
-    let (api, token) = match (
-        github_api_base(&source.manifest_url),
-        token.map(str::trim).filter(|token| !token.is_empty()),
-    ) {
-        (Some(api), Some(token)) => (api, token),
-        _ => return Ok((address.to_string(), update_headers(token))),
-    };
-    let release: Value = serde_json::from_slice(
-        &get_bytes(
-            &format!("{api}/releases/latest"),
-            &update_headers(Some(token)),
-        )
-        .await?,
-    )
-    .map_err(|_| invalid("GitHub przysłał nieoczekiwaną odpowiedź"))?;
-    let name = file_name(address).ok_or_else(|| invalid("adres pliku bez nazwy"))?;
-    // Plik wydania pobiera się z API z akceptacją zawartości binarnej.
-    let mut headers = update_headers(Some(token));
-    headers.retain(|(name, _)| name != "Accept");
-    headers.push(("Accept".to_string(), "application/octet-stream".to_string()));
-    Ok((asset_url(&release, name)?, headers))
-}
-
 /// Czy jest nowsza wersja niż `current`; błąd połączenia lub manifestu to `Err`.
-pub async fn check(
-    source: &ReleaseSource,
-    token: Option<&str>,
-    current: &str,
-) -> AppResult<Option<Update>> {
-    let (url, headers) = locate(&source.manifest_url, source, token).await?;
-    let manifest = get_bytes(&url, &headers).await?;
+pub async fn check(source: &ReleaseSource, current: &str) -> AppResult<Option<Update>> {
+    let manifest = get_bytes(&source.manifest_url, &update_headers()).await?;
     let manifest = parse_manifest(
         std::str::from_utf8(&manifest).map_err(|_| invalid("manifest nie jest tekstem"))?,
     )?;
     Ok(version_is_newer(current, &manifest.version).then_some(manifest))
 }
 
-/// Pobiera paczkę aktualizacji, zgłaszając procent w miarę pobierania.
+/// Pobiera paczkę aktualizacji z adresu z manifestu, zgłaszając procent w miarę pobierania.
 pub async fn download(
-    source: &ReleaseSource,
-    token: Option<&str>,
     update: &Update,
     progress: &(dyn Fn(u32) + Send + Sync),
 ) -> AppResult<Vec<u8>> {
-    let (url, headers) = locate(&update.url, source, token).await?;
-    let mut request = http()?.get(&url);
-    for (name, value) in &headers {
+    let mut request = http()?.get(&update.url);
+    for (name, value) in update_headers() {
         request = request.header(name.as_str(), value.as_str());
     }
     let mut response = request.send().await?;
@@ -442,11 +336,7 @@ pub async fn run_checks(app: tauri::AppHandle, source: std::sync::Arc<ReleaseSou
             .map(|cfg| cfg.check_updates)
             .unwrap_or(false);
         if enabled {
-            let outcome = async {
-                let token = load_github_token()?;
-                check(&source, token.as_deref(), crate::VERSION).await
-            }
-            .await;
+            let outcome = async { check(&source, crate::VERSION).await }.await;
             match outcome {
                 Ok(found) => remember(&app, found),
                 Err(error) => eprintln!("Aktualizacje: {error}"),
@@ -463,27 +353,17 @@ mod tests {
     use std::io::Write;
 
     #[test]
-    fn no_token_means_no_authorization_header() {
-        let headers = update_headers(None);
-
-        assert!(
-            headers
-                .iter()
-                .all(|(name, _)| !name.eq_ignore_ascii_case("authorization"))
+    fn requests_identify_the_app_and_accept_json() {
+        assert_eq!(
+            update_headers(),
+            vec![
+                ("User-Agent".to_string(), "DejaVuQueue".to_string()),
+                (
+                    "Accept".to_string(),
+                    "application/vnd.github+json".to_string()
+                ),
+            ]
         );
-        // Nazwa klienta i akceptowana odpowiedź są podane zawsze.
-        assert!(
-            headers
-                .iter()
-                .any(|(name, value)| name == "User-Agent" && value == "DejaVuQueue")
-        );
-    }
-
-    #[test]
-    fn token_becomes_bearer_header() {
-        let headers = update_headers(Some("ghp_sekret"));
-
-        assert!(headers.contains(&("Authorization".to_string(), "Bearer ghp_sekret".to_string())));
     }
 
     #[tokio::test]
@@ -493,7 +373,7 @@ mod tests {
             public_key: String::new(),
         };
 
-        let outcome = check(&source, None, "0.1.0").await;
+        let outcome = check(&source, "0.1.0").await;
 
         assert!(outcome.is_err());
     }
@@ -608,35 +488,6 @@ mod tests {
             b"MZ program"
         );
         assert!(extract_executable(&bytes, "inny.exe").is_err());
-    }
-
-    #[test]
-    fn github_sources_are_recognised_by_their_manifest_address() {
-        let source = ReleaseSource {
-            manifest_url:
-                "https://github.com/TypowyPiteR/DejaVuQueue/releases/latest/download/latest.json"
-                    .into(),
-            public_key: String::new(),
-        };
-        assert_eq!(
-            github_api_base(&source.manifest_url).as_deref(),
-            Some("https://api.github.com/repos/TypowyPiteR/DejaVuQueue")
-        );
-        assert_eq!(github_api_base("http://127.0.0.1:8787/latest.json"), None);
-
-        let release = serde_json::json!({"assets": [
-            {
-                "name": "DejaVuQueue_0.1.1_x64.zip",
-                "url": "https://api.github.com/repos/x/y/releases/assets/1",
-                "browser_download_url": "https://github.com/x/y/releases/download/v0.1.1/DejaVuQueue_0.1.1_x64.zip"
-            },
-            { "name": "latest.json", "url": "https://api.github.com/repos/x/y/releases/assets/2" }
-        ]});
-        assert_eq!(
-            asset_url(&release, "latest.json").unwrap(),
-            "https://api.github.com/repos/x/y/releases/assets/2"
-        );
-        assert!(asset_url(&release, "brak.zip").is_err());
     }
 
     fn plugins(value: Value) -> HashMap<String, Value> {

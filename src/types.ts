@@ -200,8 +200,6 @@ export interface SettingsView {
   /** Obecny katalog z danymi. */
   dataDir: string;
   setupDone: boolean;
-  /** Czy ustawiono token GitHuba do aktualizacji. */
-  githubTokenSet: boolean;
   /** Wersja tego programu. */
   version: string;
 }

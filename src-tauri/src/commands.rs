@@ -209,20 +209,6 @@ pub async fn import_zip(
     Ok(Some(report))
 }
 
-/// Zapisuje token GitHuba w Menedżerze poświadczeń Windows [D7].
-#[tauri::command]
-pub fn set_github_token(token: String) -> AppResult<SettingsView> {
-    update::set_github_token(&token)?;
-    settings_view()
-}
-
-/// Usuwa token GitHuba z Menedżera poświadczeń.
-#[tauri::command]
-pub fn clear_github_token() -> AppResult<SettingsView> {
-    update::clear_github_token()?;
-    settings_view()
-}
-
 /// Sprawdza teraz, czy jest nowa wersja; wynikiem jest jej numer.
 #[tauri::command]
 pub async fn check_update(
@@ -236,8 +222,7 @@ pub async fn check_update(
             detail: None,
         },
     );
-    let token = update::load_github_token()?;
-    let found = update::check(&source, token.as_deref(), crate::VERSION).await?;
+    let found = update::check(&source, crate::VERSION).await?;
     let version = found.as_ref().map(|update| update.version.clone());
     update::remember(&app, found);
     let _ = app.emit(
@@ -295,20 +280,15 @@ async fn install_checked(
     };
     progress(Stage::Downloading, Some(0));
     let reporting = app.clone();
-    let bytes = update::download(
-        source,
-        update::load_github_token()?.as_deref(),
-        update,
-        &move |percent| {
-            let _ = reporting.emit(
-                "update-progress",
-                Progress {
-                    stage: Stage::Downloading,
-                    detail: Some(percent),
-                },
-            );
-        },
-    )
+    let bytes = update::download(update, &move |percent| {
+        let _ = reporting.emit(
+            "update-progress",
+            Progress {
+                stage: Stage::Downloading,
+                detail: Some(percent),
+            },
+        );
+    })
     .await?;
     progress(Stage::Installing, None);
     update::verify(&source.public_key, &bytes, &update.signature)?;
@@ -408,7 +388,6 @@ fn settings_view() -> AppResult<SettingsView> {
         check_updates: cfg.check_updates,
         data_dir: data_dir.to_string_lossy().into_owned(),
         setup_done: cfg.setup_done,
-        github_token_set: update::load_github_token()?.is_some(),
         version: crate::VERSION.to_string(),
     })
 }

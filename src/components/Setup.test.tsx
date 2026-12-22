@@ -15,7 +15,6 @@ const settings: SettingsView = {
   checkUpdates: true,
   dataDir: PROPOSED,
   setupDone: false,
-  githubTokenSet: false,
   version: "0.1.0",
 };
 
