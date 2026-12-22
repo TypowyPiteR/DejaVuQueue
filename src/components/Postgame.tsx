@@ -10,7 +10,7 @@ import type { NoteRecord, PostgamePlayer, PostgameView } from "../types";
 import { Chip, resultChip } from "./ui/Chip";
 import { IconCheck, IconEdit, IconTrash } from "./ui/Icons";
 import { IconButton } from "./ui/IconButton";
-import { Portrait, type PortraitSource } from "./ui/Portrait";
+import { Portrait } from "./ui/Portrait";
 
 type Drafts = Map<string, string>;
 
@@ -21,14 +21,12 @@ export function Postgame({
   saveNote,
   deleteNote,
   onDraftsChange,
-  source,
 }: {
   view: PostgameView;
   saveNote: (puuid: string, text: string) => Promise<NoteRecord>;
   deleteNote: (puuid: string) => Promise<boolean>;
   /** Zgłasza bieżące teksty w polach — nadrzędny widok zapisuje je, zanim ekran zniknie [D20]. */
   onDraftsChange?: (drafts: Drafts) => void;
-  source?: PortraitSource;
 }) {
   const players = view.players;
   // Notatki znane ekranowi: z widoku, potem aktualizowane po zapisie i usunięciu.
@@ -146,7 +144,7 @@ export function Postgame({
 
   const head = (player: PostgamePlayer, isMe: boolean) => (
     <div className="head">
-      <Portrait championId={player.championId} source={source} />
+      <Portrait championId={player.championId} />
       <span className="name">{playerName(player)}</span>
       {isMe && <span className="me">Ty</span>}
       {!isMe && player.olderNotesCount > 0 && <span className="prev">📝 {formatOlderNotes(player.olderNotesCount)}</span>}

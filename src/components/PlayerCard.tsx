@@ -6,7 +6,7 @@ import type { NowPlayer } from "../types";
 import { Popover } from "./Popover";
 import { Chip, relationChip, resultChip } from "./ui/Chip";
 import { IconChart, IconClock } from "./ui/Icons";
-import { Portrait, type PortraitSource } from "./ui/Portrait";
+import { Portrait } from "./ui/Portrait";
 
 type Tip = "right" | "left" | "up-right" | "up-left";
 
@@ -46,16 +46,14 @@ export function PlayerCard({
   player,
   isMe = false,
   tip = "right",
-  source,
 }: {
   player: NowPlayer;
   isMe?: boolean;
   tip?: Tip;
-  source?: PortraitSource;
 }) {
   const head = (
     <div className="head">
-      <Portrait championId={player.championId} source={source} />
+      <Portrait championId={player.championId} />
       <span className="name">{playerName(player)}</span>
       {isMe && <span className="me">Ty</span>}
       {!isMe && player.latestNote && <span className="note">📝 „{player.latestNote}”</span>}
@@ -119,14 +117,14 @@ export function PlayerCard({
             </Cell>
             <Cell tip="Postać i tryb w ostatnim meczu" edge="right">
               <div className="val small">
-                <Portrait championId={last.championId} size="mini" source={source} />
+                <Portrait championId={last.championId} size="mini" />
                 {last.queueName}
               </div>
             </Cell>
           </div>
         </div>
       </div>
-      <Popover player={player} source={source} />
+      <Popover player={player} />
     </div>
   );
 }

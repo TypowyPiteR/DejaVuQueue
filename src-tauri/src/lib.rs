@@ -52,6 +52,7 @@ pub fn run() {
             let latest = Arc::new(Latest::default());
             app.manage(latest.clone());
             app.manage(db.clone());
+            app.manage(commands::DataDir(data_dir.clone()));
             let emitter = Arc::new(AppEmitter {
                 app: handle.clone(),
                 latest,
@@ -102,6 +103,9 @@ pub fn run() {
             commands::close_history,
             commands::save_note,
             commands::delete_note,
+            commands::asset_url,
+            commands::item_meta,
+            commands::champion_names,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

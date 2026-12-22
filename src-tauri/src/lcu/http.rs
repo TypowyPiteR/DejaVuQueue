@@ -15,6 +15,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// Klient rozmawia tylko z `127.0.0.1`: adres składa się z portu klienta gry,
 /// a przekierowania są wyłączone, więc akceptacja jego certyfikatu self-signed niczego nie otwiera.
 /// Nie implementuje `Debug` — nie chce wyciekać tokenem.
+#[derive(Clone)]
 pub struct LcuClient {
     base: String,
     token: String,

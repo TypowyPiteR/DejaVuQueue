@@ -10,7 +10,7 @@ use crate::error::{AppError, AppResult};
 pub const DB_FILE: &str = "dejavu-queue.sqlite";
 
 /// Migracje od najstarszej; numer wersji w `PRAGMA user_version` to indeks + 1.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("game_data.sql")];
 
 /// Jedno połączenie współdzielone przez wątki; połączenie rusqlite nie jest `Sync`.
 pub struct Db(pub Mutex<Connection>);
@@ -58,6 +58,8 @@ fn prepare(mut conn: Connection) -> AppResult<Db> {
     Ok(Db(Mutex::new(conn)))
 }
 
+/// Pamięć podręczna danych gry.
+pub mod game_data;
 /// Zapis i odczyt meczów.
 pub mod matches;
 /// Notatki do graczy.

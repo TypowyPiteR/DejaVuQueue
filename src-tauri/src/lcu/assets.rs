@@ -1,0 +1,281 @@
+//! Ikony z klienta League — postacie, przedmioty i zaklęcia — z pamięcią podręczną na dysku
+//! (`<katalog danych>\ikony\<rodzaj>\<id>.png`) i listami zasobów w bazie (tabela `game_data`).
+//! Wszystkie żądania są tylko do odczytu.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::db::Db;
+use crate::db::game_data::{WEEK_MS, game_data_async};
+use crate::error::{AppError, AppResult, LcuError};
+use crate::lcu::http::LcuClient;
+
+const ITEMS_URL: &str = "/lol-game-data/assets/v1/items.json";
+const SPELLS_URL: &str = "/lol-game-data/assets/v1/summoner-spells.json";
+const PERKS_URL: &str = "/lol-game-data/assets/v1/perks.json";
+const CHAMPIONS_URL: &str = "/lol-game-data/assets/v1/champion-summary.json";
+const ASSET_ROOT: &str = "/lol-game-data/";
+
+/// Rodzaj ikony; decyduje o folderze na dysku i źródle na kliencie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssetKind {
+    Champion,
+    Item,
+    Spell,
+}
+
+impl AssetKind {
+    /// Nazwa używana przez interfejs (`assetUrl(kind, id)`).
+    pub fn parse(kind: &str) -> Option<Self> {
+        match kind {
+            "champion" => Some(Self::Champion),
+            "item" => Some(Self::Item),
+            "spell" => Some(Self::Spell),
+            _ => None,
+        }
+    }
+
+    fn folder(self) -> &'static str {
+        match self {
+            Self::Champion => "champion",
+            Self::Item => "item",
+            Self::Spell => "spell",
+        }
+    }
+}
+
+/// Rzecz z listy, która ma ikonę na kliencie.
+trait WithIcon {
+    fn id(&self) -> i64;
+    fn icon_path(&self) -> &str;
+}
+
+/// Przedmiot z `/lol-game-data/assets/v1/items.json`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ItemMeta {
+    pub id: i64,
+    pub name: String,
+    pub icon_path: String,
+    pub price_total: Option<i64>,
+}
+
+/// Zaklęcie przywoływacza z `summoner-spells.json`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SpellMeta {
+    pub id: i64,
+    pub name: String,
+    pub icon_path: String,
+}
+
+/// Runa z `perks.json`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PerkMeta {
+    pub id: i64,
+    pub name: String,
+    pub icon_path: String,
+}
+
+/// Postać z `champion-summary.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ChampionSummary {
+    pub id: i64,
+    pub name: String,
+}
+
+macro_rules! with_icon {
+    ($($ty:ty),* $(,)?) => {
+        $(impl WithIcon for $ty {
+            fn id(&self) -> i64 {
+                self.id
+            }
+            fn icon_path(&self) -> &str {
+                &self.icon_path
+            }
+        })*
+    };
+}
+
+with_icon!(ItemMeta, SpellMeta, PerkMeta);
+
+/// Dostawca klienta League; wołany tylko wtedy, gdy trzeba odświeżyć dane z klienta.
+pub type ClientFactory<'a> = &'a (dyn Fn() -> AppResult<LcuClient> + Send + Sync);
+
+/// Pamięć podręczna ikon w katalogu danych.
+pub struct AssetCache {
+    data_dir: PathBuf,
+}
+
+impl AssetCache {
+    pub fn new(data_dir: &Path) -> Self {
+        Self {
+            data_dir: data_dir.to_path_buf(),
+        }
+    }
+
+    /// Gdzie ikona trafia na dysk.
+    pub fn path(&self, kind: AssetKind, id: i64) -> PathBuf {
+        self.data_dir
+            .join("ikony")
+            .join(kind.folder())
+            .join(format!("{id}.png"))
+    }
+
+    /// Ikona już pobrana wcześniej.
+    pub fn cached(&self, kind: AssetKind, id: i64) -> Option<PathBuf> {
+        let path = self.path(kind, id);
+        path.is_file().then_some(path)
+    }
+
+    /// Zwraca ścieżkę ikony; pobiera ją z klienta, jeśli jej jeszcze nie ma na dysku.
+    pub async fn ensure(
+        &self,
+        lcu: &LcuClient,
+        db: &Db,
+        kind: AssetKind,
+        id: i64,
+    ) -> AppResult<PathBuf> {
+        if let Some(path) = self.cached(kind, id) {
+            return Ok(path);
+        }
+        let remote = match kind {
+            AssetKind::Champion => format!("/lol-game-data/assets/v1/champion-icons/{id}.png"),
+            AssetKind::Item => icon_of::<ItemMeta>(db, lcu, "items", ITEMS_URL, id).await?,
+            AssetKind::Spell => icon_of::<SpellMeta>(db, lcu, "spells", SPELLS_URL, id).await?,
+        };
+        let bytes = lcu.get_bytes(&remote).await?;
+        let path = self.path(kind, id);
+        write_atomically(&path, &bytes)?;
+        Ok(path)
+    }
+}
+
+/// Nazwa i cena przedmiotu z listy w pamięci podręcznej (co tydzień odświeżanej).
+pub async fn item_meta(db: &Db, id: i64, client: ClientFactory<'_>) -> AppResult<Option<ItemMeta>> {
+    let items: Vec<ItemMeta> = game_data_async(db, "items", WEEK_MS, async {
+        client()?.get_json(ITEMS_URL).await
+    })
+    .await?;
+    Ok(items.into_iter().find(|item| item.id == id))
+}
+
+/// Pełne listy z pamięcią podręczną (dla ekranów, które potrzebują wielu rzeczy naraz).
+pub async fn items(db: &Db, client: ClientFactory<'_>) -> AppResult<Vec<ItemMeta>> {
+    game_data_async(db, "items", WEEK_MS, async {
+        client()?.get_json(ITEMS_URL).await
+    })
+    .await
+}
+
+pub async fn summoner_spells(db: &Db, client: ClientFactory<'_>) -> AppResult<Vec<SpellMeta>> {
+    game_data_async(db, "spells", WEEK_MS, async {
+        client()?.get_json(SPELLS_URL).await
+    })
+    .await
+}
+
+pub async fn perks(db: &Db, client: ClientFactory<'_>) -> AppResult<Vec<PerkMeta>> {
+    game_data_async(db, "perks", WEEK_MS, async {
+        client()?.get_json(PERKS_URL).await
+    })
+    .await
+}
+
+/// Identyfikatory postaci z ich nazwami.
+pub async fn champion_names(
+    db: &Db,
+    client: ClientFactory<'_>,
+) -> AppResult<BTreeMap<i64, String>> {
+    let list: Vec<ChampionSummary> = game_data_async(db, "champions", WEEK_MS, async {
+        client()?.get_json(CHAMPIONS_URL).await
+    })
+    .await?;
+    Ok(list
+        .into_iter()
+        .map(|champion| (champion.id, champion.name))
+        .collect())
+}
+
+/// Lista z pamięcią podręczną w bazie: świeża nie woła klienta, przeterminowana jest odświeżana,
+/// a gdy klient nie odpowiada — zostaje stara.
+async fn lookup<T>(db: &Db, lcu: &LcuClient, key: &str, url: &str, id: i64) -> AppResult<Option<T>>
+where
+    T: DeserializeOwned + Serialize + WithIcon,
+{
+    let list: Vec<T> = game_data_async(db, key, WEEK_MS, async { lcu.get_json(url).await }).await?;
+    Ok(list.into_iter().find(|entry| entry.id() == id))
+}
+
+/// Ścieżka ikony rzeczy na kliencie (bez adresu); brak rzeczy na liście to `NotFound`.
+async fn icon_of<T>(db: &Db, lcu: &LcuClient, key: &str, url: &str, id: i64) -> AppResult<String>
+where
+    T: DeserializeOwned + Serialize + WithIcon,
+{
+    let entry = lookup::<T>(db, lcu, key, url, id).await?;
+    entry
+        .map(|entry| client_path(entry.icon_path()))
+        .ok_or_else(|| LcuError::NotFound.into())
+}
+
+/// Klient podaje ścieżkę `/lol-game-data/...`; gdyby dodał adres, odcinamy wszystko przed nią.
+fn client_path(icon_path: &str) -> String {
+    match icon_path.find(ASSET_ROOT) {
+        Some(start) => icon_path[start..].to_string(),
+        None => icon_path.to_string(),
+    }
+}
+
+/// Zapis przez plik tymczasowy, żeby przerwanie nie zostawiło uciętej ikony.
+fn write_atomically(path: &Path, bytes: &[u8]) -> AppResult<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let partial = path.with_extension("png.part");
+    std::fs::write(&partial, bytes)?;
+    std::fs::rename(&partial, path).map_err(|error| {
+        let _ = std::fs::remove_file(&partial);
+        AppError::Io(error)
+    })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_path_drops_any_address_prefix() {
+        assert_eq!(
+            client_path("/lol-game-data/assets/v1/items/1001.png"),
+            "/lol-game-data/assets/v1/items/1001.png"
+        );
+        assert_eq!(
+            client_path("https://127.0.0.1:51234/lol-game-data/assets/v1/items/1001.png"),
+            "/lol-game-data/assets/v1/items/1001.png"
+        );
+    }
+
+    #[test]
+    fn kinds_match_the_names_used_by_the_interface() {
+        assert_eq!(AssetKind::parse("champion"), Some(AssetKind::Champion));
+        assert_eq!(AssetKind::parse("item"), Some(AssetKind::Item));
+        assert_eq!(AssetKind::parse("spell"), Some(AssetKind::Spell));
+        assert_eq!(AssetKind::parse("perk"), None);
+    }
+
+    #[test]
+    fn icon_file_is_written_whole_or_not_at_all() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("ikony").join("item").join("7.png");
+
+        write_atomically(&path, b"abc").unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"abc");
+        assert!(!dir.path().join("ikony/item/7.png.part").exists());
+    }
+}
