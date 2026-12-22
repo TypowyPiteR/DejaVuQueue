@@ -54,6 +54,8 @@ export interface MatchLine {
   assists: number;
   /** `false` dla meczu-szkieletu: statystyki nie są jeszcze znane. */
   statsFetched: boolean;
+  /** Czas meczu w sekundach; `null` dla meczu-szkieletu. */
+  durationS: number | null;
 }
 
 export interface NoteRecord {

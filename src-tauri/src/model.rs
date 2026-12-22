@@ -130,6 +130,8 @@ pub struct MatchLine {
     pub assists: i32,
     /// `false` dla meczu-szkieletu: statystyki nie są jeszcze znane (zera).
     pub stats_fetched: bool,
+    /// Czas meczu w sekundach; `None` dla meczu-szkieletu.
+    pub duration_s: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

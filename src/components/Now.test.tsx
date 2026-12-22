@@ -27,6 +27,7 @@ const history: { summary: Summary; lastMatch: MatchLine } = {
     deaths: 9,
     assists: 2,
     statsFetched: true,
+    durationS: 1200,
   },
 };
 

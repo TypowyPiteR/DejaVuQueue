@@ -42,6 +42,7 @@ function line(gameId: number, extra: Partial<MatchLine> = {}): MatchLine {
     deaths: 5,
     assists: 9,
     statsFetched: true,
+    durationS: 1200,
     ...extra,
   };
 }

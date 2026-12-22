@@ -13,6 +13,7 @@ const line: MatchLine = {
   deaths: 4,
   assists: 2,
   statsFetched: true,
+  durationS: 1200,
 };
 
 const summary: Summary = {
