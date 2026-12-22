@@ -9,7 +9,7 @@ const getSettings = vi.mocked(api.getSettings);
 const chooseDataDir = vi.mocked(api.chooseDataDir);
 const completeSetup = vi.fn(async (): Promise<void> => {});
 
-const PROPOSED = "C:\\Gry\\DejaVuQueue\\dane";
+const PROPOSED = "C:\Gry\DejaVuQueue\dane";
 const settings: SettingsView = {
   autostart: true,
   checkUpdates: true,
@@ -27,37 +27,27 @@ describe("Setup", () => {
     completeSetup.mockClear();
   });
 
-  it("pokazuje proponowany folder danych i domyślnie 50 meczów", async () => {
+  it("pyta tylko o folder danych", async () => {
     render(<Setup onComplete={completeSetup} />);
 
     expect(await screen.findByText(PROPOSED)).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: "50" })).toBeChecked();
-    expect(screen.getByRole("radio", { name: "Wszystkie" })).not.toBeChecked();
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Gdzie trzymać dane?" })).toBeInTheDocument();
+    expect(screen.queryByText(/dwie decyzje|Zaimportuj|Klient League udostępnia/)).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("zapisz wysyła wybraną liczbę meczów i zostawia proponowany folder", async () => {
+  it("zapisz zostawia proponowany folder", async () => {
     render(<Setup onComplete={completeSetup} />);
     await screen.findByText(PROPOSED);
 
-    await userEvent.click(screen.getByRole("radio", { name: "Wszystkie" }));
     await userEvent.click(save());
 
-    expect(completeSetup).toHaveBeenCalledWith(null, null);
-  });
-
-  it("zero meczów też jest wyborem", async () => {
-    render(<Setup onComplete={completeSetup} />);
-    await screen.findByText(PROPOSED);
-
-    await userEvent.click(screen.getByRole("radio", { name: "0" }));
-    await userEvent.click(save());
-
-    expect(completeSetup).toHaveBeenCalledWith(null, 0);
+    expect(completeSetup).toHaveBeenCalledWith(null);
   });
 
   it("wybrany folder idzie do zapisu, a folder synchronizowany w chmurze ostrzega", async () => {
-    const chosen = "C:\\Users\\ja\\OneDrive\\DejaVuQueue";
+    const chosen = "C:\Users\ja\OneDrive\DejaVuQueue";
     chooseDataDir.mockResolvedValue(chosen);
     render(<Setup onComplete={completeSetup} />);
     await screen.findByText(PROPOSED);
@@ -67,7 +57,7 @@ describe("Setup", () => {
     expect(await screen.findByText(chosen)).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent(/synchronizowany/);
     await userEvent.click(save());
-    expect(completeSetup).toHaveBeenCalledWith(chosen, 50);
+    expect(completeSetup).toHaveBeenCalledWith(chosen);
   });
 
   it("zamknięte okno wyboru zostawia proponowany folder", async () => {

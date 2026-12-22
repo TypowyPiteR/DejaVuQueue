@@ -2,7 +2,6 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 import type {
-  ImportReport,
   MatchPlayerDetail,
   NoteRecord,
   PlayerListRow,
@@ -43,9 +42,6 @@ vi.mock("../api", () => ({
     openDataDir: vi.fn(async (): Promise<void> => {}),
     completeSetup: vi.fn(async (): Promise<void> => {}),
     deleteAllData: vi.fn(async (): Promise<void> => {}),
-    runImport: vi.fn(async (): Promise<ImportReport> => {
-      throw new Error("brak klienta League");
-    }),
     exportZip: vi.fn(async (): Promise<string | null> => null),
     importZip: vi.fn(async (): Promise<RestoreReport | null> => null),
     checkUpdate: vi.fn(async (): Promise<string | null> => null),
@@ -54,7 +50,6 @@ vi.mock("../api", () => ({
     onUpdateAvailable: vi.fn(async () => () => {}),
     onUpdateProgress: vi.fn(async () => () => {}),
     onUpdateFailed: vi.fn(async () => () => {}),
-    onImportProgress: vi.fn(async () => () => {}),
   },
 }));
 

@@ -2,14 +2,13 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api";
-import type { ImportReport, SettingsView, UpdateProgress } from "../types";
+import type { SettingsView, UpdateProgress } from "../types";
 import { Settings } from "./Settings";
 
 const getSettings = vi.mocked(api.getSettings);
 const setSettings = vi.mocked(api.setSettings);
 const chooseDataDir = vi.mocked(api.chooseDataDir);
 const moveDataDir = vi.mocked(api.moveDataDir);
-const runImport = vi.mocked(api.runImport);
 const deleteAllData = vi.mocked(api.deleteAllData);
 const exportZip = vi.mocked(api.exportZip);
 const importZip = vi.mocked(api.importZip);
@@ -25,14 +24,6 @@ const settings: SettingsView = {
   setupDone: true,
   version: "0.1.0",
 };
-const report: ImportReport = {
-  fetched: 20,
-  skippedExisting: 5,
-  skippedFiltered: 1,
-  newPlayers: 166,
-  failed: 0,
-};
-
 function panel() {
   return screen.getByRole("dialog", { name: "Ustawienia" });
 }
@@ -46,7 +37,6 @@ describe("Settings", () => {
     setSettings.mockReset().mockImplementation(async (changes) => ({ ...settings, ...changes }));
     chooseDataDir.mockReset().mockResolvedValue(null);
     moveDataDir.mockReset().mockImplementation(async (dataDir) => ({ ...settings, dataDir }));
-    runImport.mockReset().mockResolvedValue(report);
     deleteAllData.mockReset().mockResolvedValue(undefined);
     exportZip.mockReset().mockResolvedValue(null);
     importZip.mockReset().mockResolvedValue(null);
@@ -152,32 +142,13 @@ describe("Settings", () => {
     expect(autostart).toBeChecked();
     expect(screen.getByRole("switch", { name: "Sprawdzaj aktualizacje" })).toBeChecked();
     expect(panel()).toHaveTextContent(settings.dataDir);
+    expect(screen.queryByRole("button", { name: /Importuj historię/ })).toBeNull();
     expect(panel()).not.toHaveTextContent("Token GitHuba");
 
     await userEvent.click(autostart);
 
     expect(setSettings).toHaveBeenCalledWith({ autostart: false });
     await waitFor(() => expect(autostart).not.toBeChecked());
-  });
-
-  it("import historii pokazuje wynik", async () => {
-    render(<Settings onClose={onClose} />);
-    await screen.findByRole("switch", { name: "Uruchamiaj z Windows" });
-
-    await userEvent.click(screen.getByRole("button", { name: /Importuj historię/ }));
-
-    expect(runImport).toHaveBeenCalledWith(50);
-    expect(await screen.findByText(/Pobrano 20 meczów/)).toHaveTextContent("166 nowych graczy");
-  });
-
-  it("bez klienta League import pokazuje jego komunikat", async () => {
-    runImport.mockRejectedValue("Klient League nie jest uruchomiony — uruchom go i zaimportuj historię w ustawieniach.");
-    render(<Settings onClose={onClose} />);
-    await screen.findByRole("switch", { name: "Uruchamiaj z Windows" });
-
-    await userEvent.click(screen.getByRole("button", { name: /Importuj historię/ }));
-
-    expect(await screen.findByRole("alert")).toHaveTextContent("Klient League nie jest uruchomiony");
   });
 
   it("usuwanie danych wymaga potwierdzenia", async () => {

@@ -26,7 +26,7 @@ use crate::model::{
     AppState, MatchPlayerDetail, NoteRecord, NowView, PlayerListRow, PlayerPage, PostgameView,
     RestoreReport, SettingsView,
 };
-use crate::sync::{self, ImportReport, account_of};
+use crate::sync::{self, account_of};
 use crate::tray;
 use crate::update::{self, PendingUpdate, Progress, ReleaseSource, Stage, Update};
 
@@ -110,16 +110,14 @@ pub fn open_data_dir(app: AppHandle) -> AppResult<()> {
     Ok(())
 }
 
-/// Koniec pierwszego uruchomienia [D14]: folder danych (ten sam, gdy `None`) i liczba meczów
-/// do zaimportowania — `None` znaczy wszystkie, `0` żadnego. Import rusza w tle; bez klienta
-/// League ustawienia i tak są zapisane, a historię da się zaimportować później.
+/// Koniec pierwszego uruchomienia [D14]: folder danych (ten sam, gdy `None`). Import
+/// najnowszych meczów rusza w tle; bez klienta League ustawienia i tak są zapisane, a historię
+/// dopełnia uzupełnianie braków przy pierwszym połączeniu z klientem.
 #[tauri::command]
 pub async fn complete_setup(
-    app: AppHandle,
     db: State<'_, Arc<Db>>,
     to_machine: State<'_, ToMachine>,
     data_dir: Option<String>,
-    import_count: Option<u32>,
 ) -> AppResult<()> {
     if let Some(dir) = data_dir.filter(|dir| !dir.is_empty()) {
         relocate(&db, &dir)?;
@@ -129,8 +127,8 @@ pub async fn complete_setup(
     cfg.setup_done = true;
     cfg.save(&dir)?;
     let _ = to_machine.0.send(Input::SetupCompleted);
-    if !crate::demo::enabled() && import_count != Some(0) {
-        start_import(&app, &db, import_count);
+    if !crate::demo::enabled() {
+        start_import(&db);
     }
     Ok(())
 }
@@ -432,35 +430,26 @@ fn relocate(db: &Db, dir: &str) -> AppResult<()> {
     Ok(())
 }
 
-/// Import w tle z postępem do interfejsu: `import-progress`, potem `import-done` albo `import-failed`.
-fn start_import(app: &AppHandle, db: &Arc<Db>, count: Option<u32>) {
-    let app = app.clone();
+/// Import najnowszych meczów przy pierwszym uruchomieniu, w tle. Błąd trafia tylko do wyjścia
+/// błędów: historię dopełnia uzupełnianie braków przy pierwszym połączeniu z klientem.
+fn start_import(db: &Arc<Db>) {
     let db = db.clone();
     tokio::spawn(async move {
-        let reported = async {
-            let creds = find_client().ok_or_else(|| AppError::Message(NO_CLIENT.into()))?;
+        let Some(creds) = find_client() else {
+            eprintln!("Import historii: klient League nie jest uruchomiony");
+            return;
+        };
+        let imported = async {
             let (source, _) = LiveSource::open(&creds, ReconnectPolicy::default(), false).await?;
             let account = account_of(&source.current_summoner().await?);
-            sync::import_history(&source, &db, &account, count, &|step| {
-                let _ = app.emit("import-progress", step);
-            })
-            .await
+            sync::import_history(&source, &db, &account, Some(sync::FIRST_IMPORT), &|_| {}).await
         }
         .await;
-        match reported {
-            Ok(report) => {
-                let _ = app.emit("import-done", report);
-            }
-            Err(error) => {
-                let _ = app.emit("import-failed", error.to_string());
-            }
+        if let Err(error) = imported {
+            eprintln!("Import historii: {error}");
         }
     });
 }
-
-/// Komunikat, gdy import jest niemożliwy, bo klient League nie działa.
-const NO_CLIENT: &str =
-    "Klient League nie jest uruchomiony — uruchom go i zaimportuj historię w ustawieniach.";
 
 #[tauri::command]
 pub fn get_app_state(latest: State<'_, Arc<Latest>>) -> Option<AppState> {
@@ -575,24 +564,6 @@ pub async fn perk_names(db: State<'_, Arc<Db>>) -> AppResult<BTreeMap<i64, Strin
         .await
         .unwrap_or_default();
     Ok(perks.into_iter().map(|perk| (perk.id, perk.name)).collect())
-}
-
-/// Import historii: `count` najnowszych meczów, których baza nie ma (albo ma bez statystyk);
-/// `None` — wszystkie. Postęp idzie zdarzeniem `import-progress`.
-#[tauri::command]
-pub async fn run_import(
-    db: State<'_, Arc<Db>>,
-    app: AppHandle,
-    count: Option<u32>,
-) -> AppResult<ImportReport> {
-    let creds = find_client().ok_or_else(|| AppError::Message(NO_CLIENT.into()))?;
-    let (source, _) = LiveSource::open(&creds, ReconnectPolicy::default(), false).await?;
-    let account = account_of(&source.current_summoner().await?);
-    let report = sync::import_history(&source, &db, &account, count, &|step| {
-        let _ = app.emit("import-progress", step);
-    })
-    .await?;
-    Ok(report)
 }
 
 /// Klient League do jednorazowych odczytów; `NotFound`, gdy klient nie działa.
