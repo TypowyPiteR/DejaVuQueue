@@ -64,6 +64,13 @@
       "demoNotLaunched": "tryb demo nie został uruchomiony",
       "mergeMismatch": "pełny mecz {} nie jest meczem {}",
       "noteNotFound": "notatka {}/{}"
+    },
+    "queue": {
+      "soloDuo": "Solo/Duo",
+      "blindPick": "W ciemno",
+      "flex": "Flex",
+      "urf": "URF",
+      "chaos": "Chaos"
     }
   },
   "ui": {
