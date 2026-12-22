@@ -1,0 +1,18 @@
+{
+  "ui": {
+    "topbar": {
+      "game": "Gra",
+      "history": "Historia",
+      "settings": "Ustawienia",
+      "settingsUpdate": "Ustawienia — dostępna wersja {{version}}",
+      "clientConnected": "Klient League: połączony",
+      "clientOff": "Klient League nie jest uruchomiony",
+      "clientUnreachable": "Nie można połączyć się z klientem League",
+      "demo": "Demo",
+      "demoTitle": "Tryb demo — dane przykładowe, nie z prawdziwego klienta League",
+      "minimize": "Minimalizuj",
+      "maximize": "Maksymalizuj",
+      "close": "Zamknij"
+    }
+  }
+}

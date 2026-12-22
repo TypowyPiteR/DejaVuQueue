@@ -8,14 +8,18 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && node scripts/i18n-sync.mjs",
+    "i18n": "node scripts/i18n-sync.mjs --write",
     "preview": "vite preview",
     "tauri": "tauri",
     "demo": "node scripts/demo.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
+    "i18next": "^27.2.16",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "react-i18next": "^18.0.4"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",

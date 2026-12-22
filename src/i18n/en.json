@@ -1,0 +1,18 @@
+{
+  "ui": {
+    "topbar": {
+      "game": "Game",
+      "history": "History",
+      "settings": "Settings",
+      "settingsUpdate": "Settings — version {{version}} available",
+      "clientConnected": "League client: connected",
+      "clientOff": "League of Legends client is not running",
+      "clientUnreachable": "Cannot connect to the League of Legends client",
+      "demo": "Demo",
+      "demoTitle": "Demo mode — sample data, not from a real League client",
+      "minimize": "Minimize",
+      "maximize": "Maximize",
+      "close": "Close"
+    }
+  }
+}
