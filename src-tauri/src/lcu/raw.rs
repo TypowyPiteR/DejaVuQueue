@@ -1,0 +1,189 @@
+//! Surowe typy odpowiedzi klienta League. Nazwy pól są camelCase jak w odpowiedziach,
+//! a brakujące pola dostają wartości domyślne — odpowiedzi bywają niekompletne
+//! (boty bez `puuid`, sesja przed grą, statystyki w ARAM bez perków).
+
+use std::fmt;
+
+use serde::Deserialize;
+use serde::de::{Deserializer, Visitor};
+
+/// Liczba całkowita, która w odpowiedzi może być zapisana jako ułamek.
+fn lenient_i64<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+    struct Lenient;
+
+    impl<'de> Visitor<'de> for Lenient {
+        type Value = i64;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("liczbą")
+        }
+
+        fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<i64, E> {
+            Ok(value)
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<i64, E> {
+            i64::try_from(value).map_err(E::custom)
+        }
+
+        fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<i64, E> {
+            Ok(value.round() as i64)
+        }
+    }
+
+    deserializer.deserialize_any(Lenient)
+}
+
+/// `/lol-gameflow/v1/session` — w fazie `None` klient odpowiada 404.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GameflowSession {
+    pub phase: String,
+    pub game_data: GameflowGameData,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GameflowGameData {
+    /// Identyfikator meczu; w `Lobby` po grze zostaje identyfikator poprzedniego meczu.
+    pub game_id: i64,
+    pub queue: QueueInfo,
+    pub team_one: Vec<TeamPlayer>,
+    pub team_two: Vec<TeamPlayer>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TeamPlayer {
+    /// Pusty dla bota.
+    pub puuid: String,
+    pub summoner_id: u64,
+    /// `0`, dopóki postać nie jest wybrana.
+    pub champion_id: i64,
+}
+
+/// `/lol-summoner/v1/current-summoner`
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CurrentSummoner {
+    pub puuid: String,
+    pub game_name: String,
+    pub tag_line: String,
+    pub summoner_id: u64,
+}
+
+/// `/lol-summoner/v1/summoners/{id}`
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Summoner {
+    pub puuid: String,
+    pub game_name: String,
+    pub tag_line: String,
+}
+
+/// `/lol-match-history/v1/products/lol/current-summoner/matches` — lista meczów konta.
+#[derive(Debug, Clone, Default)]
+pub struct MatchIndex {
+    pub game_count: u32,
+    pub games: Vec<IndexGame>,
+}
+
+/// Klient zagnieżdża listę: `{ "games": { "gameCount": …, "games": […] } }`.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct RawMatchIndex {
+    games: RawMatchPage,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct RawMatchPage {
+    game_count: u32,
+    games: Vec<IndexGame>,
+}
+
+impl<'de> Deserialize<'de> for MatchIndex {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = RawMatchIndex::deserialize(deserializer)?;
+        Ok(Self {
+            game_count: raw.games.game_count,
+            games: raw.games.games,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct IndexGame {
+    pub game_id: i64,
+    /// `gameCreation` w milisekundach od epoki.
+    #[serde(rename = "gameCreation")]
+    pub created_at_ms: i64,
+    #[serde(rename = "gameDuration", deserialize_with = "lenient_i64")]
+    pub duration_s: i64,
+    pub queue_id: i64,
+    pub map_id: i64,
+    pub game_mode: String,
+}
+
+/// `/lol-match-history/v1/games/{id}` — pełny mecz z dziesięcioma uczestnikami.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FullMatch {
+    pub game_id: i64,
+    pub participant_identities: Vec<Identity>,
+    pub participants: Vec<Participant>,
+    pub teams: Vec<Team>,
+    pub queue_id: i64,
+    pub map_id: i64,
+    #[serde(deserialize_with = "lenient_i64")]
+    pub game_duration: i64,
+    /// Milisekundy od epoki.
+    pub game_creation: i64,
+    pub game_version: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Identity {
+    pub participant_id: i64,
+    pub player: IdentityPlayer,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct IdentityPlayer {
+    /// Pusty dla bota.
+    pub puuid: String,
+    pub game_name: String,
+    pub tag_line: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Participant {
+    pub participant_id: i64,
+    pub champion_id: i64,
+    pub spell1_id: i64,
+    pub spell2_id: i64,
+    pub team_id: i64,
+    /// Wszystkie statystyki (`kills`, `win`, `item0`–`item6`, `perk0`–`perk5`, ...).
+    pub stats: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Team {
+    pub team_id: i64,
+    /// `Win` albo `Fail`.
+    pub win: String,
+}
+
+/// Kolejka (`queue` w sesji, wpis z `/lol-game-queues/v1/queues`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct QueueInfo {
+    pub id: i64,
+    pub description: String,
+    pub map_id: i64,
+}

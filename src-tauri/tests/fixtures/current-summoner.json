@@ -1,0 +1,24 @@
+{
+  "accountId": 1001,
+  "displayName": "fixture-name-2",
+  "gameName": "fixture-name-3",
+  "internalName": "fixture-name-2",
+  "nameChangeFlag": false,
+  "percentCompleteForNextLevel": 81,
+  "privacy": "PUBLIC",
+  "profileIconId": 7337,
+  "puuid": "fixture-puuid-4",
+  "rerollPoints": {
+    "currentPoints": 500,
+    "maxRolls": 2,
+    "numberOfRolls": 2,
+    "pointsCostToRoll": 250,
+    "pointsToReroll": 0
+  },
+  "summonerId": 1005,
+  "summonerLevel": 418,
+  "tagLine": "fixture-tag-6",
+  "unnamed": false,
+  "xpSinceLastLevel": 2828,
+  "xpUntilNextLevel": 3456
+}
