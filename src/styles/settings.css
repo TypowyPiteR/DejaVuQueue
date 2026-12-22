@@ -1,6 +1,8 @@
 /* Pierwsze uruchomienie i panel ustawień — ten sam motyw co pozostałe ekrany. */
 
 /* ---------- Pierwsze uruchomienie ---------- */
+/* Reguły ekranów pierwszego uruchomienia i ustawień są ograniczone do .setupcard i .settings,
+   żeby nie trafiały w inne ekrany (np. .row, .status). */
 
 /* Wspólna reguła ekranów w base.css ustawia kolumnę flex; tu karta ma stać na środku. */
 .dqcontent > .app.setup {
@@ -43,13 +45,13 @@
 }
 
 /* Ścieżka folderu i przyciski obok niej */
-.dir {
+:is(.settings, .setupcard) .dir {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.dir code {
+:is(.settings, .setupcard) .dir code {
   flex: 1;
   min-width: 0;
   display: block;
@@ -64,18 +66,18 @@
 }
 
 /* Wybór liczby meczów: kółka w formie pastylek */
-.counts {
+:is(.settings, .setupcard) .counts {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
 
-.opt {
+:is(.settings, .setupcard) .opt {
   position: relative;
   display: inline-block;
 }
 
-.opt input {
+:is(.settings, .setupcard) .opt input {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -85,7 +87,7 @@
   cursor: pointer;
 }
 
-.opt span {
+:is(.settings, .setupcard) .opt span {
   display: inline-block;
   padding: 5px 15px 6px;
   border: 1px solid var(--line);
@@ -98,23 +100,23 @@
     color 0.15s ease;
 }
 
-.opt input:checked + span {
+:is(.settings, .setupcard) .opt input:checked + span {
   color: #e6c57a;
   border-color: var(--gold);
   background: rgba(200, 155, 60, 0.14);
 }
 
-.opt input:focus-visible + span {
+:is(.settings, .setupcard) .opt input:focus-visible + span {
   outline: 2px solid var(--blue);
 }
 
-.hint {
+:is(.settings, .setupcard) .hint {
   color: var(--muted);
   font-size: 12.5px;
   margin-top: 8px;
 }
 
-.warn {
+:is(.settings, .setupcard) .warn {
   margin-top: 8px;
   color: #e6c57a;
   font-size: 13px;
@@ -124,7 +126,7 @@
   padding: 5px 11px;
 }
 
-.error {
+:is(.settings, .setupcard) .error {
   color: var(--red);
   font-size: 13.5px;
   margin-top: 12px;
@@ -242,7 +244,7 @@
   margin-bottom: -6px;
 }
 
-.row {
+:is(.settings, .setupcard) .row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -250,7 +252,7 @@
   padding: 6px 0;
 }
 
-.actions {
+:is(.settings, .setupcard) .actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -258,20 +260,20 @@
   margin-top: 8px;
 }
 
-.status {
+:is(.settings, .setupcard) .status {
   color: #c9d3df;
   font-size: 13px;
 }
 
 /* Przełącznik: kółko wypukłe, włączenie złote */
-.switch {
+:is(.settings, .setupcard) .switch {
   position: relative;
   flex: none;
   width: 40px;
   height: 22px;
 }
 
-.switch input {
+:is(.settings, .setupcard) .switch input {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -281,7 +283,7 @@
   cursor: pointer;
 }
 
-.switch > span {
+:is(.settings, .setupcard) .switch > span {
   position: absolute;
   inset: 0;
   border-radius: 999px;
@@ -293,7 +295,7 @@
     border-color 0.15s ease;
 }
 
-.switch > span::after {
+:is(.settings, .setupcard) .switch > span::after {
   content: "";
   position: absolute;
   top: 3px;
@@ -307,21 +309,21 @@
     background-color 0.15s ease;
 }
 
-.switch input:checked + span {
+:is(.settings, .setupcard) .switch input:checked + span {
   background: rgba(200, 155, 60, 0.35);
   border-color: var(--gold);
 }
 
-.switch input:checked + span::after {
+:is(.settings, .setupcard) .switch input:checked + span::after {
   transform: translateX(18px);
   background: var(--gold);
 }
 
-.switch input:focus-visible + span {
+:is(.settings, .setupcard) .switch input:focus-visible + span {
   outline: 2px solid var(--blue);
 }
 
-.switch input:disabled {
+:is(.settings, .setupcard) .switch input:disabled {
   cursor: default;
 }
 

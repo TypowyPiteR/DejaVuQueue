@@ -1037,6 +1037,26 @@ Zastępuje okno ustawień z zadania 8. Powód zgłoszony przez użytkownika: prz
 
 - [ ] **Step 5: Commit** — `git add -A && git commit -m "fix: compact layout that does not stretch or clip with the window height"`
 
+### Task 8d: Równe karty i wyższe pola (zgłoszenie 5, pkt 4 i 5)
+
+Poprawka do zadania 8c: karty mają wysokość z treści, więc karta „Ty” jest niska i lewa strona nie odpowiada prawej; rząd pól ma 32 px i ciasne tło.
+
+**Files:**
+- Modify: `src/styles/base.css`, `src/styles/cards.css`, `src/styles/now.css`, `src/components/Now.tsx`, `src/components/Postgame.tsx`
+
+**Interfaces:**
+- Produces (CSS contract, measured live with `measure-layout.js`): every card in both columns has the same height (`--card-min: 144px` minimum, equal share of the column); the block of cards grows only up to `--cards × --card-max` (`--cards` = the larger number of cards in a column, set inline by `Now` and `Postgame`) and is centred when the window is taller; a window shorter than the block scrolls; a row of cells on the Now card is 38 px high and cells keep a 3 px inner padding; cards have 6 px vertical padding.
+
+- [ ] **Step 1: Pomiar „czerwony”** — `measure-layout.js` (extended with `unequalCards` and `cellHeight`) reports unequal cards on the Now screen (83 / 162 / 146 px) and rows of 32 px.
+
+- [ ] **Step 2: Implementacja** — `base.css`: `--card-min: 144px`. `cards.css`: `.pcard { flex: 1 1 0; min-height: var(--card-min) }` (no per-card `max-height`), padding `6px 12px`, cells `padding: 3px 6px`; `.cols { flex: 1 0 auto; margin-block: auto; max-height: calc(var(--cards) * var(--card-max) + (var(--cards) - 1) * 6px + 29px) }`; the per-card auto margins removed; the narrow mode sets `.cols { flex: none; max-height: none; margin-block: 0 }`. `now.css`: `.now .row { height: 38px }`. `Now.tsx` and `Postgame.tsx`: `style={{ "--cards": … }}` on `.cols`.
+
+- [ ] **Step 3: Pomiar „zielony”** — four sizes, Now and Postgame: all cards equal, cells 38 px, no overlap, no clipping, scrolling only below the content height.
+
+- [ ] **Step 4: [pełny zestaw]**
+
+- [ ] **Step 5: Commit** — `git add -A && git commit -m "fix: equal player cards and taller cells in the game screens"`
+
 ### Task 11: Sprawdzenie interfejsu na żywo
 
 **Files:** none (screen only)

@@ -77,10 +77,10 @@
   margin-top: 9px;
 }
 
-/* Rząd pól ma stałą wysokość z treści (portret 28, pole 32) i rośnie tylko razem z kartą */
+/* Rząd pól ma stałą wysokość (portret 28, pole 38) i rośnie tylko razem z kartą */
 .now .row {
   flex: 1 0 auto;
-  height: 32px;
+  height: 38px;
   display: grid;
   grid-template-columns: 32px 1fr;
   gap: 8px;
@@ -156,6 +156,8 @@
 .now .row .cells {
   display: grid;
   grid-template-columns: repeat(12, 1fr);
+  /* Pola wypełniają wysokość rzędu — ciemne tło otacza treść z góry i z dołu */
+  grid-auto-rows: minmax(0, 1fr);
   gap: 6px;
   min-height: 0;
 }

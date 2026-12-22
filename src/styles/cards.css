@@ -1,8 +1,9 @@
 /* Wspólne karty ekranów „Teraz” i „Koniec gry” — ten sam motyw, karty jednej wysokości.
    Przeniesione z makiet (now-layout-v23.html, postgame-notes-v11.html); zakres .wd → .now / .post. */
 
-/* Rozmiary są stałe (nie zależą od okna): karty rosną z oknem tylko do --card-max,
-   wyżej blok kart jest wyśrodkowany, a niższe okno przewija zamiast ściskać treść. */
+/* Rozmiary są stałe (nie zależą od okna). Wszystkie karty mają tę samą wysokość: co najmniej
+   --card-min, a miejsce w kolumnie dzielą po równo. Blok kart rośnie z oknem tylko do
+   --cards × --card-max, wyżej jest wyśrodkowany, a niższe okno przewija zamiast ściskać treść. */
 :is(.now, .post) {
   background: var(--bg);
   color: var(--text);
@@ -21,7 +22,10 @@
   gap: 16px;
   width: 100%;
   max-width: 1600px;
-  margin: 0 auto;
+  /* Górny limit bloku: --cards kart, odstępy między nimi i tytuł kolumny (29 px);
+     marginesy auto wyśrodkowują blok, gdy okno jest wyższe */
+  max-height: calc(var(--cards, 5) * var(--card-max) + (var(--cards, 5) - 1) * 6px + 29px);
+  margin: auto;
 }
 
 :is(.now, .post) .col {
@@ -52,15 +56,15 @@
 /* Karta osoby — wszystkie karty tej samej wysokości */
 :is(.now, .post) .pcard {
   position: relative;
-  /* Naturalna wysokość z treści; rośnie z oknem do górnego limitu, nigdy nie kurczy się poniżej treści */
-  flex: 1 0 auto;
-  max-height: var(--card-max);
+  /* Równy udział w wysokości kolumny, nigdy mniej niż --card-min — także karta „Ty” bez rzędów pól */
+  flex: 1 1 0;
+  min-height: var(--card-min);
   display: flex;
   flex-direction: column;
   background: var(--card);
   border: 1px solid #1f2d40;
   border-radius: 10px;
-  padding: 8px 12px;
+  padding: 6px 12px;
   margin-bottom: 6px;
   overflow: visible;
   transition:
@@ -69,14 +73,8 @@
     box-shadow 0.15s ease;
 }
 
-/* Zapas miejsca w kolumnie dzieli się na margines nad pierwszą i pod ostatnią kartą —
-   blok kart jest wyśrodkowany między tytułem kolumny a dolną krawędzią */
-:is(.now, .post) .coltitle + .pcard {
-  margin-top: auto;
-}
-
 :is(.now, .post) .pcard:last-child {
-  margin-bottom: auto;
+  margin-bottom: 0;
 }
 
 :is(.now, .post) .pcard:hover {
@@ -180,7 +178,7 @@
   justify-content: center;
   background: var(--field);
   border-radius: 7px;
-  padding: 0 6px;
+  padding: 3px 6px;
   min-width: 0;
   min-height: 0;
   transition: background-color 0.15s ease;
@@ -278,21 +276,15 @@
 
 /* Wąskie okno: jedna kolumna — Sojusznicy, niżej Przeciwnicy; karty pełnej szerokości, przewijanie w pionie */
 @media (max-width: 1320px) {
+  /* Kolumny jedna nad drugą: każda ma swoją wysokość z kart, bez limitu i wyśrodkowania */
   :is(.now, .post) .cols {
     flex: none;
+    max-height: none;
+    margin: 0 auto;
     grid-template-columns: 1fr;
   }
 
   :is(.now, .post) .col.vs {
     margin-top: 14px;
-  }
-
-  /* Kolumny jedna nad drugą: karty w naturalnej wysokości, bez wyśrodkowania bloku */
-  :is(.now, .post) .coltitle + .pcard {
-    margin-top: 0;
-  }
-
-  :is(.now, .post) .pcard:last-child {
-    margin-bottom: 0;
   }
 }
