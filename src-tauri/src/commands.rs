@@ -8,13 +8,14 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::db::Db;
 use crate::error::AppResult;
 use crate::flow::state::Input;
-use crate::model::{AppState, NoteRecord, NowView};
+use crate::model::{AppState, NoteRecord, NowView, PostgameView};
 
 /// Ostatnio wysłane stan aplikacji i widok „Teraz” — komendy oddają je bez czekania na zdarzenie.
 #[derive(Default)]
 pub struct Latest {
     pub app_state: Mutex<Option<AppState>>,
     pub now: Mutex<Option<NowView>>,
+    pub postgame: Mutex<Option<PostgameView>>,
 }
 
 /// Kanał do automatu stanów — tędy przyciski interfejsu podają mu wejścia.
@@ -31,6 +32,11 @@ pub fn get_now(latest: State<'_, Arc<Latest>>) -> Option<NowView> {
 }
 
 /// Chowa okno (krzyżyk); aplikacja dalej działa w tle [D8].
+#[tauri::command]
+pub fn get_postgame(latest: State<'_, Arc<Latest>>) -> Option<PostgameView> {
+    latest.postgame.lock().ok().and_then(|view| view.clone())
+}
+
 #[tauri::command]
 pub fn hide_window(window: Window) -> Result<(), String> {
     window.hide().map_err(|error| error.to_string())

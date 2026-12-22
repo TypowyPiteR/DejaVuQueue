@@ -18,6 +18,7 @@ impl Emitter for AppEmitter {
         match event {
             "app-state" => remember(&self.latest.app_state, payload),
             "now" => remember(&self.latest.now, payload),
+            "postgame" => remember(&self.latest.postgame, payload),
             _ => {}
         }
         // Interfejs ma dostać obiekt JSON, nie jego tekst.

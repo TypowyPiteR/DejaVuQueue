@@ -1,15 +1,26 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { Now } from "./components/Now";
+import { Postgame } from "./components/Postgame";
 import { TopBar } from "./components/TopBar";
-import type { AppState, NowView, View } from "./types";
+import { dirtyNotes } from "./lib/notes";
+import type { AppState, NoteRecord, NowView, PostgameView, View } from "./types";
 import "./styles/base.css";
+import "./styles/cards.css";
 import "./styles/now.css";
+import "./styles/postgame.css";
 
 export default function App() {
   const [appState, setAppState] = useState<AppState | null>(null);
   const [now, setNow] = useState<NowView | null>(null);
+  const [postgame, setPostgame] = useState<PostgameView | null>(null);
+  // Ekran pokazywany z opóźnieniem względem stanu, gdy trzeba najpierw zapisać notatki [D20].
+  const [shownView, setShownView] = useState<View>("now");
+  const drafts = useRef<Map<string, string>>(new Map());
+  const savedOnScreen = useRef<Map<string, string>>(new Map());
+  const latestPostgame = useRef<PostgameView | null>(null);
+  latestPostgame.current = postgame;
 
   useEffect(() => {
     let disposed = false;
@@ -23,9 +34,11 @@ export default function App() {
     };
     api.onAppState(setAppState).then(keep);
     api.onNow(setNow).then(keep);
+    api.onPostgame(setPostgame).then(keep);
     // Stan sprzed subskrypcji — zdarzenia mogły przyjść przed uruchomieniem interfejsu.
     api.getAppState().then((state) => setAppState((current) => current ?? state));
     api.getNow().then((view) => setNow((current) => current ?? view));
+    api.getPostgame().then((view) => setPostgame((current) => current ?? view));
     return () => {
       disposed = true;
       unlisteners.forEach((unlisten) => unlisten());
@@ -34,10 +47,40 @@ export default function App() {
 
   const view: View = appState?.view ?? "now";
 
+  // Zanim „Koniec gry” zniknie, niezapisany tekst w polach jest zapisywany [D20].
+  useEffect(() => {
+    if (view === shownView) return;
+    let cancelled = false;
+    (async () => {
+      const game = latestPostgame.current;
+      if (game) {
+        const dirty = dirtyNotes(drafts.current, savedOnScreen.current, game.gameId);
+        await Promise.all(
+          dirty.map((note) => api.saveNote(note.puuid, note.gameId, note.text).catch(() => null)),
+        );
+      }
+      drafts.current = new Map();
+      if (!cancelled) setShownView(view);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [view, shownView]);
+
+  const gameId = postgame?.gameId;
+  const saveNote = useCallback(
+    async (puuid: string, text: string): Promise<NoteRecord> => {
+      const record = await api.saveNote(puuid, gameId ?? 0, text);
+      savedOnScreen.current.set(puuid, record.text);
+      return record;
+    },
+    [gameId],
+  );
+
   return (
     <div className="dqwin">
       <TopBar
-        view={view}
+        view={shownView}
         clientConnected={appState?.clientConnected ?? false}
         demo={appState?.demo ?? false}
         onToggleHistory={() => (view === "history" ? api.closeHistory() : api.openHistory())}
@@ -46,10 +89,23 @@ export default function App() {
         onClose={api.hideWindow}
       />
       <div className="dqcontent">
-        {view === "now" && <Now view={now} clientConnected={appState?.clientConnected ?? false} />}
-        {view === "history" && <Placeholder title="Historia" />}
-        {view === "postgame" && <Placeholder title="Koniec gry" />}
-        {view === "setup" && <Placeholder title="Pierwsze uruchomienie" />}
+        {shownView === "now" && <Now view={now} clientConnected={appState?.clientConnected ?? false} />}
+        {shownView === "postgame" &&
+          (postgame ? (
+            <Postgame
+              key={postgame.gameId}
+              view={postgame}
+              saveNote={saveNote}
+              deleteNote={(puuid) => api.deleteNote(puuid, postgame.gameId)}
+              onDraftsChange={(current) => {
+                drafts.current = current;
+              }}
+            />
+          ) : (
+            <Placeholder title="Koniec gry" />
+          ))}
+        {shownView === "history" && <Placeholder title="Historia" />}
+        {shownView === "setup" && <Placeholder title="Pierwsze uruchomienie" />}
       </div>
     </div>
   );

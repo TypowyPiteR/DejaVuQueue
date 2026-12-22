@@ -1,0 +1,295 @@
+/* Wspólne karty ekranów „Teraz” i „Koniec gry” — ten sam motyw, karty jednej wysokości.
+   Przeniesione z makiet (now-layout-v23.html, postgame-notes-v11.html); zakres .wd → .now / .post. */
+
+:is(.now, .post) {
+  background: var(--bg);
+  color: var(--text);
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 20px;
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+:is(.now, .post) .cols {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  width: 100%;
+  max-width: 1600px;
+  margin: 0 auto;
+}
+
+:is(.now, .post) .col {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+:is(.now, .post) .coltitle {
+  flex: none;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 0 0 6px 7px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 7px;
+}
+
+:is(.now, .post) .col.with .coltitle {
+  color: var(--blue);
+}
+
+:is(.now, .post) .col.vs .coltitle {
+  color: var(--red);
+}
+
+/* Karta osoby — wszystkie karty tej samej wysokości */
+:is(.now, .post) .pcard {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  border: 1px solid #1f2d40;
+  border-radius: 10px;
+  padding: 8px 12px;
+  margin-bottom: 6px;
+  overflow: visible;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+:is(.now, .post) .pcard:last-child {
+  margin-bottom: 0;
+}
+
+:is(.now, .post) .pcard:hover {
+  border-color: #34507a;
+  background: #172534;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
+  z-index: 20;
+}
+
+:is(.now, .post) .pcard.center {
+  justify-content: center;
+  align-items: center;
+}
+
+:is(.now, .post) .pcard.center .head {
+  justify-content: center;
+}
+
+:is(.now, .post) .head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+:is(.now, .post) .champ,
+:is(.now, .post) .mini {
+  position: relative;
+  display: inline-block;
+  border-radius: 50%;
+  flex: none;
+  background: #1d2b3d;
+  border: 1px solid var(--line);
+  overflow: hidden;
+  isolation: isolate;
+  z-index: 0;
+}
+
+:is(.now, .post) .champ {
+  width: clamp(34px, 3.6vh, 48px);
+  height: clamp(34px, 3.6vh, 48px);
+}
+
+:is(.now, .post) .mini {
+  width: clamp(22px, 2.4vh, 32px);
+  height: clamp(22px, 2.4vh, 32px);
+  margin-right: 6px;
+  border: 0;
+}
+
+:is(.now, .post) .champ::before,
+:is(.now, .post) .mini::before {
+  content: attr(data-k);
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 12px;
+}
+
+/* Zdjęcie powiększone o 8% w okręgu, żeby okrąg wycinał w zdjęciu i nie prześwitywała ciemna szczelina. */
+:is(.now, .post) .champ img,
+:is(.now, .post) .mini img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scale(1.08);
+  transform-origin: center;
+  transition: transform 0.2s ease;
+}
+
+:is(.now, .post) .pcard:hover .champ img {
+  transform: scale(1.14);
+}
+
+:is(.now, .post) .name {
+  font-size: clamp(16px, 1.6vh, 21px);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+:is(.now, .post) .me {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 10px;
+}
+
+/* Pole z wartością; etykiety pól (dymki) definiuje ekran „Teraz” */
+:is(.now, .post) .cell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--field);
+  border-radius: 7px;
+  padding: 3px 6px;
+  min-width: 0;
+  min-height: 0;
+  transition: background-color 0.15s ease;
+}
+
+/* Pole po najechaniu jaśnieje, ale zostaje ciemniejsze od najechanej karty (#172534), żeby się z nią nie zlewało. */
+:is(.now, .post) .cell:hover {
+  background: #152231;
+}
+
+/* Korekta optyczna z pomiaru pikseli: środek narysowanych liter ma pokrywać się ze środkiem pola. */
+:is(.now, .post) .val {
+  font-size: clamp(16px, 1.7vh, 22px);
+  font-weight: 700;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+:is(.now, .post) .val.small {
+  font-size: clamp(14px, 1.4vh, 18px);
+  line-height: 1.2;
+  display: flex;
+  align-items: center;
+  padding-top: 0.17em;
+}
+
+:is(.now, .post) .b {
+  color: var(--blue);
+}
+
+:is(.now, .post) .r {
+  color: var(--red);
+}
+
+:is(.now, .post) .g {
+  color: var(--win);
+}
+
+:is(.now, .post) .chip {
+  display: inline-block;
+  font-size: clamp(12px, 1.2vh, 15px);
+  font-weight: 700;
+  border-radius: 5px;
+  padding: 0 8px 0.05em;
+  line-height: 1.6;
+  white-space: nowrap;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  transition: filter 0.15s ease;
+}
+
+:is(.now, .post) .chip.with {
+  color: var(--blue);
+  background: rgba(74, 163, 240, 0.14);
+}
+
+:is(.now, .post) .chip.vs {
+  color: var(--red);
+  background: rgba(227, 85, 106, 0.14);
+}
+
+:is(.now, .post) .chip.win {
+  color: var(--win);
+  background: rgba(78, 203, 113, 0.14);
+}
+
+:is(.now, .post) .chip.loss {
+  color: var(--red);
+  background: rgba(227, 85, 106, 0.14);
+}
+
+:is(.now, .post) .chip:hover {
+  filter: brightness(1.18);
+}
+
+/* Znacznik K/D/A przy wyniku gracza */
+:is(.now, .post) .tag {
+  display: inline-block;
+  flex: none;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 14px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 5px;
+}
+
+:is(.now, .post) .val.kda {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Wąskie okno: jedna kolumna — Sojusznicy, niżej Przeciwnicy; karty pełnej szerokości, przewijanie w pionie */
+@media (max-width: 1320px) {
+  .dqcontent {
+    overflow-y: auto;
+  }
+
+  :is(.now, .post) {
+    height: auto;
+    min-height: 100%;
+  }
+
+  :is(.now, .post) .cols {
+    flex: none;
+    grid-template-columns: 1fr;
+  }
+
+  :is(.now, .post) .col.vs {
+    margin-top: 14px;
+  }
+
+  :is(.now, .post) .pcard {
+    flex: none;
+    min-height: clamp(170px, 17vh, 240px);
+  }
+}

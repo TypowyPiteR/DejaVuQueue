@@ -22,6 +22,7 @@ use crate::matches::{merge_full_match, skeleton_from_session};
 use crate::model::{AppState, MatchRecord};
 
 use super::now::build_now;
+use super::postgame::build_postgame;
 use super::source::{EventFeed, LiveSource, Source};
 use super::state::{Effect, Input, Machine, View, is_in_game_phase};
 
@@ -283,15 +284,17 @@ impl<S: Source> Supervisor<S> {
         match effect {
             Effect::ShowView(view) => {
                 self.emit_state(live);
-                if view == View::Now {
-                    self.emit_now(live);
+                match view {
+                    View::Now => self.emit_now(live),
+                    View::Postgame => self.emit_postgame(live),
+                    View::Setup | View::History => {}
                 }
             }
             Effect::EmitState => {
                 self.emit_state(live);
                 match live.machine.view() {
                     View::Now => self.emit_now(live),
-                    View::Postgame => {} // ekran „Koniec gry” — zadanie 12
+                    View::Postgame => self.emit_postgame(live),
                     View::Setup | View::History => {}
                 }
             }
@@ -435,19 +438,29 @@ impl<S: Source> Supervisor<S> {
     }
 
     fn emit_now(&self, live: &Live<S>) {
-        let Some(game_id) = live.machine.current_game() else {
-            return;
-        };
-        let record = self
-            .db
-            .lock()
-            .ok()
-            .and_then(|conn| get_match(&conn, game_id).ok().flatten());
-        if let Some(record) = record
+        if let Some(record) = self.current_record(live)
             && let Ok(view) = build_now(&self.db, &record)
         {
             self.emitter.emit("now", &json(&view));
         }
+    }
+
+    /// Ekran „Koniec gry”: wysyłany od nowa po każdej zmianie (np. po zapisaniu statystyk).
+    fn emit_postgame(&self, live: &Live<S>) {
+        if let Some(record) = self.current_record(live)
+            && let Ok(view) = build_postgame(&self.db, &record)
+        {
+            self.emitter.emit("postgame", &json(&view));
+        }
+    }
+
+    /// Zapisany mecz, którego dotyczy bieżący ekran.
+    fn current_record(&self, live: &Live<S>) -> Option<MatchRecord> {
+        let game_id = live.machine.current_game()?;
+        self.db
+            .lock()
+            .ok()
+            .and_then(|conn| get_match(&conn, game_id).ok().flatten())
     }
 }
 

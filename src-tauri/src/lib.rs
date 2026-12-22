@@ -95,6 +95,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_app_state,
             commands::get_now,
+            commands::get_postgame,
             commands::hide_window,
             commands::quit,
             commands::open_history,

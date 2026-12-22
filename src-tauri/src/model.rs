@@ -189,6 +189,40 @@ pub struct NowPlayer {
     pub recent_matches: Vec<MatchLine>,
 }
 
+/// Ekran „Koniec gry”: zakończony mecz i notatki do graczy z tego meczu.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostgameView {
+    pub game_id: i64,
+    pub queue_name: String,
+    /// `None`, dopóki statystyki nie są dostępne.
+    pub owner_win: Option<bool>,
+    pub duration_s: Option<i64>,
+    pub me: PostgamePlayer,
+    /// Sojusznicy, potem przeciwnicy; bez użytkownika.
+    pub players: Vec<PostgamePlayer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostgamePlayer {
+    pub puuid: String,
+    pub game_name: String,
+    pub tag_line: String,
+    pub champion_id: i64,
+    pub is_ally: bool,
+    /// `None` w meczu-szkieletcie.
+    pub kills: Option<i32>,
+    pub deaths: Option<i32>,
+    pub assists: Option<i32>,
+    /// Wspólne mecze łącznie z tym.
+    pub matches_after: u32,
+    /// Notatka z tego meczu.
+    pub note: Option<NoteRecord>,
+    /// Notatki o graczu z wcześniejszych meczów.
+    pub older_notes_count: u32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
