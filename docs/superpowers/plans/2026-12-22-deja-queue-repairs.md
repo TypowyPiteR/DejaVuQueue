@@ -1057,6 +1057,20 @@ Poprawka do zadania 8c: karty mają wysokość z treści, więc karta „Ty” j
 
 - [ ] **Step 5: Commit** — `git add -A && git commit -m "fix: equal player cards and taller cells in the game screens"`
 
+### Task 8e: Wyśrodkowanie plakietek i znacznika „Demo” (zgłoszenie 5, pkt 6)
+
+**Files:**
+- Modify: `src/styles/cards.css`, `src/styles/now.css`, `src/styles/base.css`, `src/styles/history.css`
+
+**Interfaces:**
+- Produces (CSS contract, measured live with `measure-badges.js` and `measure-values.js`, ink of the letters without diacritics): the text in a chip has equal gaps above and below (6 / 6 px), the chip sits in the middle of its cell (8.7 / 8.7 px on Now, 9 / 9 px on Postgame), text-only cells and the `K/D/A` tag are within a quarter of a pixel, the „Demo” badge within a quarter of a pixel; the old optical paddings of the value cells (`.val.duo`, `.val.small.kda`, `.val.small` `padding-top`) — calibrated when the cells were 12 px shorter — are gone.
+
+- [ ] **Step 1: Pomiar „czerwony”** — chips on the Now cards: text 0.7 px high in the chip, chip 1.3 px low in its cell; „2 / 6” values 1.8 px high; „Demo” text 1.4 px high.
+- [ ] **Step 2: Implementacja** — chips (`:is(.now, .post) .chip`, `.history .chip`): `inline-flex`, centred, fixed height (22 px cards, 26 px History), `line-height: 1`, `padding: 0 8px 1px`; `.val.small` without the old `padding-top`; `.val.small:not(:has(.chip))` gets `padding-bottom: 1px`; the `K/D/A` tag as an inline-flex box of 14 px with `line-height: 1`; `.val.duo` and `.val.small.kda` without their paddings; `.dqdemo` an inline-flex box of 18 px with `line-height: 1`.
+- [ ] **Step 3: Pomiar „zielony”** — the values above on Now, Postgame and History.
+- [ ] **Step 4: [pełny zestaw]**
+- [ ] **Step 5: Commit** — `git add -A && git commit -m "fix: centre badge text and badges in their cells"`
+
 ### Task 11: Sprawdzenie interfejsu na żywo
 
 **Files:** none (screen only)
