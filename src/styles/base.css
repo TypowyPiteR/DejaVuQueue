@@ -11,7 +11,9 @@
   --card: #16222f;
   --field: #0f1823;
   --text: #e9edf3;
-  /* Najwyższa karta gracza: wyżej okno tylko dodaje miejsce nad i pod blokiem kart */
+  /* Karta gracza: najniższa wysokość (mieści treść karty) i najwyższa — wyżej okno tylko
+     dodaje miejsce nad i pod blokiem kart */
+  --card-min: 144px;
   --card-max: 172px;
 }
 

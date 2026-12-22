@@ -3,6 +3,7 @@
 // haczyk zapisuje, kosz czyści nowy wpis albo usuwa zapisaną notatkę, ołówek edytuje.
 
 import { useEffect, useRef, useState } from "react";
+import type { CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDuration, formatKda, formatMatches, formatOlderNotes } from "../lib/format";
 import { nextFieldIndex } from "../lib/notes";
@@ -233,7 +234,18 @@ export function Postgame({
 
   return (
     <div className="app post">
-      <div className="cols">
+      {/* Blok kart ma górny limit wysokości liczony dla liczby kart w pełniejszej kolumnie. */}
+      <div
+        className="cols"
+        style={
+          {
+            "--cards": Math.max(
+              1 + players.filter((player) => player.isAlly).length,
+              players.filter((player) => !player.isAlly).length,
+            ),
+          } as CSSProperties
+        }
+      >
         <div className="col with">
           <div className="coltitle">{t("common.allies")}</div>
           <div className="pcard" data-testid="note-field-ja">

@@ -1,5 +1,6 @@
 // Ekran „Teraz”: dwie kolumny — „Sojusznicy” i „Przeciwnicy”; w spoczynku ekran stanu.
 
+import type { CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import type { NowPlayer, NowView, Problem } from "../types";
 import { PlayerCard } from "./PlayerCard";
@@ -67,7 +68,10 @@ export function Now({
   return (
     <div className="app now">
       {view && (
-        <div className="cols">
+        <div
+          className="cols"
+          style={{ "--cards": Math.max(allies.length, view.enemies.length) } as CSSProperties}
+        >
           <div className="col with">
             <div className="coltitle">{t("common.allies")}</div>
             <PlayerCard player={view.me} isMe tip={tipFor(false, 0, allies.length)} />
