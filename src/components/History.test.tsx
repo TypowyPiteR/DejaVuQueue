@@ -338,17 +338,17 @@ describe("History", () => {
     expect(row).toHaveAttribute("aria-expanded", "false");
     expect(within(row).getByText("Zwycięstwo")).toBeInTheDocument();
     expect(within(row).getByText("Sojusznik")).toBeInTheDocument();
-    expect(screen.queryByText("Wyposażenie")).toBeNull();
+    expect(screen.queryByText("Obrażenia")).toBeNull();
 
     await user.click(row);
 
-    expect(await screen.findByText("Wyposażenie")).toBeInTheDocument();
+    expect(await screen.findByText("Obrażenia")).toBeInTheDocument();
     expect(matchPlayerDetail).toHaveBeenCalledWith(9, "p1");
     expect(screen.getByRole("button", { name: /14\/5\/9/ })).toHaveAttribute("aria-expanded", "true");
 
     await user.click(screen.getByRole("button", { name: /14\/5\/9/ }));
 
-    await waitFor(() => expect(screen.queryByText("Wyposażenie")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("Obrażenia")).toBeNull());
   });
 
   it("mecz bez statystyk rozwija się do krótkiej informacji w miejscu szczegółów", async () => {

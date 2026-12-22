@@ -149,8 +149,8 @@
       "runes": "Runy",
       "rune": "Runa {{id}}",
       "stat": {
-        "damageDealt": "Zadane obrażenia",
-        "damageTaken": "Otrzymane obrażenia",
+        "damageDealt": "Obrażenia",
+        "damageTaken": "Otrzymane",
         "healing": "Leczenie",
         "gold": "Złoto",
         "firstBlood": "Pierwsza krew"

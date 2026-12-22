@@ -141,8 +141,8 @@
       "runes": "Runes",
       "rune": "Rune {{id}}",
       "stat": {
-        "damageDealt": "Damage dealt",
-        "damageTaken": "Damage taken",
+        "damageDealt": "Damage",
+        "damageTaken": "Taken",
         "healing": "Healing",
         "gold": "Gold",
         "firstBlood": "First blood"
