@@ -184,9 +184,9 @@
   transition: background-color 0.15s ease;
 }
 
-/* Pole po najechaniu jaśnieje, ale zostaje ciemniejsze od najechanej karty (#172534), żeby się z nią nie zlewało. */
+/* Pole po najechaniu jaśnieje o jeden ledwo widoczny krok (tło pola #0f1823) — nie zbliża się do tła karty [zgłoszenie 5, pkt 13] */
 :is(.now, .post) .cell:hover {
-  background: #152231;
+  background: #111a26;
 }
 
 /* Korekta optyczna z pomiaru pikseli: środek narysowanych liter ma pokrywać się ze środkiem pola. */
