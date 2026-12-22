@@ -131,16 +131,6 @@ impl EventStream {
         }
     }
 
-    /// Surowa wiadomość tekstowa — dla sondy `ws_probe`.
-    #[doc(hidden)]
-    pub async fn next_text(&mut self) -> Option<String> {
-        loop {
-            if let Received::Text(text) = self.read().await? {
-                return Some(text);
-            }
-        }
-    }
-
     async fn read(&mut self) -> Option<Received> {
         loop {
             let Some(socket) = self.socket.as_mut() else {
