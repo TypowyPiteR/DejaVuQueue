@@ -60,6 +60,8 @@ fn prepare(mut conn: Connection) -> AppResult<Db> {
 
 /// Zapis i odczyt meczów.
 pub mod matches;
+/// Notatki do graczy.
+pub mod notes;
 /// Lista graczy i karta gracza.
 pub mod players;
 /// Podsumowania wspólnych meczów.
