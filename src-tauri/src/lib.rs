@@ -3,6 +3,7 @@ pub mod config;
 pub mod db;
 pub mod error;
 pub mod lcu;
+pub mod matches;
 pub mod model;
 
 #[tauri::command]

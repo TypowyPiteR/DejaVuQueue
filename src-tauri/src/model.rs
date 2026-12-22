@@ -42,10 +42,14 @@ pub struct MatchRecord {
 }
 
 /// Występ gracza w meczu; pola statystyk są puste w meczu-szkieletcie.
+/// `game_name` i `tag_line` służą do zapisania nazwy gracza w tabeli `player`
+/// (już na starcie gry, zanim jest pełny mecz) — nie są kolumną występu.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MatchPlayerRecord {
     pub puuid: String,
+    pub game_name: Option<String>,
+    pub tag_line: Option<String>,
     pub team: i64,
     pub is_owner: bool,
     pub champion_id: i64,
@@ -81,6 +85,8 @@ mod tests {
     fn player(puuid: &str, is_owner: bool) -> MatchPlayerRecord {
         MatchPlayerRecord {
             puuid: puuid.into(),
+            game_name: Some("Nick".into()),
+            tag_line: Some("TAG".into()),
             team: 100,
             is_owner,
             champion_id: 4,
@@ -157,6 +163,7 @@ mod tests {
                 "assists",
                 "championId",
                 "deaths",
+                "gameName",
                 "isOwner",
                 "kills",
                 "perkPrimaryStyle",
@@ -166,6 +173,7 @@ mod tests {
                 "spell1Id",
                 "spell2Id",
                 "statsJson",
+                "tagLine",
                 "team",
                 "win",
             ]
