@@ -10,6 +10,7 @@ pub mod flow;
 pub mod lcu;
 pub mod matches;
 pub mod model;
+pub mod tray;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -26,12 +27,27 @@ use lcu::finder::{Credentials, find_client};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .setup(|app| {
+    // Tryb demo ma własny katalog danych, czyszczony przy każdym starcie.
+    let demo = demo::enabled();
+    let mut builder = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init());
+    // Drugi egzemplarz aplikacji skupia istniejące okno, a autostart pilnuje wpisu w rejestrze [D9].
+    // Tryb demo może działać obok prawdziwej aplikacji i nie dotyka autostartu użytkownika.
+    if !demo {
+        builder = builder
+            .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+                tray::show_window(app);
+            }))
+            .plugin(tauri_plugin_autostart::init(
+                tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+                Some(vec!["--autostart"]),
+            ));
+    }
+    builder
+        .setup(move |app| {
             let handle = app.handle().clone();
 
-            // Tryb demo ma własny katalog danych, czyszczony przy każdym starcie.
-            let demo = demo::enabled();
             let exe_dir = std::env::current_exe()?
                 .parent()
                 .ok_or("program nie ma katalogu")?
@@ -47,7 +63,7 @@ pub fn run() {
 
             // Ekran pierwszego uruchomienia powstaje w zadaniu 17; do tego czasu
             // aplikacja zachowuje się, jakby konfiguracja była już dokonana.
-            let _ = config::Config::load(&data_dir)?.setup_done;
+            let cfg = config::Config::load(&data_dir)?;
             let db = Arc::new(db::open(&data_dir)?);
             let latest = Arc::new(Latest::default());
             app.manage(latest.clone());
@@ -82,16 +98,41 @@ pub fn run() {
             };
             app.manage(input);
 
+            // Ikona w zasobniku [D10] — bez niej schowane okno nie miałoby jak wrócić.
+            tray::create(
+                &handle,
+                if demo {
+                    "Déjà Queue — demo"
+                } else {
+                    "Déjà Queue"
+                },
+            )?;
+            if !demo {
+                let autostart = tray::PluginAutostart(handle.clone());
+                if let Err(error) = tray::sync_autostart(&cfg, &autostart) {
+                    eprintln!("Autostart: {error}");
+                }
+            }
+
             // Okno pokazuje się samo przy meczu, który będzie zapisany [D10] [D21].
             let show = handle.clone();
-            handle.listen("show-window", move |_| {
-                if let Some(window) = show.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
-                }
-            });
+            handle.listen("show-window", move |_| tray::show_window(&show));
+
+            // Uruchomiona przy logowaniu Windows aplikacja czeka w zasobniku (poza pierwszym
+            // uruchomieniem, które trzeba dokończyć); w pozostałych przypadkach okno widać od razu.
+            let at_login = std::env::args().any(|argument| argument == "--autostart");
+            if !(at_login && cfg.setup_done) {
+                tray::show_window(&handle);
+            }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Krzyżyk i Alt+F4 chowają okno do zasobnika [D8]; aplikacja działa dalej,
+            // a kończy ją „Zakończ” z menu zasobnika.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_app_state,
