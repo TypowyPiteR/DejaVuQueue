@@ -136,7 +136,7 @@ struct Queue {
     map_id: i64,
 }
 
-/// Kolejki widziane u użytkownika (zob. `docs/lcu-notes.md`).
+/// Kolejki widziane u użytkownika.
 const QUEUES: [Queue; 4] = [
     Queue {
         id: 450,
