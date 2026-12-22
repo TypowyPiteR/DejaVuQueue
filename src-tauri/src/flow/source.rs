@@ -7,7 +7,9 @@ use std::pin::Pin;
 use crate::error::AppResult;
 use crate::lcu::finder::Credentials;
 use crate::lcu::http::LcuClient;
-use crate::lcu::raw::{CurrentSummoner, FullMatch, GameflowSession, Summoner};
+use crate::lcu::raw::{
+    CurrentSummoner, FullMatch, GameflowSession, MatchIndex, QueueInfo, Summoner,
+};
 use crate::lcu::ws::{EventStream, LcuEvent, ReconnectPolicy, WS_PHASE_EVENTS};
 
 /// Strumień zmian fazy gry; `None`, gdy strumień się skończył.
@@ -43,6 +45,13 @@ pub trait Source: Send + Sync + Sized + 'static {
     fn summoner(&self, summoner_id: u64) -> impl Future<Output = AppResult<Summoner>> + Send;
 
     fn full_match(&self, game_id: i64) -> impl Future<Output = AppResult<FullMatch>> + Send;
+
+    /// Strona indeksu historii konta — mecze od najnowszego; import i uzupełnianie braków.
+    fn match_index(&self, beg: u32, end: u32)
+    -> impl Future<Output = AppResult<MatchIndex>> + Send;
+
+    /// Kolejki z opisami — nazwa trybu meczu, którego nie widziała sesja.
+    fn queues(&self) -> impl Future<Output = AppResult<Vec<QueueInfo>>> + Send;
 }
 
 /// Prawdziwy klient League: HTTP pod `127.0.0.1` i jego gniazdo zdarzeń.
@@ -100,5 +109,13 @@ impl Source for LiveSource {
 
     async fn full_match(&self, game_id: i64) -> AppResult<FullMatch> {
         self.http.full_match(game_id).await
+    }
+
+    async fn match_index(&self, beg: u32, end: u32) -> AppResult<MatchIndex> {
+        self.http.match_index(beg, end).await
+    }
+
+    async fn queues(&self) -> AppResult<Vec<QueueInfo>> {
+        self.http.queues().await
     }
 }

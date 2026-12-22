@@ -3,6 +3,9 @@
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::db::Db;
+use crate::db::matches::{delete_match, get_match, upsert_full};
+use crate::db::players::count_known;
 use crate::error::{AppError, AppResult};
 use crate::lcu::raw::{CurrentSummoner, FullMatch, GameflowSession, Summoner};
 use crate::model::{MatchPlayerRecord, MatchRecord};
@@ -227,6 +230,63 @@ pub fn merge_full_match(rec: &mut MatchRecord, full: &FullMatch) -> AppResult<()
     rec.stats_fetched = true;
     rec.players = players;
     Ok(())
+}
+
+/// Wynik zapisu pełnego meczu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Saved {
+    /// Mecz zapisany; `new_players` to gracze, których wcześniej nie było w bazie.
+    Match { new_players: u32 },
+    /// Mecz poza zakresem [D17] — sam użytkownik (sami boty, samotny trening) albo TFT;
+    /// nie zostaje w bazie.
+    Filtered,
+}
+
+/// Zapisuje pełny mecz: scala go z istniejącym rekordem (szkieletem) albo tworzy nowy.
+/// `queue_name` uzupełnia nazwę trybu, gdy mecz nie ma jej z sesji.
+pub fn save_full_match(
+    db: &Db,
+    game_id: i64,
+    full: &FullMatch,
+    account_puuid: &str,
+    queue_name: &str,
+) -> AppResult<Saved> {
+    let conn = db.lock()?;
+    let mut record = match get_match(&conn, game_id)? {
+        Some(record) => record,
+        None => MatchRecord {
+            game_id,
+            account_puuid: account_puuid.to_string(),
+            created_at_ms: full.game_creation,
+            duration_s: None,
+            queue_id: full.queue_id,
+            queue_name: queue_name.to_string(),
+            map_id: full.map_id,
+            owner_team: 0,
+            owner_win: None,
+            game_version: None,
+            stats_fetched: false,
+            players: Vec::new(),
+        },
+    };
+    merge_full_match(&mut record, full)?;
+    if record.queue_name.is_empty() {
+        record.queue_name = queue_name.to_string();
+    }
+    if record.map_id == TFT_MAP_ID || !record.players.iter().any(|player| !player.is_owner) {
+        delete_match(&conn, game_id)?;
+        return Ok(Saved::Filtered);
+    }
+    let puuids: Vec<String> = record
+        .players
+        .iter()
+        .map(|player| player.puuid.clone())
+        .collect();
+    let known = count_known(&conn, &puuids)?;
+    upsert_full(&conn, &record)?;
+    Ok(Saved::Match {
+        new_players: (record.players.len() - known) as u32,
+    })
 }
 
 fn win_from(text: &str) -> Option<bool> {
@@ -549,6 +609,35 @@ mod tests {
             ("ARAM: Chaos", 450, None)
         );
         assert_eq!(rec.account_puuid, ME);
+    }
+
+    #[test]
+    fn saving_a_full_match_counts_new_players_and_rejects_a_match_without_people() {
+        let db = crate::db::open_in_memory().unwrap();
+        let players = [
+            player(1, ME, 100, json!({})),
+            player(2, "a", 200, json!({})),
+        ];
+        let full = full_match(vec![team(100, "Win"), team(200, "Fail")], &players);
+
+        assert_eq!(
+            save_full_match(&db, 500, &full, ME, "").unwrap(),
+            Saved::Match { new_players: 2 }
+        );
+        // Drugi zapis tego meczu: obaj gracze już są w bazie.
+        assert_eq!(
+            save_full_match(&db, 500, &full, ME, "").unwrap(),
+            Saved::Match { new_players: 0 }
+        );
+
+        // Samotny mecz z botami nie ma innego człowieka — nie zostaje w bazie.
+        let mut alone = full_match(vec![team(100, "Win")], &[player(1, ME, 100, json!({}))]);
+        alone.game_id = 501;
+        assert_eq!(
+            save_full_match(&db, 501, &alone, ME, "").unwrap(),
+            Saved::Filtered
+        );
+        assert!(!crate::db::matches::has_match(&db.lock().unwrap(), 501).unwrap());
     }
 
     #[test]

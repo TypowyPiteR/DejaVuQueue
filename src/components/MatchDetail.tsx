@@ -111,7 +111,7 @@ export function MatchDetail({ gameId, puuid }: { gameId: number; puuid: string }
           <Tile value={formatNumber(s.totalDamageTaken)} label="Otrzymane" />
           <Tile value={formatNumber(s.damageSelfMitigated)} label="Zablokowane" />
           <Tile value={formatNumber(s.totalHeal)} label="Leczenie" />
-          <Tile value={`${s.timeCCingOthers} s`} label="Unieruchomienie" />
+          <Tile value={`${s.timeCCingOthers} s`} label="Czas CC" />
         </div>
         <div className="mx-t">Ekonomia</div>
         <div className="mts">

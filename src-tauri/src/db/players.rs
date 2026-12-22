@@ -123,6 +123,20 @@ fn list(
     Ok(rows)
 }
 
+/// Ilu z podanych graczy jest już w bazie.
+pub fn count_known(conn: &Connection, puuids: &[String]) -> AppResult<usize> {
+    if puuids.is_empty() {
+        return Ok(0);
+    }
+    let placeholders = vec!["?"; puuids.len()].join(", ");
+    let known: i64 = conn.query_row(
+        &format!("SELECT count(*) FROM player WHERE puuid IN ({placeholders})"),
+        rusqlite::params_from_iter(puuids),
+        |row| row.get(0),
+    )?;
+    Ok(known as usize)
+}
+
 /// Karta gracza: dane, podsumowanie i wspólne mecze od najnowszego.
 pub fn player_page(conn: &Connection, account_puuid: &str, puuid: &str) -> AppResult<PlayerPage> {
     let player = conn
@@ -401,6 +415,28 @@ mod tests {
         );
         assert!(rows.iter().all(|row| row.puuid != OWNER));
         assert_eq!(player_list(&conn, OWNER, 3).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn count_known_counts_only_players_in_the_database() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        upsert_full(
+            &conn,
+            &record(
+                1,
+                1000,
+                Some(true),
+                &[spec(OWNER, 100, true, 1), spec("p1", 200, false, 2)],
+            ),
+        )
+        .unwrap();
+
+        assert_eq!(
+            count_known(&conn, &[OWNER.into(), "p1".into(), "nikt".into()]).unwrap(),
+            2
+        );
+        assert_eq!(count_known(&conn, &[]).unwrap(), 0);
     }
 
     #[test]

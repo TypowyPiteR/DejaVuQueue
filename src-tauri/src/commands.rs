@@ -5,20 +5,23 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
-use tauri::{AppHandle, State, Window};
+use tauri::{AppHandle, Emitter as _, State, Window};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::db::Db;
 use crate::error::{AppError, AppResult, LcuError};
+use crate::flow::source::{LiveSource, Source};
 use crate::flow::state::Input;
 use crate::lcu::assets::{
     AssetCache, AssetKind, ItemMeta, champion_names as cached_champion_names,
 };
 use crate::lcu::finder::find_client;
 use crate::lcu::http::LcuClient;
+use crate::lcu::ws::ReconnectPolicy;
 use crate::model::{
     AppState, MatchPlayerDetail, NoteRecord, NowView, PlayerListRow, PlayerPage, PostgameView,
 };
+use crate::sync::{self, ImportReport, account_of};
 
 /// Ostatnio wysłane stan aplikacji i widoki — komendy oddają je bez czekania na zdarzenie.
 #[derive(Default)]
@@ -147,6 +150,25 @@ pub async fn perk_names(db: State<'_, Arc<Db>>) -> AppResult<BTreeMap<i64, Strin
         .await
         .unwrap_or_default();
     Ok(perks.into_iter().map(|perk| (perk.id, perk.name)).collect())
+}
+
+/// Import historii: `count` najnowszych meczów, których baza nie ma (albo ma bez statystyk);
+/// `None` — wszystkie. Postęp idzie zdarzeniem `import-progress`, wynik zdarzeniem `import-done`.
+#[tauri::command]
+pub async fn run_import(
+    db: State<'_, Arc<Db>>,
+    app: AppHandle,
+    count: Option<u32>,
+) -> AppResult<ImportReport> {
+    let creds = find_client().ok_or(LcuError::NotFound)?;
+    let (source, _) = LiveSource::open(&creds, ReconnectPolicy::default(), false).await?;
+    let account = account_of(&source.current_summoner().await?);
+    let report = sync::import_history(&source, &db, &account, count, &|step| {
+        let _ = app.emit("import-progress", step);
+    })
+    .await?;
+    let _ = app.emit("import-done", report);
+    Ok(report)
 }
 
 /// Klient League do jednorazowych odczytów; `NotFound`, gdy klient nie działa.

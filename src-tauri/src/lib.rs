@@ -10,6 +10,7 @@ pub mod flow;
 pub mod lcu;
 pub mod matches;
 pub mod model;
+pub mod sync;
 pub mod tray;
 
 use std::sync::Arc;
@@ -152,6 +153,7 @@ pub fn run() {
             commands::match_player_detail,
             commands::spell_names,
             commands::perk_names,
+            commands::run_import,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

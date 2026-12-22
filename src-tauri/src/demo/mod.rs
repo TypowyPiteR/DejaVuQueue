@@ -23,7 +23,7 @@ use crate::flow::source::{EventFeed, Source};
 use crate::lcu::finder::Credentials;
 use crate::lcu::raw::{
     CurrentSummoner, FullMatch, GameflowGameData, GameflowSession, Identity, IdentityPlayer,
-    Participant, QueueInfo, Summoner, Team, TeamPlayer,
+    MatchIndex, Participant, QueueInfo, Summoner, Team, TeamPlayer,
 };
 use crate::lcu::ws::{LcuEvent, ReconnectPolicy};
 use crate::matches::{merge_full_match, skeleton_from_session};
@@ -764,6 +764,15 @@ impl Source for DemoSource {
             .get(&game_id)
             .cloned()
             .ok_or_else(|| LcuError::NotFound.into())
+    }
+
+    /// Historia trybu demo jest gotowa od startu — nie ma czego importować.
+    async fn match_index(&self, _beg: u32, _end: u32) -> AppResult<MatchIndex> {
+        Ok(MatchIndex::default())
+    }
+
+    async fn queues(&self) -> AppResult<Vec<QueueInfo>> {
+        Ok(Vec::new())
     }
 }
 

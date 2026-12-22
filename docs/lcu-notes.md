@@ -16,6 +16,18 @@ Stan na 2026-12-22: klient League 16.24 (EUNE), Windows 11. Wszystko poniżej sp
 - Lista meczów jest zagnieżdżona: `{ "games": { "gameCount", "gameIndexBegin", "gameIndexEnd", "games": […] } }`.
   Liczba zwróconych meczów **nie jest** gwarantowana przez `endIndex` (to samo zapytanie `0..5` dało raz 6,
   raz 20 meczów) — stronicować po długości faktycznie zwróconej listy.
+- **Historia ładuje się w kliencie leniwie (sprawdzone na żywo 2026-12-22):** `gameCount` to liczba meczów
+  *strony*, nie konta. Klient mający załadowane 20 meczów dla każdego dalszego zakresu (`begIndex=20`,
+  `begIndex=40`, zakres `0..49`) oddaje **tę samą pierwszą stronę** z `gameIndexBegin = 0` — nie pustą stronę
+  i nie doładowuje dalszych meczów. Ten sam mecz 20 razy bez pauzy między stronami doprowadził do ~26 tys.
+  zapytań w 5 minut, po czym lista w kliencie była pusta (`games: []`) przez kilkanaście minut i wróciła
+  sama. Wniosek dla importu: koniec na pierwszej stronie znanej w całości, powtórzonej (`gameIndexBegin`
+  mniejszy niż proszono albo ten sam pierwszy mecz) albo pustej; przerwa także między zapytaniami o strony;
+  pierwsza strona bywa pusta — kilka prób z przerwą. Starsze mecze niż załadowane w kliencie nie są przez
+  to API dostępne (formy `current-summoner`, `{puuid}` dają to samo; `a1/{accountId}` odpowiada 404).
+  Pomiar importu z przerwą 300 ms: 20 meczów = 23 zapytania (kolejki, 2× strona indeksu, 20 pełnych meczów)
+  w 6,6 s; 166 nowych graczy. Ponowny `run_import(50)` w aplikacji: 0 pobranych, 20 znanych, 62 ms.
+- Kolejki z opisami: `/lol-game-queues/v1/queues` (`id`, `description` w języku klienta, `mapId`).
 - Wpis listy meczów zawiera tylko uczestnika-właściciela; pełne 10 osób daje `/lol-match-history/v1/games/{id}`.
 - `gameDuration` — liczba całkowita sekund; `gameCreation` — milisekundy od epoki; kolejki mają klucz `id`.
 - Boty nie mają `puuid` (puste pole), a w ARAM: Chaos perki są zerami — typy czytają to przez wartości domyślne.

@@ -13,13 +13,14 @@ use tokio::task::JoinHandle;
 use tokio::time::{self, MissedTickBehavior};
 
 use crate::db::Db;
-use crate::db::matches::{delete_match, get_match, upsert_full, upsert_skeleton};
-use crate::error::{AppError, AppResult, LcuError};
+use crate::db::matches::{get_match, upsert_skeleton};
+use crate::error::{AppError, LcuError};
 use crate::lcu::finder::Credentials;
-use crate::lcu::raw::{CurrentSummoner, FullMatch, Summoner};
+use crate::lcu::raw::{CurrentSummoner, Summoner};
 use crate::lcu::ws::{LcuEvent, ReconnectPolicy};
-use crate::matches::{merge_full_match, skeleton_from_session};
+use crate::matches::{Saved, skeleton_from_session};
 use crate::model::{AppState, MatchRecord};
+use crate::sync::{ImportProgress, account_of, backfill_missing};
 
 use super::now::build_now;
 use super::postgame::build_postgame;
@@ -92,6 +93,8 @@ struct Live<S> {
     pending_session: bool,
     last_session_load: Option<Instant>,
     stats_tasks: Vec<StatsTask>,
+    /// Czy uzupełnianie braków właśnie działa w tle (naraz jedno).
+    backfill_running: bool,
 }
 
 struct StatsTask {
@@ -114,6 +117,7 @@ impl<S> Live<S> {
             pending_session: false,
             last_session_load: None,
             stats_tasks: Vec::new(),
+            backfill_running: false,
         }
     }
 }
@@ -275,6 +279,9 @@ impl<S: Source> Supervisor<S> {
 
     /// Podaje wejście automatu i wykonuje jego efekty po kolei.
     async fn apply(&self, live: &mut Live<S>, input: Input) {
+        if matches!(input, Input::BackfillDone) {
+            live.backfill_running = false;
+        }
         for effect in live.machine.step(input) {
             self.perform(live, effect).await;
         }
@@ -330,9 +337,49 @@ impl<S: Source> Supervisor<S> {
                     task.handle.abort();
                 }
             }
-            // Uzupełnianie braków — zadanie 16.
-            Effect::StartBackfill => {}
+            Effect::StartBackfill => self.start_backfill(live),
         }
+    }
+
+    /// Uzupełnianie braków [D15] w tle: najnowsze mecze, których baza nie ma albo ma bez
+    /// statystyk. Naraz działa jedno; po jego końcu ekran idzie od nowa.
+    fn start_backfill(&self, live: &mut Live<S>) {
+        if live.backfill_running {
+            return;
+        }
+        let Some(lcu) = live
+            .lcu
+            .as_ref()
+            .and_then(|source| source.for_background().ok())
+        else {
+            return;
+        };
+        live.backfill_running = true;
+        let db = self.db.clone();
+        let emitter = self.emitter.clone();
+        let input = self.input.clone();
+        let known = live.account.clone();
+        tokio::spawn(async move {
+            let account = match known {
+                Some(current) => account_of(&current),
+                None => match lcu.current_summoner().await {
+                    Ok(current) => account_of(&current),
+                    Err(error) => {
+                        emitter.emit("error", &json(&error.to_string()));
+                        let _ = input.send(Input::BackfillDone);
+                        return;
+                    }
+                },
+            };
+            let reported = backfill_missing(&lcu, &db, &account, &|step: ImportProgress| {
+                emitter.emit("import-progress", &json(&step));
+            })
+            .await;
+            if let Err(error) = reported {
+                emitter.emit("error", &json(&error.to_string()));
+            }
+            let _ = input.send(Input::BackfillDone);
+        });
     }
 
     /// Czyta sesję, poznaje nazwy graczy i podaje sesję automatu.
@@ -495,8 +542,10 @@ pub async fn wait_for_stats_with<S: Source>(
             Err(_) => continue,
         };
         let account = lcu.current_summoner().await.ok();
-        return match save_full_match(db, game_id, &full, account.as_ref()) {
-            Ok(saved) => saved,
+        let account_puuid = account.map_or(String::new(), |summoner| summoner.puuid);
+        return match crate::matches::save_full_match(db, game_id, &full, &account_puuid, "") {
+            Ok(Saved::Match { .. }) => true,
+            Ok(Saved::Filtered) => false,
             Err(error) => {
                 emitter.emit("error", &json(&error.to_string()));
                 false
@@ -514,39 +563,6 @@ pub async fn wait_for_stats<S: Source>(
     emitter: &(dyn Emitter + Send + Sync),
 ) -> bool {
     wait_for_stats_with(lcu, db, game_id, emitter, &Timing::default().stats_delays).await
-}
-
-fn save_full_match(
-    db: &Db,
-    game_id: i64,
-    full: &FullMatch,
-    account: Option<&CurrentSummoner>,
-) -> AppResult<bool> {
-    let conn = db.lock()?;
-    let mut record = match get_match(&conn, game_id)? {
-        Some(record) => record,
-        None => MatchRecord {
-            game_id,
-            account_puuid: account.map_or(String::new(), |account| account.puuid.clone()),
-            created_at_ms: full.game_creation,
-            duration_s: None,
-            queue_id: full.queue_id,
-            queue_name: String::new(),
-            map_id: full.map_id,
-            owner_team: 0,
-            owner_win: None,
-            game_version: None,
-            stats_fetched: false,
-            players: Vec::new(),
-        },
-    };
-    merge_full_match(&mut record, full)?;
-    if !record.players.iter().any(|player| !player.is_owner) {
-        delete_match(&conn, game_id)?;
-        return Ok(false);
-    }
-    upsert_full(&conn, &record)?;
-    Ok(true)
 }
 
 async fn next_event(feed: Option<&mut Box<dyn EventFeed>>) -> Option<LcuEvent> {
