@@ -3,8 +3,13 @@ Development API Key.txt
 .env
 .env.*
 
-# Podgląd makiet z burzy mózgów (pliki lokalne)
+# Dokumenty robocze: podgląd makiet, burza mózgów, projekty i plany superpowers (pliki lokalne)
 .superpowers/
+docs/superpowers/
+
+# Dane aplikacji (baza z meczami, konfiguracja, ikony) — nigdy do repozytorium
+dane/
+dane-demo/
 
 # Zależności i wyniki budowy
 node_modules/
