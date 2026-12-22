@@ -23,6 +23,7 @@ const settings: SettingsView = {
   dataDir: "C:\\Gry\\DejaVuQueue\\dane",
   setupDone: true,
   language: "pl",
+  wakeOnGame: false,
   version: "0.1.0",
 };
 function panel() {
@@ -200,6 +201,16 @@ describe("Settings", () => {
     expect(screen.getByRole("radio", { name: "English" })).toBeChecked();
     await i18n.changeLanguage("pl");
     document.documentElement.lang = "pl";
+  });
+
+  it("wzbudzanie okna jest domyślnie wyłączone, a przełącznik zapisuje zmianę", async () => {
+    render(<Settings onClose={onClose} />);
+    const wake = await screen.findByRole("switch", { name: "Wzbudzanie przy znalezieniu gry" });
+    expect(wake).not.toBeChecked();
+
+    await userEvent.click(wake);
+
+    await waitFor(() => expect(setSettings).toHaveBeenCalledWith({ wakeOnGame: true }));
   });
 
   it("Esc zamyka ustawienia", async () => {

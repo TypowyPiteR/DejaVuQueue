@@ -66,13 +66,14 @@ pub enum Input {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
     ShowView(View),
-    ShowWindow,
     SaveSkeleton(i64),
     LoadSession,
     StartStats(i64),
     StopStats,
     StartBackfill,
     EmitState,
+    /// Nowy mecz do zapisania: okno ma go zasygnalizować tak, jak każe ustawienie wzbudzania.
+    GameFound,
     /// Mecz, który się nie rozpoczął (unik w wyborze postaci): jego szkielet znika z bazy.
     ForgetGame(i64),
 }
@@ -306,7 +307,7 @@ impl Machine {
         let mut effects = vec![
             Effect::SaveSkeleton(game_id),
             Effect::ShowView(View::Now),
-            Effect::ShowWindow,
+            Effect::GameFound,
         ];
         // W wyborze postaci dane się zmieniają — supervisor dociąga sesję ponownie.
         if session.phase == "ChampSelect" {
@@ -396,7 +397,7 @@ mod tests {
         let effects = machine.step(session("ChampSelect", 2));
 
         assert!(effects.contains(&Effect::ShowView(View::Now)));
-        assert!(effects.contains(&Effect::ShowWindow));
+        assert!(effects.contains(&Effect::GameFound));
         assert!(effects.contains(&Effect::SaveSkeleton(2)));
         assert!(effects.contains(&Effect::LoadSession));
         assert_eq!(machine.view(), View::Now);
@@ -580,7 +581,7 @@ mod tests {
 
         assert!(effects.contains(&Effect::SaveSkeleton(7)));
         assert!(effects.contains(&Effect::ShowView(View::Now)));
-        assert!(effects.contains(&Effect::ShowWindow));
+        assert!(effects.contains(&Effect::GameFound));
         assert!(!effects.contains(&Effect::LoadSession));
         // Po meczu ekran „Koniec gry” dotyczy tego właśnie meczu.
         assert!(

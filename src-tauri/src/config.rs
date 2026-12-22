@@ -161,6 +161,8 @@ pub struct Config {
     /// Język interfejsu wybrany w ustawieniach; `None` — język systemu Windows.
     #[serde(deserialize_with = "optional_lang")]
     pub language: Option<Lang>,
+    /// „Wzbudzanie przy znalezieniu gry”: okno samo się pokazuje i dostaje fokus.
+    pub wake_on_game: bool,
 }
 
 impl Default for Config {
@@ -170,6 +172,7 @@ impl Default for Config {
             check_updates: true,
             setup_done: false,
             language: None,
+            wake_on_game: false,
         }
     }
 }
@@ -254,6 +257,21 @@ mod tests {
     }
 
     #[test]
+    fn waking_the_window_is_off_by_default_and_survives_saving() {
+        assert!(!Config::default().wake_on_game);
+        let saved = serde_json::to_string(&Config {
+            wake_on_game: true,
+            ..Config::default()
+        })
+        .unwrap();
+        assert!(saved.contains("\"wakeOnGame\":true"), "{saved}");
+        let loaded: Config = serde_json::from_str(&saved).unwrap();
+        assert!(loaded.wake_on_game);
+        let old: Config = serde_json::from_str("{}").unwrap();
+        assert!(!old.wake_on_game);
+    }
+
+    #[test]
     fn set_then_get_data_dir_roundtrips() {
         let reg = MemReg::default();
 
@@ -297,6 +315,7 @@ mod tests {
                 check_updates: true,
                 setup_done: false,
                 language: None,
+                wake_on_game: false,
             }
         );
 
@@ -305,6 +324,7 @@ mod tests {
             check_updates: true,
             setup_done: true,
             language: Some(Lang::En),
+            wake_on_game: true,
         };
         changed.save(dir.path()).unwrap();
 

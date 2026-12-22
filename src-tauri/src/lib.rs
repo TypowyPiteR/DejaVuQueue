@@ -21,7 +21,7 @@ pub mod tray;
 pub mod update;
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tauri::{Listener, Manager};
@@ -80,6 +80,9 @@ pub fn run() {
             let cfg = config::Config::load(&data_dir)?;
             // Język tekstów rdzenia (zasobnik, okna, komunikaty) — przed pierwszym z nich.
             texts::set_lang(cfg.lang());
+            // Ustawienie wzbudzania okna: wspólne dla ustawień i automatu stanów.
+            let wake = Arc::new(AtomicBool::new(cfg.wake_on_game));
+            app.manage(commands::WakeOnGame(wake.clone()));
             let db = Arc::new(db::open(&data_dir)?);
             let latest = Arc::new(Latest::default());
             app.manage(latest.clone());
@@ -113,6 +116,7 @@ pub fn run() {
                     }),
                     true,
                     true,
+                    wake.clone(),
                 );
                 // Scenariusz startuje po supervisorze: zgłasza mu błąd zapisu przez jego wejście.
                 let player = scenario;
@@ -122,7 +126,14 @@ pub fn run() {
                 });
                 input
             } else {
-                start::<LiveSource>(db, emitter, Arc::new(find_client), false, cfg.setup_done)
+                start::<LiveSource>(
+                    db,
+                    emitter,
+                    Arc::new(find_client),
+                    false,
+                    cfg.setup_done,
+                    wake,
+                )
             };
             app.manage(input);
 
@@ -142,9 +153,12 @@ pub fn run() {
                 }
             }
 
-            // Okno pokazuje się samo przy meczu, który będzie zapisany [D10] [D21].
+            // Okno pokazuje się samo tylko przy włączonym „Wzbudzaniu przy znalezieniu gry”;
+            // w przeciwnym razie mecz tylko mignie przyciskiem okna na pasku zadań [D10] [D21].
             let show = handle.clone();
             handle.listen("show-window", move |_| tray::show_window(&show));
+            let signal = handle.clone();
+            handle.listen("game-found", move |_| tray::signal_window(&signal));
 
             // Uruchomiona przy logowaniu Windows aplikacja czeka w zasobniku (poza pierwszym
             // uruchomieniem, które trzeba dokończyć); w pozostałych przypadkach okno widać od razu.
@@ -217,9 +231,11 @@ fn start<S: Source>(
     creds_source: Arc<dyn Fn() -> Option<Credentials> + Send + Sync>,
     demo: bool,
     setup_done: bool,
+    wake_on_game: Arc<AtomicBool>,
 ) -> ToMachine {
     let supervisor = Supervisor::<S>::with_source(db, emitter)
         .with_setup_done(setup_done)
+        .with_wake_on_game(wake_on_game)
         .in_demo(demo);
     let input = ToMachine(supervisor.input());
     tauri::async_runtime::spawn(async move {

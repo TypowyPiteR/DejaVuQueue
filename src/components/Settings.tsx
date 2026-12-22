@@ -145,6 +145,7 @@ export function Settings({
     autostart?: boolean;
     checkUpdates?: boolean;
     language?: Lang;
+    wakeOnGame?: boolean;
   }) => {
     setError(null);
     try {
@@ -222,6 +223,20 @@ export function Settings({
                 checked={settings?.checkUpdates ?? false}
                 disabled={!settings}
                 onChange={(event) => void change({ checkUpdates: event.target.checked })}
+              />
+              <span />
+            </span>
+          </div>
+          <div className="row">
+            <span>{t("settings.wakeOnGame")}</span>
+            <span className="switch">
+              <input
+                type="checkbox"
+                role="switch"
+                aria-label={t("settings.wakeOnGame")}
+                checked={settings?.wakeOnGame ?? false}
+                disabled={!settings}
+                onChange={(event) => void change({ wakeOnGame: event.target.checked })}
               />
               <span />
             </span>
