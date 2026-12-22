@@ -1,0 +1,233 @@
+//! Model danych przesyłanych między rdzeniem (Rust) a interfejsem (TypeScript).
+
+use serde::{Deserialize, Serialize};
+
+/// Konto, na którym grano — właściciel zapisanych meczów.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Account {
+    pub puuid: String,
+    pub game_name: String,
+    pub tag_line: String,
+    pub last_seen_ms: i64,
+}
+
+/// Gracz, z którym było wspólnego meczu; nazwa z ostatniego spotkania.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Player {
+    pub puuid: String,
+    pub game_name: String,
+    pub tag_line: String,
+    pub first_seen_ms: i64,
+    pub last_seen_ms: i64,
+}
+
+/// Mecz widziany z perspektywy konta właściciela.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchRecord {
+    pub game_id: i64,
+    pub account_puuid: String,
+    pub created_at_ms: i64,
+    pub duration_s: Option<i64>,
+    pub queue_id: i64,
+    pub queue_name: String,
+    pub map_id: i64,
+    pub owner_team: i64,
+    pub owner_win: Option<bool>,
+    pub game_version: Option<String>,
+    pub stats_fetched: bool,
+    pub players: Vec<MatchPlayerRecord>,
+}
+
+/// Występ gracza w meczu; pola statystyk są puste w meczu-szkieletcie.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchPlayerRecord {
+    pub puuid: String,
+    pub team: i64,
+    pub is_owner: bool,
+    pub champion_id: i64,
+    pub kills: Option<i32>,
+    pub deaths: Option<i32>,
+    pub assists: Option<i32>,
+    pub win: Option<bool>,
+    pub spell1_id: Option<i64>,
+    pub spell2_id: Option<i64>,
+    pub perks: Option<[i64; 6]>,
+    pub perk_primary_style: Option<i64>,
+    pub perk_sub_style: Option<i64>,
+    /// Reszta statystyk z meczu (obrażenia, złoto, wizja...) jako JSON.
+    pub stats_json: Option<String>,
+}
+
+/// Notatka do gracza z konkretnego meczu.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteRecord {
+    pub id: i64,
+    pub puuid: String,
+    pub game_id: i64,
+    pub text: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn player(puuid: &str, is_owner: bool) -> MatchPlayerRecord {
+        MatchPlayerRecord {
+            puuid: puuid.into(),
+            team: 100,
+            is_owner,
+            champion_id: 4,
+            kills: Some(2),
+            deaths: Some(0),
+            assists: Some(3),
+            win: Some(true),
+            spell1_id: Some(4),
+            spell2_id: Some(12),
+            perks: Some([1, 2, 3, 4, 5, 6]),
+            perk_primary_style: Some(8100),
+            perk_sub_style: Some(8200),
+            stats_json: Some(r#"{"totalDamageDealtToChampions":123}"#.into()),
+        }
+    }
+
+    /// Nazwy pól w JSON, posortowane — kolejność w obiekcie nie ma znaczenia.
+    fn keys(value: &serde_json::Value) -> Vec<&str> {
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .expect("obiekt JSON")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    #[test]
+    fn match_record_uses_camel_case_keys() {
+        let record = MatchRecord {
+            game_id: 1,
+            account_puuid: "konto".into(),
+            created_at_ms: 2,
+            duration_s: Some(1800),
+            queue_id: 420,
+            queue_name: "Ranked Solo".into(),
+            map_id: 11,
+            owner_team: 100,
+            owner_win: Some(true),
+            game_version: Some("16.24.1".into()),
+            stats_fetched: true,
+            players: vec![player("p", true)],
+        };
+
+        let json = serde_json::to_value(&record).unwrap();
+
+        assert_eq!(
+            keys(&json),
+            [
+                "accountPuuid",
+                "createdAtMs",
+                "durationS",
+                "gameId",
+                "gameVersion",
+                "mapId",
+                "ownerTeam",
+                "ownerWin",
+                "players",
+                "queueId",
+                "queueName",
+                "statsFetched",
+            ]
+        );
+    }
+
+    #[test]
+    fn match_player_record_uses_camel_case_keys() {
+        let json = serde_json::to_value(player("p", false)).unwrap();
+
+        assert_eq!(
+            keys(&json),
+            [
+                "assists",
+                "championId",
+                "deaths",
+                "isOwner",
+                "kills",
+                "perkPrimaryStyle",
+                "perkSubStyle",
+                "perks",
+                "puuid",
+                "spell1Id",
+                "spell2Id",
+                "statsJson",
+                "team",
+                "win",
+            ]
+        );
+    }
+
+    #[test]
+    fn skeleton_without_stats_keeps_none_as_null() {
+        let skeleton = MatchPlayerRecord {
+            kills: None,
+            perks: None,
+            ..player("p", false)
+        };
+
+        let json = serde_json::to_value(&skeleton).unwrap();
+        assert!(json["kills"].is_null());
+        assert!(json["perks"].is_null());
+
+        let back: MatchPlayerRecord = serde_json::from_value(json).unwrap();
+        assert_eq!((back.kills, back.perks), (None, None));
+    }
+
+    #[test]
+    fn records_roundtrip_through_json() {
+        let note = NoteRecord {
+            id: 7,
+            puuid: "p".into(),
+            game_id: 1,
+            text: "gra tylko Yasuo".into(),
+            created_at_ms: 10,
+            updated_at_ms: 20,
+        };
+        assert_eq!(
+            serde_json::from_value::<NoteRecord>(serde_json::to_value(&note).unwrap()).unwrap(),
+            note
+        );
+
+        let account = Account {
+            puuid: "konto".into(),
+            game_name: "Nick".into(),
+            tag_line: "TAG".into(),
+            last_seen_ms: 5,
+        };
+        assert_eq!(
+            serde_json::from_value::<Account>(serde_json::to_value(&account).unwrap()).unwrap(),
+            account
+        );
+
+        let player = Player {
+            puuid: "p".into(),
+            game_name: "Nick".into(),
+            tag_line: "TAG".into(),
+            first_seen_ms: 1,
+            last_seen_ms: 5,
+        };
+        assert_eq!(
+            serde_json::from_value::<Player>(serde_json::to_value(&player).unwrap()).unwrap(),
+            player
+        );
+        assert_eq!(
+            keys(&serde_json::to_value(&player).unwrap()),
+            ["firstSeenMs", "gameName", "lastSeenMs", "puuid", "tagLine"]
+        );
+    }
+}
