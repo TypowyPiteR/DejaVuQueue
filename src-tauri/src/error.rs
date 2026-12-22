@@ -29,6 +29,8 @@ pub enum AppError {
     NotFound(String),
     /// Dane nie przeszły walidacji.
     InvalidData(String),
+    /// Błąd środowiska poza bazą danych i klientem League (np. autostart).
+    System(String),
 }
 
 pub type AppResult<T> = Result<T, AppError>;
@@ -85,6 +87,7 @@ impl fmt::Display for AppError {
             Self::EmptyNote => write!(f, "Notatka jest pusta"),
             Self::NotFound(what) => write!(f, "Nie znaleziono: {what}"),
             Self::InvalidData(msg) => write!(f, "Nieprawidłowe dane: {msg}"),
+            Self::System(msg) => write!(f, "Błąd systemu: {msg}"),
         }
     }
 }
@@ -106,7 +109,7 @@ impl std::error::Error for AppError {
             Self::Io(e) => Some(e),
             Self::Json(e) => Some(e),
             Self::Http(e) => Some(e),
-            Self::EmptyNote | Self::NotFound(_) | Self::InvalidData(_) => None,
+            Self::EmptyNote | Self::NotFound(_) | Self::InvalidData(_) | Self::System(_) => None,
         }
     }
 }
@@ -150,6 +153,10 @@ mod tests {
         assert_eq!(
             AppError::InvalidData("bez puuid".into()).to_string(),
             "Nieprawidłowe dane: bez puuid"
+        );
+        assert_eq!(
+            AppError::System("autostart: odmowa dostępu".into()).to_string(),
+            "Błąd systemu: autostart: odmowa dostępu"
         );
         assert_eq!(
             AppError::Lcu(LcuError::Unauthorized).to_string(),
