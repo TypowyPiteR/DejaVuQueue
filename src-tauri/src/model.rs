@@ -164,6 +164,8 @@ pub struct AppState {
     pub demo: bool,
     /// Problem widoczny dla użytkownika, gdy żaden mecz nie jest na ekranie.
     pub problem: Option<Problem>,
+    /// Mecz bieżącego ekranu; `None`, gdy żadnego nie ma (np. po uniku w wyborze postaci).
+    pub game_id: Option<i64>,
 }
 
 /// Problem zgłaszany w stanie aplikacji: klient niedostępny albo nieudana operacja.

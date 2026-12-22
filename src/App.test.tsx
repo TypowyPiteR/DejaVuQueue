@@ -12,7 +12,7 @@ const openHistory = vi.mocked(api.openHistory);
 const closeHistory = vi.mocked(api.closeHistory);
 const saveNote = vi.mocked(api.saveNote);
 
-const idle: AppState = { clientConnected: true, phase: "Lobby", view: "now", setupDone: true, demo: true, problem: null };
+const idle: AppState = { clientConnected: true, phase: "Lobby", view: "now", setupDone: true, demo: true, problem: null, gameId: null };
 const settings: SettingsView = {
   autostart: true,
   checkUpdates: true,
@@ -141,7 +141,7 @@ describe("App", () => {
     await screen.findByRole("region", { name: "Ustawienia" });
 
     await act(async () => {
-      emit.state({ ...idle, phase: "ChampSelect" });
+      emit.state({ ...idle, phase: "ChampSelect", gameId: 2 });
       emit.now(nowView);
     });
 
@@ -161,6 +161,23 @@ describe("App", () => {
 
     await waitFor(() => expect(saveNote).toHaveBeenCalledWith("p1", 3, "Notatka przed ustawieniami"));
     expect(await screen.findByRole("region", { name: "Ustawienia" })).toBeInTheDocument();
+  });
+
+  it("unik meczu w wyborze postaci zbiera karty z ekranu „Teraz”", async () => {
+    render(<App />);
+    await screen.findByText("Czekam na rozpoczęcie gry");
+    await act(async () => {
+      emit.state({ ...idle, phase: "ChampSelect", gameId: 2 });
+      emit.now(nowView);
+    });
+    expect(screen.getByText("TwojNick#EUNE", { selector: ".name" })).toBeInTheDocument();
+
+    // Rdzeń zapomina mecz: stan bez bieżącego meczu czyści karty, choć żadne nowe „now” nie przyszło.
+    await act(async () => {
+      emit.state({ ...idle, phase: "Lobby", gameId: null });
+    });
+    expect(await screen.findByText("Czekam na rozpoczęcie gry")).toBeInTheDocument();
+    expect(screen.queryByText("TwojNick#EUNE", { selector: ".name" })).toBeNull();
   });
 
   it("„Ustawienia” z zasobnika otwierają zakładkę ustawień", async () => {

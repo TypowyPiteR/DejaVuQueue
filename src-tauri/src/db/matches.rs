@@ -106,6 +106,16 @@ pub fn count_matches(conn: &Connection) -> AppResult<u32> {
     Ok(conn.query_row(r#"SELECT count(*) FROM "match""#, [], |row| row.get(0))?)
 }
 
+/// Usuwa mecz bez statystyk (unik w wyborze postaci). Mecz ze statystykami zostaje;
+/// podaje, czy coś usunięto.
+pub fn delete_unfinished(conn: &Connection, game_id: i64) -> AppResult<bool> {
+    let deleted = conn.execute(
+        r#"DELETE FROM "match" WHERE game_id = ?1 AND stats_fetched = 0"#,
+        [game_id],
+    )?;
+    Ok(deleted > 0)
+}
+
 /// Usuwa mecz; jego występy i notatki znikają razem z nim (klucze obce).
 pub fn delete_match(conn: &Connection, game_id: i64) -> AppResult<()> {
     conn.execute(r#"DELETE FROM "match" WHERE game_id = ?1"#, [game_id])?;
@@ -288,6 +298,21 @@ mod tests {
     use super::*;
     use crate::db::open_in_memory;
     use crate::db::testdata::{OWNER, five_vs_five, five_vs_five_skeleton, record, spec};
+
+    #[test]
+    fn delete_unfinished_removes_only_a_match_without_statistics() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+
+        upsert_skeleton(&conn, &record(1, 1000, None, &five_vs_five_skeleton())).unwrap();
+        upsert_full(&conn, &record(2, 1000, Some(true), &five_vs_five())).unwrap();
+
+        assert!(!delete_unfinished(&conn, 2).unwrap());
+        assert!(has_match(&conn, 2).unwrap());
+        assert!(delete_unfinished(&conn, 1).unwrap());
+        assert!(!has_match(&conn, 1).unwrap());
+        assert!(!delete_unfinished(&conn, 1).unwrap());
+    }
 
     #[test]
     fn skeleton_then_full_yields_one_row_with_stats() {

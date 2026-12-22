@@ -13,7 +13,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{self, MissedTickBehavior};
 
 use crate::db::Db;
-use crate::db::matches::{get_match, upsert_skeleton};
+use crate::db::matches::{delete_unfinished, get_match, upsert_skeleton};
 use crate::error::{AppError, AppResult, LcuError};
 use crate::lcu::finder::Credentials;
 use crate::lcu::raw::{CurrentSummoner, Summoner};
@@ -393,6 +393,13 @@ impl<S: Source> Supervisor<S> {
                 }
             }
             Effect::ShowWindow => self.emitter.emit("show-window", "{}"),
+            Effect::ForgetGame(game_id) => {
+                let forgotten = self
+                    .db
+                    .lock()
+                    .and_then(|conn| delete_unfinished(&conn, game_id));
+                self.note_write(live, forgotten.map(|_| ()));
+            }
             Effect::SaveSkeleton(game_id) => {
                 if let Some(record) = live.skeletons.remove(&game_id) {
                     let saved = self
@@ -577,6 +584,7 @@ impl<S: Source> Supervisor<S> {
             setup_done: live.machine.view() != View::Setup,
             demo: self.demo,
             problem: live.problem.clone(),
+            game_id: live.machine.current_game(),
         };
         self.emitter.emit("app-state", &json(&state));
     }

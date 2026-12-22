@@ -14,6 +14,8 @@ export interface AppState {
   demo: boolean;
   /** Problem widoczny, gdy żaden mecz nie jest na ekranie. */
   problem: Problem | null;
+  /** Mecz bieżącego ekranu; brak, gdy żadnego nie ma (np. po uniku w wyborze postaci). */
+  gameId: number | null;
 }
 
 /** Problem zgłoszony przez rdzeń: klient niedostępny albo nieudana operacja. */

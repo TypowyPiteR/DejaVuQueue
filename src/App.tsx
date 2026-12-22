@@ -69,6 +69,12 @@ export default function App() {
     };
   }, []);
 
+  // Stan bez bieżącego meczu (np. unik w wyborze postaci) zbiera karty, choć rdzeń nie przysyła
+  // nowego widoku „Teraz”.
+  useEffect(() => {
+    if (appState?.gameId === null) setNow(null);
+  }, [appState]);
+
   const view: View = appState?.view ?? "now";
   // Aktywna zakładka: ustawienia, gdy są otwarte; inaczej ta, którą pokazuje rdzeń.
   const tab: Tab = settingsTab && view !== "setup" ? "settings" : view === "history" ? "history" : "game";

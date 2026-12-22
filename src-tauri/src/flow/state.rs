@@ -60,6 +60,8 @@ pub enum Effect {
     StopStats,
     StartBackfill,
     EmitState,
+    /// Mecz, który się nie rozpoczął (unik w wyborze postaci): jego szkielet znika z bazy.
+    ForgetGame(i64),
 }
 
 /// Stan aplikacji między ekranami. Jedna instancja, używana przez supervisor.
@@ -238,9 +240,10 @@ impl Machine {
             _ => {
                 self.phase = Some(phase);
                 if self.view == View::Now && self.current_game.is_some() && !self.game_started {
-                    // Unik w wyborze postaci: ten mecz się nie odbył.
+                    // Unik w wyborze postaci: ten mecz się nie odbył — jego szkielet ma zniknąć z bazy.
+                    let dodged = self.current_game.unwrap_or(0);
                     self.current_game = None;
-                    vec![Effect::EmitState]
+                    vec![Effect::ForgetGame(dodged), Effect::EmitState]
                 } else {
                     Vec::new()
                 }
@@ -537,8 +540,8 @@ mod tests {
 
         let effects = machine.step(Input::Phase("Lobby".into()));
 
-        assert!(show_views(&effects).is_empty());
-        assert!(effects.contains(&Effect::EmitState));
+        // Mecz, który się nie odbył, ma zniknąć z bazy.
+        assert_eq!(effects, [Effect::ForgetGame(1), Effect::EmitState]);
         assert_eq!(machine.current_game(), None);
         assert_eq!(machine.view(), View::Now);
         // Nowy wybór postaci pyta o sesję od nowa.

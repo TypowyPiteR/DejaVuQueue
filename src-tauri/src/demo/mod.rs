@@ -725,10 +725,20 @@ pub async fn play(
     let mut index = 0;
     while games == 0 || index < games {
         index += 1;
-        // Początek cyklu to trasa ekranów stanu [zgłoszenie 6, pkt 18]: czekanie, klient wyłączony,
-        // klient niedostępny, znów połączenie, błąd zapisu. Każdy stan trwa dłużej niż tyk
-        // supervisora, bo ten zauważa klienta dopiero przy swoim tyknięciu.
-        pause(6).await;
+        // Po uniku trasa ekranów stanu [zgłoszenie 6, pkt 18]: klient wyłączony, klient
+        // niedostępny, znów połączenie, błąd zapisu. Każdy stan trwa dłużej niż tyk supervisora,
+        // bo ten zauważa klienta dopiero przy swoim tyknięciu.
+        // Mecz w wyborze postaci, z którego ktoś unika [zgłoszenie 6, pkt 16]: karty pojawiają się
+        // i znikają, szkielet nie zostaje w bazie, a „Teraz” wraca do ekranu stanu.
+        let dodged = plan_game(&mut rng, 5000 + index);
+        demo.start_game(&dodged);
+        for seat in 0..3 {
+            pause(1).await;
+            demo.pick(&dodged, seat);
+        }
+        pause(4).await;
+        demo.set_phase("Lobby");
+        pause(8).await;
         demo.set_running(false);
         pause(10).await;
         demo.set_running(true);
@@ -1020,7 +1030,7 @@ mod tests {
 
         let mut phases = Vec::new();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-        while phases.iter().filter(|phase| *phase == "Lobby").count() < 2
+        while phases.iter().filter(|phase| *phase == "EndOfGame").count() < 2
             && tokio::time::Instant::now() < deadline
         {
             if let Ok(LcuEvent::PhaseChanged(phase)) = feed.recv().await {
