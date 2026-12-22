@@ -170,6 +170,8 @@ async fn import_pages<S: Source>(
             }
             known_page = false;
             match lcu.full_match(game.game_id).await {
+                // Pusta odpowiedź (bez listy graczy) to mecz jeszcze niedostępny.
+                Ok(full) if full.participants.is_empty() => report.failed += 1,
                 Ok(full) => {
                     let queue_name = queues.get(&game.queue_id).map(String::as_str).unwrap_or("");
                     match save_full_match(db, game.game_id, &full, &account.puuid, queue_name) {

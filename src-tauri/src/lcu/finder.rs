@@ -15,7 +15,7 @@ static REMOTING_TOKEN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?:^|[\s"])--remoting-auth-token=([^"\s]+)"#).unwrap());
 
 /// Poświadczenia lokalnego API klienta; token jest tajny i nigdy nie trafia do logów.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Credentials {
     pub port: u16,
     pub token: String,

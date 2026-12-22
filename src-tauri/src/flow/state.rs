@@ -57,6 +57,8 @@ pub enum Input {
     Problem(String),
     OpenHistory,
     CloseHistory,
+    /// Język interfejsu się zmienił: ekrany idą od nowa z tekstami w nowym języku.
+    LanguageChanged,
     /// Pierwsze uruchomienie dokończone.
     SetupCompleted,
     /// Wszystkie dane usunięte — wracamy do pierwszego uruchomienia.
@@ -184,8 +186,11 @@ impl Machine {
                     Vec::new()
                 }
             }
-            Input::OpenHistory => self.show(View::History),
-            Input::CloseHistory => self.show(View::Now),
+            // Ekranu pierwszego uruchomienia nie da się opuścić paskiem okna.
+            Input::OpenHistory if self.view != View::Setup => self.show(View::History),
+            Input::CloseHistory if self.view != View::Setup => self.show(View::Now),
+            Input::OpenHistory | Input::CloseHistory => Vec::new(),
+            Input::LanguageChanged => vec![Effect::EmitState],
             // Pierwsze uruchomienie dokończone [D14]. Gdy już było dokończone, nic się nie zmienia.
             Input::SetupCompleted => {
                 if self.view == View::Setup {
@@ -198,6 +203,8 @@ impl Machine {
             // „Usuń wszystkie dane”: aplikacja wraca do ekranu pierwszego uruchomienia.
             Input::SetupReset => {
                 self.view = View::Setup;
+                // Baza jest pusta: żaden mecz nie jest już bieżący.
+                self.current_game = None;
                 vec![Effect::EmitState]
             }
         }
@@ -240,6 +247,10 @@ impl Machine {
                 match self.current_game {
                     Some(game_id) if self.stats_running != Some(game_id) && !self.stats_done => {
                         self.stats_running = Some(game_id);
+                        // Ekran pierwszego uruchomienia zostaje: statystyki są zbierane w tle.
+                        if self.view == View::Setup {
+                            return vec![Effect::StartStats(game_id)];
+                        }
                         self.view = View::Postgame;
                         vec![
                             Effect::ShowView(View::Postgame),
@@ -253,7 +264,9 @@ impl Machine {
             // Lobby, Matchmaking, ReadyCheck, None — spoczynek [D19].
             _ => {
                 self.phase = Some(phase);
-                if self.view == View::Now && self.current_game.is_some() && !self.game_started {
+                // Także przy otwartej „Historii”: po jej zamknięciu uniknięty mecz nie może być
+                // bieżącym meczem.
+                if self.current_game.is_some() && !self.game_started {
                     // Unik w wyborze postaci: ten mecz się nie odbył — jego szkielet ma zniknąć z bazy.
                     let dodged = self.current_game.unwrap_or(0);
                     self.current_game = None;
@@ -268,6 +281,11 @@ impl Machine {
     fn on_session(&mut self, session: GameflowSession) -> Vec<Effect> {
         // Sesja spoza gry (stare lobby z identyfikatorem poprzedniego meczu) nie rozpoczyna meczu.
         if !is_recorded_game(&session) || !is_in_game_phase(&session.phase) {
+            return Vec::new();
+        }
+        // Odczyt sesji, który zaczął się przed unikiem albo powrotem do lobby, może dojść po nim
+        // z przestarzałą fazą: ostatnia faza maszyny mówi wtedy, że gry nie ma.
+        if !self.phase.as_deref().is_some_and(is_in_game_phase) {
             return Vec::new();
         }
         let game_id = session.game_data.game_id;
@@ -302,13 +320,17 @@ impl Machine {
             "ChampSelect" | "None" | "Lobby" | "Matchmaking" | "ReadyCheck"
         );
         self.phase = Some(session.phase.clone());
-        self.view = View::Now;
 
-        let mut effects = vec![
-            Effect::SaveSkeleton(game_id),
-            Effect::ShowView(View::Now),
-            Effect::GameFound,
-        ];
+        let mut effects = vec![Effect::SaveSkeleton(game_id)];
+        if self.view == View::Setup {
+            // Start aplikacji w trakcie gry: mecz jest zapisywany, ale ekran pierwszego uruchomienia
+            // zostaje aż do jego dokończenia.
+            effects.push(Effect::EmitState);
+        } else {
+            self.view = View::Now;
+            effects.push(Effect::ShowView(View::Now));
+            effects.push(Effect::GameFound);
+        }
         // W wyborze postaci dane się zmieniają — supervisor dociąga sesję ponownie.
         if session.phase == "ChampSelect" {
             effects.push(Effect::LoadSession);
@@ -589,6 +611,85 @@ mod tests {
                 .step(Input::Phase("EndOfGame".into()))
                 .contains(&Effect::StartStats(7))
         );
+    }
+
+    #[test]
+    fn setup_screen_cannot_be_left_by_history_or_settings() {
+        let mut machine = Machine::new(false);
+
+        assert!(machine.step(Input::OpenHistory).is_empty());
+        assert!(machine.step(Input::CloseHistory).is_empty());
+        assert_eq!(machine.view(), View::Setup);
+
+        machine.step(Input::SetupCompleted);
+        assert_eq!(
+            machine.step(Input::OpenHistory),
+            [Effect::ShowView(View::History)]
+        );
+    }
+
+    #[test]
+    fn language_change_refreshes_the_screen_and_setup_reset_forgets_the_game() {
+        let mut machine = in_game();
+
+        assert_eq!(machine.step(Input::LanguageChanged), [Effect::EmitState]);
+
+        machine.step(Input::SetupReset);
+
+        assert_eq!(machine.current_game(), None);
+        assert_eq!(machine.view(), View::Setup);
+    }
+
+    #[test]
+    fn dodge_is_forgotten_also_with_history_open() {
+        let mut machine = in_game();
+        machine.step(Input::OpenHistory);
+        assert_eq!(machine.view(), View::History);
+
+        let effects = machine.step(Input::Phase("Lobby".into()));
+
+        assert!(effects.contains(&Effect::ForgetGame(1)));
+        assert_eq!(machine.current_game(), None);
+        assert_eq!(machine.view(), View::History);
+    }
+
+    #[test]
+    fn stale_champ_select_session_after_a_dodge_is_ignored() {
+        let mut machine = in_game();
+
+        // Odczyt sesji z wyboru postaci dochodzi po zawiadomieniu o uniku.
+        machine.step(Input::Phase("Lobby".into()));
+        let effects = machine.step(session("ChampSelect", 1));
+
+        assert!(effects.is_empty());
+        assert_eq!(machine.current_game(), None);
+        assert_eq!(machine.view(), View::Now);
+    }
+
+    #[test]
+    fn game_during_first_run_keeps_the_setup_screen() {
+        let mut machine = Machine::new(false);
+        assert_eq!(
+            machine.step(Input::Phase("InProgress".into())),
+            [Effect::LoadSession]
+        );
+
+        let effects = machine.step(session("InProgress", 7));
+
+        assert!(effects.contains(&Effect::SaveSkeleton(7)));
+        assert!(!show_views(&effects).contains(&View::Now));
+        assert!(!effects.contains(&Effect::GameFound));
+        assert_eq!(machine.view(), View::Setup);
+        assert_eq!(
+            machine.step(Input::Phase("EndOfGame".into())),
+            [Effect::StartStats(7)]
+        );
+        assert_eq!(machine.view(), View::Setup);
+
+        // Po dokończeniu pierwszego uruchomienia ekran „Koniec gry” zostaje pokazany.
+        machine.step(Input::SetupCompleted);
+        assert_eq!(machine.step(Input::FullMatchSaved(7)), [Effect::EmitState]);
+        assert_eq!(machine.view(), View::Now);
     }
 
     #[test]

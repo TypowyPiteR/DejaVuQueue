@@ -62,6 +62,10 @@ impl Default for Timing {
     }
 }
 
+/// Ile razy z rzędu odczyt sesji może zostać powtórzony, zanim aplikacja przestanie pytać
+/// (klient nie zdążył zaktualizować sesji albo chwilowo nie odpowiada).
+const SESSION_RETRIES: u8 = 6;
+
 /// Kanał, którym komendy interfejsu podają automatu wejścia (np. otwarcie „Historia”).
 pub type InputSender = UnboundedSender<Input>;
 
@@ -108,6 +112,10 @@ struct Live<S> {
     /// Szkielety czekające na wykonanie efektu `SaveSkeleton`.
     skeletons: HashMap<i64, MatchRecord>,
     pending_session: bool,
+    /// Ponowne odczyty sesji z rzędu bez rezultatu (limit [`SESSION_RETRIES`]).
+    session_retries: u8,
+    /// Zmienia się przy każdym wejściu fazy: odczyt sesji rozpoczęty przed zmianą jest przestarzały.
+    phase_epoch: u64,
     last_session_load: Option<Instant>,
     stats_tasks: Vec<StatsTask>,
     /// Czy uzupełnianie braków właśnie działa w tle (naraz jedno).
@@ -134,6 +142,8 @@ impl<S> Live<S> {
             name_misses: HashSet::new(),
             skeletons: HashMap::new(),
             pending_session: false,
+            session_retries: 0,
+            phase_epoch: 0,
             last_session_load: None,
             stats_tasks: Vec::new(),
             backfill_running: false,
@@ -284,7 +294,9 @@ impl<S: Source> Supervisor<S> {
                         }
                     }
                     _ = tick.tick() => {
-                        if creds_source().is_none() {
+                        // Klient zniknął albo zmienił poświadczenia (restart): to połączenie
+                        // jest nieaktualne.
+                        if creds_source() != live.creds {
                             break;
                         }
                         if polling {
@@ -344,6 +356,12 @@ impl<S: Source> Supervisor<S> {
         }
         if matches!(input, Input::BackfillDone) {
             live.backfill_running = false;
+        }
+        if matches!(input, Input::Phase(_)) {
+            // Nowa faza: odczyty sesji rozpoczęte przed nią są przestarzałe, a licznik prób
+            // startuje od nowa.
+            live.phase_epoch += 1;
+            live.session_retries = 0;
         }
         if matches!(
             input,
@@ -478,18 +496,26 @@ impl<S: Source> Supervisor<S> {
                     .await
                     .map(|current| account_of(&current)),
             };
-            // Najpierw koniec uzupełniania, dopiero problem: koniec kasuje zgłoszony wcześniej błąd.
-            let _ = input.send(Input::BackfillDone);
             let reported = match account {
                 Ok(account) => backfill_missing(&lcu, &db, &account, &|_| {})
                     .await
                     .map(|_| ()),
                 Err(error) => Err(error),
             };
+            // Koniec dopiero po zapisie: odświeżenie ekranu ma zobaczyć to, co uzupełnianie
+            // zapisało. Najpierw koniec, dopiero problem: koniec kasuje zgłoszony wcześniej błąd.
+            let _ = input.send(Input::BackfillDone);
             if let Err(error) = reported {
                 let _ = input.send(Input::Problem(error.to_string()));
             }
         });
+    }
+
+    /// Umawia kolejną próbę odczytu sesji przy następnym tyknięciu — najwyżej
+    /// [`SESSION_RETRIES`] razy z rzędu, żeby pytania do klienta nigdy nie szły bez końca.
+    fn retry_later(live: &mut Live<S>) {
+        live.pending_session = live.session_retries < SESSION_RETRIES;
+        live.session_retries += 1;
     }
 
     /// Czyta sesję, poznaje nazwy graczy i podaje sesję automatu.
@@ -497,9 +523,18 @@ impl<S: Source> Supervisor<S> {
         let Some(lcu) = live.lcu.clone() else {
             return;
         };
-        let Ok(session) = lcu.session().await else {
-            return;
+        // Faza może się zmienić w czasie odczytu (np. unik): taka sesja jest przestarzała.
+        let epoch = live.phase_epoch;
+        let session = match lcu.session().await {
+            Ok(session) => session,
+            Err(_) => {
+                Self::retry_later(live);
+                return;
+            }
         };
+        if live.phase_epoch != epoch {
+            return;
+        }
         let game_id = session.game_data.game_id;
 
         // Stare lobby może wskazywać poprzedni mecz — jeśli ma już statystyki, to nie jest nowy mecz.
@@ -510,14 +545,15 @@ impl<S: Source> Supervisor<S> {
             .and_then(|conn| get_match(&conn, game_id).ok().flatten())
             .is_some_and(|record| record.stats_fetched);
         if finished && live.machine.current_game() != Some(game_id) {
-            live.pending_session = true;
+            Self::retry_later(live);
             return;
         }
         // Klient nie zdążył jeszcze zaktualizować sesji — spróbuj przy następnym tyknięciu.
         if !is_in_game_phase(&session.phase) {
-            live.pending_session = true;
+            Self::retry_later(live);
             return;
         }
+        live.session_retries = 0;
 
         if live.names_game != Some(game_id) {
             live.names.clear();
@@ -528,6 +564,9 @@ impl<S: Source> Supervisor<S> {
             live.account = lcu.current_summoner().await.ok();
         }
         let Some(account) = live.account.clone() else {
+            // Chwilowa porażka odczytu konta: spróbuj ponownie, bo bez niej nie ma ani szkieletu,
+            // ani ekranu „Koniec gry”.
+            Self::retry_later(live);
             return;
         };
         let members = session
@@ -651,6 +690,10 @@ pub async fn wait_for_stats_with<S: Source>(
             // Mecz jeszcze nie jest dostępny albo klient chwilowo nie odpowiada.
             Err(_) => continue,
         };
+        // Pusta odpowiedź (bez listy graczy) to mecz jeszcze niedostępny — nie zapis i nie usunięcie.
+        if full.participants.is_empty() {
+            continue;
+        }
         let account = lcu.current_summoner().await.ok();
         let account_puuid = account.map_or(String::new(), |summoner| summoner.puuid);
         return match crate::matches::save_full_match(db, game_id, &full, &account_puuid, "") {

@@ -250,6 +250,11 @@ pub fn save_full_match(
     account_puuid: &str,
     queue_name: &str,
 ) -> AppResult<Saved> {
+    // Odpowiedź bez listy uczestników (mecz jeszcze niedostępny albo uszkodzona) nie może
+    // zastąpić szkieletu ani usunąć meczu z notatkami — wywołujący traktuje ją jako brak danych.
+    if full.participants.is_empty() {
+        return Err(AppError::core("core.error.matchEmpty"));
+    }
     let conn = db.lock()?;
     let mut record = match get_match(&conn, game_id)? {
         Some(record) => record,
@@ -422,6 +427,29 @@ mod tests {
             &HashMap::new(),
         )
         .expect("szkielet")
+    }
+
+    #[test]
+    fn a_full_match_without_participants_changes_nothing() {
+        let db = crate::db::open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        let record = skeleton();
+        crate::db::matches::upsert_skeleton(&conn, &record).unwrap();
+        let players_before = get_match(&conn, record.game_id)
+            .unwrap()
+            .unwrap()
+            .players
+            .len();
+
+        // Odpowiedź klienta bez listy uczestników: ani zapis, ani usunięcie szkieletu.
+        let empty = full_match(vec![], &[]);
+
+        assert!(save_full_match(&db, record.game_id, &empty, ME, "").is_err());
+        let after = get_match(&conn, record.game_id)
+            .unwrap()
+            .expect("szkielet zostaje");
+        assert_eq!(after.players.len(), players_before);
+        assert!(!after.stats_fetched);
     }
 
     #[test]

@@ -183,22 +183,35 @@ impl Config {
         self.language.unwrap_or_else(system_lang)
     }
 
-    /// Brak pliku oznacza ustawienia domyślne; brakujące pola też.
+    /// Brak pliku oznacza ustawienia domyślne; brakujące pola też. Uszkodzony plik (np. po
+    /// przerwaniu zapisu) nie może zatrzymać programu: dostaje nazwę `.broken`, a program
+    /// startuje z ustawieniami domyślnymi.
     pub fn load(data_dir: &Path) -> AppResult<Self> {
         let path = data_dir.join(CONFIG_FILE);
-        match std::fs::read_to_string(&path) {
-            Ok(text) => Ok(serde_json::from_str(&text)?),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e.into()),
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e.into()),
+        };
+        match serde_json::from_str(&text) {
+            Ok(config) => Ok(config),
+            Err(error) => {
+                let broken = data_dir.join(format!("{CONFIG_FILE}.broken"));
+                let _ = std::fs::rename(&path, &broken);
+                eprintln!("Konfiguracja: {error}; plik zachowany jako {CONFIG_FILE}.broken");
+                Ok(Self::default())
+            }
         }
     }
 
+    /// Zapis przez plik tymczasowy w tym samym katalogu: przerwany zapis nie zostawia
+    /// uciętego pliku konfiguracji.
     pub fn save(&self, data_dir: &Path) -> AppResult<()> {
         std::fs::create_dir_all(data_dir)?;
-        std::fs::write(
-            data_dir.join(CONFIG_FILE),
-            serde_json::to_string_pretty(self)?,
-        )?;
+        let text = serde_json::to_string_pretty(self)?;
+        let temporary = data_dir.join(format!("{CONFIG_FILE}.tmp"));
+        std::fs::write(&temporary, &text)?;
+        std::fs::rename(&temporary, data_dir.join(CONFIG_FILE))?;
         Ok(())
     }
 }
@@ -303,6 +316,18 @@ mod tests {
 
         assert!(move_data_dir(source.path(), Path::new("dane-test")).is_err());
         assert!(source.path().join("dejavu-queue.sqlite").exists());
+    }
+
+    #[test]
+    fn a_damaged_config_does_not_stop_the_start() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join(CONFIG_FILE), "{\"autostart\": tru").unwrap();
+
+        let loaded = Config::load(dir.path()).unwrap();
+
+        assert_eq!(loaded, Config::default());
+        assert!(dir.path().join(format!("{CONFIG_FILE}.broken")).exists());
+        assert!(!dir.path().join(CONFIG_FILE).exists());
     }
 
     #[test]

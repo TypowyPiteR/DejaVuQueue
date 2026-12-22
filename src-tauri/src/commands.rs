@@ -28,7 +28,7 @@ use crate::model::{
     RestoreReport, SettingsView,
 };
 use crate::sync::{self, account_of};
-use crate::texts::{Lang, text};
+use crate::texts::{Lang, fill, text};
 use crate::tray;
 use crate::update::{self, PendingUpdate, Progress, ReleaseSource, Stage, Update};
 
@@ -89,6 +89,10 @@ pub fn set_settings(
     if cfg.lang() != was_lang {
         crate::texts::set_lang(cfg.lang());
         tray::set_language(&app);
+        // Ekrany idą od nowa: krótkie nazwy trybów i przykładowe notatki demo są w nowym języku.
+        if let Some(input) = app.try_state::<ToMachine>() {
+            let _ = input.0.send(Input::LanguageChanged);
+        }
         // Przykładowe notatki demo idą za językiem interfejsu, żeby ekrany demo były w jednym języku.
         if crate::demo::enabled()
             && let Some(db) = app.try_state::<Arc<Db>>()
@@ -172,14 +176,21 @@ pub async fn complete_setup(
 
 /// „Usuń wszystkie dane”: czyści bazę, ikony i ustawienia; aplikacja wraca do pierwszego uruchomienia.
 #[tauri::command]
-pub fn delete_all_data(db: State<'_, Arc<Db>>, to_machine: State<'_, ToMachine>) -> AppResult<()> {
+pub fn delete_all_data(
+    app: AppHandle,
+    db: State<'_, Arc<Db>>,
+    to_machine: State<'_, ToMachine>,
+) -> AppResult<()> {
     let dir = config::active_data_dir()?;
     {
         let conn = db.lock()?;
         crate::db::wipe(&conn)?;
     }
     config::remove(&dir.join("ikony"))?;
-    Config::default().save(&dir)?;
+    let cfg = Config::default();
+    cfg.save(&dir)?;
+    // Ustawienia domyślne obowiązują także w działającym programie, nie od następnego startu.
+    apply_config(&app, &cfg)?;
     let _ = to_machine.0.send(Input::SetupReset);
     Ok(())
 }
@@ -222,6 +233,8 @@ pub async fn import_zip(
     if crate::demo::enabled() {
         return Err(AppError::core_invalid("core.error.demoNoRestore"));
     }
+    // Uchwyt do ustawień po imporcie: `app` przechodzi do zamknięcia okna dialogowego.
+    let handle = app.clone();
     let chosen = tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
             .file()
@@ -237,8 +250,12 @@ pub async fn import_zip(
         return Ok(None);
     };
     let report = restore(&db, &zip)?;
+    // Kopia niesie własne ustawienia: język rdzenia, zasobnik i autostart idą za nią.
+    let cfg = Config::load(&config::active_data_dir()?)?;
+    apply_config(&handle, &cfg)?;
     // Baza jest teraz inna: ekrany trzeba pokazać od nowa.
     let _ = to_machine.0.send(Input::BackfillDone);
+    let _ = to_machine.0.send(Input::LanguageChanged);
     Ok(Some(report))
 }
 
@@ -338,7 +355,7 @@ fn restart(app: &AppHandle) {
         let _ = app.emit("update-failed", message);
     };
     let Ok(exe) = std::env::current_exe() else {
-        return failed("nieznany plik programu".into());
+        return failed(text("core.error.unknownProgramFile"));
     };
     let mut command = std::process::Command::new(&exe);
     command
@@ -349,8 +366,9 @@ fn restart(app: &AppHandle) {
     }
     match command.spawn() {
         Ok(_) => app.exit(0),
-        Err(error) => failed(format!(
-            "nie udało się uruchomić nowej wersji: {error}. Uruchom aplikację jeszcze raz."
+        Err(error) => failed(fill(
+            &text("core.error.restartFailed"),
+            &[&error.to_string()],
         )),
     }
 }
@@ -427,6 +445,20 @@ fn settings_view() -> AppResult<SettingsView> {
     })
 }
 
+/// Dopasowuje działający program do zapisanej konfiguracji: język rdzenia i zasobnika,
+/// wzbudzanie okna i autostart (poza trybem demo, który nie dotyka autostartu użytkownika).
+fn apply_config(app: &AppHandle, cfg: &Config) -> AppResult<()> {
+    crate::texts::set_lang(cfg.lang());
+    tray::set_language(app);
+    if let Some(flag) = app.try_state::<WakeOnGame>() {
+        flag.0.store(cfg.wake_on_game, AtomicOrdering::Relaxed);
+    }
+    if !crate::demo::enabled() {
+        tray::sync_autostart(cfg, &tray::PluginAutostart(app.clone()))?;
+    }
+    Ok(())
+}
+
 /// Rzeczy, z których składają się dane aplikacji.
 const DATA_ITEMS: [&str; 3] = [crate::db::DB_FILE, "config.json", "ikony"];
 
@@ -442,11 +474,27 @@ fn relocate(db: &Db, dir: &str) -> AppResult<()> {
     }
     // Blokada trzyma się do przestawienia: w tym czasie nikt nie zapisuje do bazy.
     let mut conn = db.lock()?;
-    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    // Punkt kontrolny dziennika przed kopią: „zajęte” znaczy, że ktoś jeszcze czyta bazę i plik
+    // główny byłby niepełny.
+    let (busy, _, _): (i64, i64, i64) =
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+    if busy != 0 {
+        return Err(AppError::core("core.error.databaseBusy"));
+    }
     config::move_data_dir(&from, &to)?;
     match crate::db::open(&to) {
         Ok(fresh) => {
-            config::set_data_dir(&to)?;
+            if let Err(error) = config::set_data_dir(&to) {
+                // Bez wpisu w rejestrze program szukałby danych w starym miejscu: w nowym
+                // nie może zostać połowa przeniesionych danych.
+                drop(fresh);
+                for name in DATA_ITEMS {
+                    let _ = config::remove(&to.join(name));
+                }
+                return Err(error);
+            }
             *conn = fresh
                 .0
                 .into_inner()

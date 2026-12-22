@@ -17,6 +17,19 @@ const CONFIG: &str = "config.json";
 const VERSION_FILE: &str = "wersja.txt";
 /// Wersja formatu kopii zapisywana przez tę wersję aplikacji — tylko taką import umie czytać.
 const VERSION: &str = "1";
+/// Górny limit małych wpisów kopii (konfiguracja, numer wersji) — większych nie czytamy do pamięci.
+const MAX_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
+/// Górny limit bazy w kopii — znacznie więcej, niż zajmuje historia jednego gracza.
+const MAX_DATABASE_BYTES: u64 = 512 * 1024 * 1024;
+/// Tabele aplikacji, które musi mieć baza z kopii.
+const TABLES: [&str; 6] = [
+    "account",
+    "player",
+    "match",
+    "match_player",
+    "note",
+    "game_data",
+];
 
 /// Zapisuje kopię danych do `dest`: migawkę bazy, konfigurację (jeśli jest) i numer wersji formatu.
 /// Migawka powstaje przez `VACUUM INTO` z osobnego połączenia tylko do odczytu — jest spójna
@@ -66,18 +79,24 @@ pub fn import_zip(zip_path: &Path, data_dir: &Path) -> AppResult<Option<String>>
             &[&version, VERSION],
         ));
     }
-    let config = read_entry(&mut archive, CONFIG)?;
+    // Uszkodzona konfiguracja w kopii nie blokuje importu bazy: zostaje bieżąca.
+    let config = read_entry(&mut archive, CONFIG)?
+        .filter(|bytes| serde_json::from_slice::<crate::config::Config>(bytes).is_ok());
 
     // Baza trafia najpierw do pliku tymczasowego w katalogu danych i jest sprawdzana.
     let extracted = tempfile::Builder::new()
         .prefix("dejavu-queue-import-")
         .tempfile_in(data_dir)?;
-    copy(
+    let copied = copy(
         &mut archive
             .by_name(DATABASE)
-            .map_err(|_| AppError::core_invalid("core.error.backupNoDatabase"))?,
+            .map_err(|_| AppError::core_invalid("core.error.backupNoDatabase"))?
+            .take(MAX_DATABASE_BYTES + 1),
         &mut std::fs::File::create(extracted.path())?,
     )?;
+    if copied > MAX_DATABASE_BYTES {
+        return Err(AppError::core_invalid("core.error.backupDatabaseCorrupt"));
+    }
     check_database(extracted.path())?;
 
     // Dopiero teraz podmieniamy pliki.
@@ -114,11 +133,20 @@ fn read_entry<R: std::io::Read + std::io::Seek>(
     name: &str,
 ) -> AppResult<Option<Vec<u8>>> {
     match archive.by_name(name) {
-        Ok(mut entry) => {
+        Ok(entry) => {
             let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes).map_err(|_| {
-                AppError::core_invalid_args("core.error.backupEntryUnreadable", &[name])
-            })?;
+            entry
+                .take(MAX_ENTRY_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| {
+                    AppError::core_invalid_args("core.error.backupEntryUnreadable", &[name])
+                })?;
+            if bytes.len() as u64 > MAX_ENTRY_BYTES {
+                return Err(AppError::core_invalid_args(
+                    "core.error.backupEntryUnreadable",
+                    &[name],
+                ));
+            }
             Ok(Some(bytes))
         }
         Err(zip::result::ZipError::FileNotFound) => Ok(None),
@@ -142,6 +170,21 @@ fn check_database(path: &Path) -> AppResult<()> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version > crate::db::schema_version() {
         return Err(AppError::core_invalid("core.error.backupFromNewer"));
+    }
+    // Pusty plik albo baza bez tabel aplikacji nie jest kopią tej aplikacji.
+    if version < 1 {
+        return Err(AppError::core_invalid("core.error.backupNotDatabase"));
+    }
+    let placeholders = TABLES.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
+    let found: i64 = conn.query_row(
+        &format!(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ({placeholders})"
+        ),
+        rusqlite::params_from_iter(TABLES),
+        |row| row.get(0),
+    )?;
+    if found != TABLES.len() as i64 {
+        return Err(AppError::core_invalid("core.error.backupNotDatabase"));
     }
     Ok(())
 }
@@ -423,8 +466,14 @@ mod tests {
 
     #[test]
     fn database_check_takes_a_whole_current_database_and_nothing_else() {
+        // Pusty plik i baza bez tabel aplikacji nie są kopią tej aplikacji.
         let empty = tempfile::NamedTempFile::new().unwrap();
-        check_database(empty.path()).unwrap();
+        assert!(check_database(empty.path()).is_err());
+        let hollow = tempfile::NamedTempFile::new().unwrap();
+        let conn = Connection::open(hollow.path()).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        drop(conn);
+        assert!(check_database(hollow.path()).is_err());
         let current = data_folder();
         open(current.path()).unwrap();
         check_database(&db_path(current.path())).unwrap();

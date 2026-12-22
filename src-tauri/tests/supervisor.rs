@@ -174,7 +174,14 @@ fn timing() -> Timing {
 }
 
 async fn start(websocket: bool) -> Harness {
-    let mock = MockLcu::start(base_routes()).await;
+    start_with(websocket, Vec::new()).await
+}
+
+/// Jak [`start`], z dodatkowymi odpowiedziami klienta (np. pełnym meczem do uzupełnienia).
+async fn start_with(websocket: bool, extra: Vec<(String, Vec<u8>)>) -> Harness {
+    let mut routes = base_routes();
+    routes.extend(extra);
+    let mock = MockLcu::start(routes).await;
     mock.set_phase("Lobby").await;
     let creds = Arc::new(Mutex::new(Some(Credentials {
         port: mock.port,
@@ -357,11 +364,21 @@ async fn lobby_with_previous_game_does_not_emit_now_for_old_game() {
     );
     assert!(!has_match(&harness.db.lock().unwrap(), OLD_GAME).unwrap());
 
+    // Ponowne odczyty sesji są liczone (klient, którego sesja nie zgadza się z fazą, nie może
+    // być odpytywany bez końca) — po limicie czekają na następne zawiadomienie o fazie.
+    let before = harness.mock.hit_count(SESSION_PATH);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(
+        harness.mock.hit_count(SESSION_PATH) - before <= 8,
+        "odczyty sesji nie ustają"
+    );
+
     // Dopiero sesja z nowym identyfikatorem meczu pokazuje „Teraz”.
     harness
         .mock
         .set(SESSION_PATH, new_game_session("ChampSelect"))
         .await;
+    harness.mock.set_phase("ChampSelect").await;
     let now = harness
         .events
         .first("now", |now| now["gameId"] == json!(NEW_GAME))
@@ -733,6 +750,74 @@ async fn roster_re_reads_stop_at_the_cap() {
     }
     assert!(last >= 2, "brak ponownych odczytów: {last}");
     assert!(last <= 31, "odczytów sesji ponad limit: {last}");
+    harness.task.abort();
+}
+
+#[tokio::test]
+async fn session_reads_stop_in_the_lobby() {
+    let harness = start(true).await;
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+    harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+
+    // Unik: klient wraca do lobby i jego sesja też mówi „Lobby”.
+    harness.mock.set(SESSION_PATH, lobby_session()).await;
+    harness.mock.set_phase("Lobby").await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let soon = harness.mock.hit_count(SESSION_PATH);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let later = harness.mock.hit_count(SESSION_PATH);
+
+    assert!(later <= soon, "odczyty sesji nie ustają: {soon} -> {later}");
+    harness.task.abort();
+}
+
+/// Sesja lobby po uniku: wskazuje ten sam mecz, ale z fazą „Lobby”.
+fn lobby_session() -> Vec<u8> {
+    new_game_session("Lobby")
+}
+
+#[tokio::test]
+async fn the_screen_is_refreshed_after_the_backfill_has_written() {
+    // Pełny mecz ze starszej historii jest dostępny u klienta: uzupełnianie braków go zapisze.
+    let harness = start_with(
+        true,
+        vec![
+            (
+                "/lol-match-history/v1/products/lol/current-summoner/matches".to_string(),
+                fixture("match-index.json"),
+            ),
+            (
+                format!("/lol-match-history/v1/games/{OLD_GAME}"),
+                full_match_for(OLD_GAME),
+            ),
+        ],
+    )
+    .await;
+    let saved = wait_saved(&harness.db, OLD_GAME, |record| record.stats_fetched).await;
+    assert!(saved.stats_fetched);
+    let refreshes = harness.events.count("app-state");
+
+    // Odświeżenie ekranu po uzupełnieniu przychodzi po zapisie — inaczej ekran „Koniec gry”
+    // pokazywałby szkielet bez statystyk.
+    // Uzupełnianie ma jeszcze pięć starszych meczów do sprawdzenia (po 300 ms przerwy).
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        if harness.events.count("app-state") > refreshes || Instant::now() > deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        harness.events.count("app-state") > refreshes,
+        "brak odświeżenia ekranu po zapisie uzupełnienia"
+    );
     harness.task.abort();
 }
 
