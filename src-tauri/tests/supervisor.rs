@@ -754,6 +754,50 @@ async fn roster_re_reads_stop_at_the_cap() {
 }
 
 #[tokio::test]
+async fn a_server_that_accepts_and_drops_cannot_keep_the_stream_reconnecting_forever() {
+    use dejavu_queue_lib::lcu::ws::EventStream;
+
+    let mock = MockLcu::start(base_routes()).await;
+    let creds = Credentials {
+        port: mock.port,
+        token: mock.token.clone(),
+    };
+    let policy = ReconnectPolicy {
+        initial: Duration::from_millis(5),
+        max: Duration::from_millis(20),
+        max_failures: 2,
+    };
+    let mut stream = EventStream::connect_with_policy(&creds, policy)
+        .await
+        .unwrap();
+    let consumer = tokio::spawn(async move { stream.next().await.is_none() });
+
+    // Serwer przyjmuje i zrywa: strumień ma się skończyć po limicie prób, nie krążyć.
+    let mut drops = 0;
+    for _ in 0..50 {
+        if consumer.is_finished() {
+            break;
+        }
+        if tokio::time::timeout(Duration::from_millis(500), mock.wait_for_socket())
+            .await
+            .is_err()
+        {
+            break;
+        }
+        mock.drop_sockets().await;
+        drops += 1;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+
+    let ended = tokio::time::timeout(Duration::from_secs(3), consumer)
+        .await
+        .expect("strumień nie kończy się")
+        .unwrap();
+    assert!(ended, "strumień kończy się bez zdarzenia");
+    assert!(drops <= 3, "za dużo ponownych połączeń: {drops}");
+}
+
+#[tokio::test]
 async fn session_reads_stop_in_the_lobby() {
     let harness = start(true).await;
     harness

@@ -39,6 +39,7 @@
       "restartFailed": "could not start the new version: {}. Start the app again.",
       "databaseBusy": "the database is being read right now — try again in a moment",
       "matchEmpty": "the client sent a match without a player list",
+      "updateStalled": "the update download stalled — try again",
       "replaceFailed": "failed to replace the program file: {}",
       "updaterConfigMissing": "configuration lacks plugins.updater (pubkey, endpoints)",
       "pendingLockPoisoned": "the pending-update lock was poisoned by an error in another thread",

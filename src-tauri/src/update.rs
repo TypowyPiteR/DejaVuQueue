@@ -142,9 +142,14 @@ pub fn extract_executable(zip_bytes: &[u8], exe_name: &str) -> AppResult<Vec<u8>
     Ok(bytes)
 }
 
+/// Najdłuższe oczekiwanie na kolejną porcję odpowiedzi — bez tego zatrzymane pobieranie
+/// wisłoby w nieskończoność.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+
 fn http() -> AppResult<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
+        .read_timeout(READ_TIMEOUT)
         .build()?)
 }
 
@@ -193,7 +198,13 @@ pub async fn download(
     }
     let total = response.content_length().filter(|total| *total > 0);
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
+    loop {
+        let chunk = tokio::time::timeout(READ_TIMEOUT, response.chunk())
+            .await
+            .map_err(|_| AppError::core("core.error.updateStalled"))??;
+        let Some(chunk) = chunk else {
+            break;
+        };
         bytes.extend_from_slice(&chunk);
         if let Some(total) = total {
             let percent = (bytes.len() as f64 / total as f64 * 100.0).clamp(0.0, 100.0);

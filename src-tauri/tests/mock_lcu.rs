@@ -149,6 +149,15 @@ impl MockLcu {
         }
     }
 
+    /// Zrywa wszystkie podłączone gniazda, ale nadal nasłuchuje — jak klient, który przyjmuje
+    /// połączenie i zaraz je odcina.
+    pub async fn drop_sockets(&self) {
+        let sinks: Vec<WsSink> = std::mem::take(&mut *self.sockets.lock().expect("gniazda"));
+        for sink in sinks {
+            let _ = sink.lock().await.close().await;
+        }
+    }
+
     /// Zamyka gniazda i przestaje nasłuchiwać — jak zakończony klient League.
     pub async fn stop(self) {
         let sinks = self.sockets.lock().expect("gniazda").clone();

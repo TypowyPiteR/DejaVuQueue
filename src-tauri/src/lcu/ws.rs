@@ -142,12 +142,14 @@ impl EventStream {
             };
             match socket.next().await {
                 Some(Ok(Message::Text(text))) => {
+                    // Dopiero dane od klienta dowodzą, że połączenie działa: wtedy licznik prób
+                    // startuje od nowa.
+                    self.failures = 0;
+                    self.backoff = self.policy.initial;
                     return Some(Received::Text(text.to_string()));
                 }
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
                     self.socket = None;
-                    self.failures = 0;
-                    self.backoff = self.policy.initial;
                     return Some(Received::Closed);
                 }
                 Some(Ok(_)) => {}
@@ -155,20 +157,15 @@ impl EventStream {
         }
     }
 
-    /// Odczekuje odstęp i próbuje się połączyć; nieudana próba podwaja odstęp na następny raz.
+    /// Odczekuje odstęp i próbuje się połączyć; każda próba liczy się do limitu — także po
+    /// gnieździe, które zostało przyjęte i zaraz zerwane. Odstęp rośnie do następnej próby.
     async fn reconnect(&mut self) {
+        self.failures += 1;
         sleep(self.backoff).await;
-        match open(&self.creds).await {
-            Ok(socket) => {
-                self.socket = Some(socket);
-                self.failures = 0;
-                self.backoff = self.policy.initial;
-            }
-            Err(_) => {
-                self.failures += 1;
-                self.backoff = self.backoff.saturating_mul(2).min(self.policy.max);
-            }
+        if let Ok(socket) = open(&self.creds).await {
+            self.socket = Some(socket);
         }
+        self.backoff = self.backoff.saturating_mul(2).min(self.policy.max);
     }
 }
 
