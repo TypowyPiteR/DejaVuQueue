@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { AppState, NowView } from "./types";
+import type { AppState, NoteRecord, NowView } from "./types";
 
 export const api = {
   getAppState: () => invoke<AppState | null>("get_app_state"),
@@ -13,6 +13,10 @@ export const api = {
   quit: () => invoke<void>("quit"),
   openHistory: () => invoke<void>("open_history"),
   closeHistory: () => invoke<void>("close_history"),
+  saveNote: (puuid: string, gameId: number, text: string) =>
+    invoke<NoteRecord>("save_note", { puuid, gameId, text }),
+  deleteNote: (puuid: string, gameId: number) =>
+    invoke<boolean>("delete_note", { puuid, gameId }),
 
   minimize: () => getCurrentWindow().minimize(),
   toggleMaximize: () => getCurrentWindow().toggleMaximize(),

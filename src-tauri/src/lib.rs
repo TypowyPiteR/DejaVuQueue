@@ -99,6 +99,8 @@ pub fn run() {
             commands::quit,
             commands::open_history,
             commands::close_history,
+            commands::save_note,
+            commands::delete_note,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

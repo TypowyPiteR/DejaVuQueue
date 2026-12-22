@@ -5,8 +5,10 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, State, Window};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::db::Db;
+use crate::error::AppResult;
 use crate::flow::state::Input;
-use crate::model::{AppState, NowView};
+use crate::model::{AppState, NoteRecord, NowView};
 
 /// Ostatnio wysłane stan aplikacji i widok „Teraz” — komendy oddają je bez czekania na zdarzenie.
 #[derive(Default)]
@@ -47,4 +49,21 @@ pub fn open_history(to_machine: State<'_, ToMachine>) {
 #[tauri::command]
 pub fn close_history(to_machine: State<'_, ToMachine>) {
     let _ = to_machine.0.send(Input::CloseHistory);
+}
+
+#[tauri::command]
+pub fn save_note(
+    db: State<'_, Arc<Db>>,
+    puuid: String,
+    game_id: i64,
+    text: String,
+) -> AppResult<NoteRecord> {
+    let conn = db.lock()?;
+    crate::db::notes::save_note(&conn, &puuid, game_id, &text)
+}
+
+#[tauri::command]
+pub fn delete_note(db: State<'_, Arc<Db>>, puuid: String, game_id: i64) -> AppResult<bool> {
+    let conn = db.lock()?;
+    crate::db::notes::delete_note(&conn, &puuid, game_id)
 }
