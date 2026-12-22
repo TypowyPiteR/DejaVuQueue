@@ -6,9 +6,6 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AppState,
-  ImportCount,
-  ImportProgress,
-  ImportReport,
   ItemMeta,
   MatchPlayerDetail,
   NoteRecord,
@@ -46,12 +43,9 @@ export const api = {
   chooseDataDir: () => invoke<string | null>("choose_data_dir"),
   moveDataDir: (newDir: string) => invoke<SettingsView>("move_data_dir", { newDir }),
   openDataDir: () => invoke<void>("open_data_dir"),
-  /** Koniec pierwszego uruchomienia: folder (`null` — bez zmiany) i liczba meczów do importu. */
-  completeSetup: (dataDir: string | null, importCount: ImportCount) =>
-    invoke<void>("complete_setup", { dataDir, importCount }),
+  /** Koniec pierwszego uruchomienia: folder (`null` — bez zmiany); import historii rusza w tle. */
+  completeSetup: (dataDir: string | null) => invoke<void>("complete_setup", { dataDir }),
   deleteAllData: () => invoke<void>("delete_all_data"),
-  /** Import najnowszych meczów; postęp przychodzi zdarzeniem `import-progress`. */
-  runImport: (count: ImportCount) => invoke<ImportReport>("run_import", { count }),
   /** Zapisuje kopię danych do pliku wybranego w oknie; `null`, gdy okno zamknięto. */
   exportZip: () => invoke<string | null>("export_zip"),
   /** Wczytuje dane z pliku wybranego w oknie; `null`, gdy okno zamknięto. */
@@ -97,8 +91,6 @@ export const api = {
     listen<NowView>("now", (event) => handler(event.payload)),
   onPostgame: (handler: (view: PostgameView) => void): Promise<UnlistenFn> =>
     listen<PostgameView>("postgame", (event) => handler(event.payload)),
-  onImportProgress: (handler: (step: ImportProgress) => void): Promise<UnlistenFn> =>
-    listen<ImportProgress>("import-progress", (event) => handler(event.payload)),
   onOpenSettings: (handler: () => void): Promise<UnlistenFn> =>
     listen<unknown>("open-settings", () => handler()),
   /** Sprawdzanie w tle znalazło nową wersję. */

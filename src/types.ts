@@ -213,27 +213,6 @@ export interface UpdateProgress {
   detail: number | null;
 }
 
-/** Liczba meczów do zaimportowania: `0` — żadnego, `null` — wszystkie. */
-export type ImportCount = number | null;
-
-export interface ImportProgress {
-  /** Ile meczów już pobrano. */
-  done: number;
-  /** Ile meczów zostanie pobrane łącznie (limit albo tyle, ile klient pokazał). */
-  total: number;
-}
-
-export interface ImportReport {
-  /** Pobrane i zapisane mecze (także dokończone szkielety). */
-  fetched: number;
-  skippedExisting: number;
-  /** Mecze poza zakresem [D17]: TFT, trening, sami boty. */
-  skippedFiltered: number;
-  newPlayers: number;
-  /** Mecze, których klient jeszcze nie ma. */
-  failed: number;
-}
-
 /** Wynik wczytania kopii danych z pliku ZIP. */
 export interface RestoreReport {
   matches: number;

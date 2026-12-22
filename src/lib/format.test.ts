@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   formatAgo,
-  formatImportReport,
   formatKda,
   formatMatches,
   formatNotes,
@@ -57,23 +56,6 @@ describe("formatNotes", () => {
     expect(formatNotes(1)).toBe("1 notatka");
     expect(formatNotes(2)).toBe("2 notatki");
     expect(formatNotes(5)).toBe("5 notatek");
-  });
-});
-
-describe("formatImportReport", () => {
-  it("składa wynik importu z części, pomijając zera", () => {
-    expect(
-      formatImportReport({ fetched: 20, skippedExisting: 5, skippedFiltered: 1, newPlayers: 166, failed: 0 }),
-    ).toBe("Pobrano 20 meczów, 166 nowych graczy, 5 już było, 1 pominięty");
-    expect(
-      formatImportReport({ fetched: 1, skippedExisting: 1, skippedFiltered: 2, newPlayers: 1, failed: 3 }),
-    ).toBe("Pobrano 1 mecz, 1 nowy gracz, 1 już był, 2 pominięte, 3 nie udało się pobrać");
-  });
-
-  it("bez nowych meczów mówi to wprost", () => {
-    expect(
-      formatImportReport({ fetched: 0, skippedExisting: 20, skippedFiltered: 0, newPlayers: 0, failed: 0 }),
-    ).toBe("Żadnych nowych meczów, 20 już było");
   });
 });
 

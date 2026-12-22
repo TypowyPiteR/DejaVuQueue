@@ -173,7 +173,6 @@ pub fn run() {
             commands::match_player_detail,
             commands::spell_names,
             commands::perk_names,
-            commands::run_import,
             commands::get_settings,
             commands::set_settings,
             commands::choose_data_dir,

@@ -20,7 +20,7 @@ use crate::lcu::raw::{CurrentSummoner, Summoner};
 use crate::lcu::ws::{LcuEvent, ReconnectPolicy};
 use crate::matches::{Saved, skeleton_from_session};
 use crate::model::{AppState, MatchRecord};
-use crate::sync::{ImportProgress, account_of, backfill_missing};
+use crate::sync::{account_of, backfill_missing};
 
 use super::now::build_now;
 use super::postgame::build_postgame;
@@ -371,10 +371,7 @@ impl<S: Source> Supervisor<S> {
                     }
                 },
             };
-            let reported = backfill_missing(&lcu, &db, &account, &|step: ImportProgress| {
-                emitter.emit("import-progress", &json(&step));
-            })
-            .await;
+            let reported = backfill_missing(&lcu, &db, &account, &|_| {}).await;
             if let Err(error) = reported {
                 emitter.emit("error", &json(&error.to_string()));
             }

@@ -5,16 +5,9 @@ import { useEffect, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api } from "../api";
 import { message } from "../lib/errors";
-import { formatImportReport, formatRestore } from "../lib/format";
-import type { ImportCount, ImportProgress, ImportReport, SettingsView } from "../types";
+import { formatRestore } from "../lib/format";
+import type { SettingsView } from "../types";
 import { IconClose } from "./ui/Icons";
-
-const IMPORT_COUNTS: Array<{ value: ImportCount; label: string }> = [
-  { value: 50, label: "50" },
-  { value: 100, label: "100" },
-  { value: 200, label: "200" },
-  { value: null, label: "Wszystkie" },
-];
 
 /** Foldery synchronizowane w chmurze: dwa komputery naraz mogą uszkodzić bazę. */
 const SYNCED = /onedrive|dropbox|google drive/i;
@@ -32,10 +25,6 @@ export function Settings({
 }) {
   const [settings, setSettings] = useState<SettingsView | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [count, setCount] = useState<ImportCount>(50);
-  const [progress, setProgress] = useState<ImportProgress | null>(null);
-  const [report, setReport] = useState<ImportReport | null>(null);
-  const [importing, setImporting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [moving, setMoving] = useState(false);
   const [copying, setCopying] = useState(false);
@@ -146,45 +135,12 @@ export function Settings({
     };
   }, []);
 
-  // Import w tle (także ten z pierwszego uruchomienia) zgłasza postęp zdarzeniem.
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | null = null;
-    api.onImportProgress((step) => {
-      setProgress(step);
-      setImporting(true);
-    }).then((stop) => {
-      if (disposed) stop();
-      else unlisten = stop;
-    });
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, []);
-
   const change = async (patch: { autostart?: boolean; checkUpdates?: boolean }) => {
     setError(null);
     try {
       setSettings(await api.setSettings(patch));
     } catch (problem) {
       setError(message(problem));
-    }
-  };
-
-  const runImport = async () => {
-    setError(null);
-    setReport(null);
-    setProgress(null);
-    setImporting(true);
-    try {
-      const result = await api.runImport(count);
-      setReport(result);
-    } catch (problem) {
-      setError(message(problem));
-    } finally {
-      setImporting(false);
-      setProgress(null);
     }
   };
 
@@ -250,31 +206,6 @@ export function Settings({
               onChange={(event) => void change({ checkUpdates: event.target.checked })}
             />
             <span />
-          </span>
-        </div>
-
-        <h3>Historia</h3>
-        <div className="counts" role="radiogroup" aria-label="Ile meczów pobrać">
-          {IMPORT_COUNTS.map((option) => (
-            <label key={option.label} className="opt">
-              <input
-                type="radio"
-                name="settings-import-count"
-                value={option.label}
-                checked={count === option.value}
-                onChange={() => setCount(option.value)}
-              />
-              <span>{option.label}</span>
-            </label>
-          ))}
-        </div>
-        <div className="actions">
-          <button type="button" className="btn" disabled={importing} onClick={() => void runImport()}>
-            {importing ? "Pobieranie…" : "Importuj historię"}
-          </button>
-          <span className="status" aria-live="polite">
-            {progress && `Pobrano ${progress.done} z ${progress.total}`}
-            {report && formatImportReport(report)}
           </span>
         </div>
 

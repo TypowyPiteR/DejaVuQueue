@@ -1,6 +1,6 @@
 // Formatowanie tekstów interfejsu po polsku.
 
-import type { ImportReport, RestoreReport } from "../types";
+import type { RestoreReport } from "../types";
 
 type Forms = [one: string, few: string, many: string];
 
@@ -28,24 +28,6 @@ export function formatNotes(count: number): string {
 /** Liczba z tysiącami oddzielonymi spacją niełamiącą: „32 366”. */
 export function formatNumber(value: number): string {
   return String(Math.round(value)).replace(/\B(?=(\d{3})+(?!\d))/g, "\u00a0");
-}
-
-/** Wynik importu historii jednym zdaniem; części z zerem są pomijane. */
-export function formatImportReport(report: ImportReport): string {
-  const parts: string[] = [];
-  if (report.fetched === 0) parts.push("Żadnych nowych meczów");
-  else parts.push(`Pobrano ${formatMatches(report.fetched)}`);
-  if (report.newPlayers > 0) {
-    parts.push(plural(report.newPlayers, ["nowy gracz", "nowych graczy", "nowych graczy"]));
-  }
-  if (report.skippedExisting > 0) {
-    parts.push(plural(report.skippedExisting, ["już był", "już były", "już było"]));
-  }
-  if (report.skippedFiltered > 0) {
-    parts.push(plural(report.skippedFiltered, ["pominięty", "pominięte", "pominiętych"]));
-  }
-  if (report.failed > 0) parts.push(`${report.failed} nie udało się pobrać`);
-  return parts.join(", ");
 }
 
 /** Wynik wczytania kopii danych: ile meczów i pod jaką nazwą została poprzednia baza. */

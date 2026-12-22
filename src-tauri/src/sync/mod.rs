@@ -27,6 +27,8 @@ pub const PAGE: u32 = 20;
 pub const PAUSE: Duration = Duration::from_millis(300);
 /// Ile najnowszych meczów przegląda uzupełnianie braków.
 pub const BACKFILL_MAX: u32 = 40;
+/// Ile najnowszych meczów pobiera pierwsze uruchomienie.
+pub const FIRST_IMPORT: u32 = 20;
 /// Najwięcej stron indeksu w jednym przebiegu — zabezpieczenie przed krążeniem.
 const MAX_PAGES: u32 = 1000;
 /// Ile razy czekać na pierwszą stronę, gdy klient jeszcze nie załadował historii.
