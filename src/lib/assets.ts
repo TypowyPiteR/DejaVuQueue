@@ -3,6 +3,7 @@
 // żeby ta sama ikona nie była żądana dwa razy.
 
 import { api } from "../api";
+import i18n from "../i18n";
 
 export type AssetKind = "champion" | "item" | "spell";
 
@@ -55,19 +56,35 @@ export function championName(id: number): string | null {
   return names?.get(id) ?? null;
 }
 
-/** Ładuje nazwy postaci (raz na działanie aplikacji). */
+/** Ładuje nazwy postaci. Pusta lista (klient League nie działa) nie jest zapamiętywana —
+ * następne zamontowanie spróbuje ponownie. */
 export function loadChampionNames(): Promise<void> {
   if (names) return Promise.resolve();
   namesLoading ??= (async () => {
     try {
-      names = await api.championNames();
+      const loaded = await api.championNames();
+      names = loaded.size > 0 ? loaded : null;
     } catch {
-      names = new Map();
+      names = null;
     }
+    if (names === null) namesLoading = null;
     nameListeners.forEach((listener) => listener());
   })();
   return namesLoading;
 }
+
+/** Czyści nazwy postaci i ładuje je od nowa (zmiana języka interfejsu). */
+export async function invalidateChampionNames(): Promise<void> {
+  names = null;
+  namesLoading = null;
+  await loadChampionNames();
+}
+
+// Nazwy postaci daje klient w swoim języku; po zmianie języka interfejsu są czytane od nowa,
+// żeby rdzeń mógł odpowiedzieć nazwami w nowym języku.
+i18n.on("languageChanged", () => {
+  void invalidateChampionNames();
+});
 
 export function subscribeNames(listener: () => void): () => void {
   nameListeners.add(listener);

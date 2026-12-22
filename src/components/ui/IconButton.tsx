@@ -22,7 +22,6 @@ export function IconButton({
       className={kind}
       data-tip={label}
       aria-label={label}
-      title={label}
       onClick={onClick}
       disabled={disabled}
     >

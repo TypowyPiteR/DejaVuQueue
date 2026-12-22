@@ -133,6 +133,8 @@
 }
 
 /* ---------- Przyciski ---------- */
+/* Podstawa przycisku jest wspólna z przyciskami pól notatek na „Koniec gry” i w „Historia”;
+   warianty (najechanie, niebezpieczny) dotyczą tylko ustawień i pierwszego uruchomienia. */
 
 .btn {
   height: 34px;
@@ -152,7 +154,7 @@
     opacity 0.15s ease;
 }
 
-.btn:hover:not(:disabled) {
+:is(.settings, .setupcard) .btn:hover:not(:disabled) {
   border-color: #34507a;
 }
 
@@ -161,24 +163,24 @@
   cursor: default;
 }
 
-.btn.danger {
+:is(.settings, .setupcard) .btn.danger {
   color: var(--red);
   border-color: rgba(227, 85, 106, 0.55);
   background: transparent;
 }
 
-.btn.danger:hover:not(:disabled) {
+:is(.settings, .setupcard) .btn.danger:hover:not(:disabled) {
   background: rgba(227, 85, 106, 0.14);
   border-color: rgba(227, 85, 106, 0.55);
 }
 
-.btn.danger.confirm {
+:is(.settings, .setupcard) .btn.danger.confirm {
   color: #ffffff;
   border-color: var(--red);
   background: rgba(227, 85, 106, 0.32);
 }
 
-.btn.danger.confirm:hover:not(:disabled) {
+:is(.settings, .setupcard) .btn.danger.confirm:hover:not(:disabled) {
   background: rgba(227, 85, 106, 0.45);
 }
 

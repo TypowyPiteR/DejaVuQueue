@@ -178,6 +178,36 @@ describe("History", () => {
     expect(playerPage).toHaveBeenCalledWith("p1");
   });
 
+  it("po wyszukaniu strona należy do pierwszego gracza z listy wyników", async () => {
+    searchPlayers.mockImplementation(async (query) => (query === "" ? rows : query === "mir" ? [rows[1]] : []));
+    playerPage.mockImplementation(async (puuid) => pageFor(puuid));
+    render(<History saveNote={saveNote} deleteNote={deleteNote} />);
+    await screen.findByRole("button", { name: /KtośInny#123/ });
+    await screen.findAllByText("KtośInny#123");
+
+    await user.type(screen.getByPlaceholderText("Szukaj gracza"), "mir");
+
+    // Panel strony tworzy się od nowa dla każdego gracza, więc szukamy w bieżącym.
+    await waitFor(() => expect(within(detailPanel()).getByText("Mirel#WR")).toBeInTheDocument());
+    expect(within(detailPanel()).queryByText("KtośInny#123")).toBeNull();
+  });
+
+  it("nieudany zapis notatki pokazuje komunikat i zostawia pole z tekstem", async () => {
+    searchPlayers.mockResolvedValue(rows);
+    playerPage.mockResolvedValue(pageFor("p1"));
+    saveNote.mockRejectedValueOnce("Baza jest zajęta");
+    render(<History saveNote={saveNote} deleteNote={deleteNote} />);
+    await user.click(
+      within(await screen.findByTestId("match-9")).getByRole("button", { name: "Dodaj notatkę do tego meczu" }),
+    );
+    await user.type(within(field(9)).getByRole("textbox"), "tekst");
+
+    await user.click(within(field(9)).getByRole("button", { name: "Zapisz" }));
+
+    expect(await within(detailPanel()).findByRole("alert")).toHaveTextContent("Baza jest zajęta");
+    expect(within(field(9)).getByRole("textbox")).toHaveValue("tekst");
+  });
+
   it("kliknięcie wiersza otwiera stronę tego gracza", async () => {
     searchPlayers.mockResolvedValue(rows);
     playerPage.mockImplementation(async (puuid) => pageFor(puuid));

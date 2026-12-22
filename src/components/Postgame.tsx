@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
+import { message } from "../lib/errors";
 import { formatDuration, formatKda, formatMatches, formatOlderNotes } from "../lib/format";
 import { nextFieldIndex } from "../lib/notes";
 import { playerName } from "../lib/players";
@@ -38,7 +39,11 @@ export function Postgame({
   // Pola w trybie edycji istniejącej notatki (złote).
   const [editing, setEditing] = useState<ReadonlySet<string>>(new Set());
   const inputs = useRef(new Map<string, HTMLInputElement>());
+  // Miejsca pól notatek: gdy pole się zamyka, fokus przechodzi na to, co je zastąpiło.
+  const areas = useRef(new Map<string, HTMLDivElement>());
   const focusAfterRender = useRef<string | null>(null);
+  // Nieudany zapis albo usunięcie: komunikat przy polu gracza.
+  const [errors, setErrors] = useState<Map<string, string>>(new Map());
   const report = useRef(onDraftsChange);
   report.current = onDraftsChange;
 
@@ -46,15 +51,23 @@ export function Postgame({
     report.current?.(drafts);
   }, [drafts]);
 
-  // Pole, które pojawiło się po kliknięciu „Edytuj”, dostaje kursor na końcu tekstu.
+  // Pole, które pojawiło się po kliknięciu ramki albo „Edytuj”, dostaje kursor na końcu tekstu;
+  // gdy pole właśnie się zamknęło, fokus wraca na element, który zajął jego miejsce.
   useEffect(() => {
     const puuid = focusAfterRender.current;
     if (!puuid) return;
     const input = inputs.current.get(puuid);
-    input?.focus();
-    input?.setSelectionRange(input.value.length, input.value.length);
+    if (input) {
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    } else {
+      areas.current.get(puuid)?.querySelector<HTMLElement>("button")?.focus();
+    }
     focusAfterRender.current = null;
   }, [editing, notes]);
+
+  const fail = (puuid: string, problem: unknown) =>
+    setErrors((current) => new Map(current).set(puuid, message(problem)));
 
   const setDraft = (puuid: string, text: string) =>
     setDrafts((current) => new Map(current).set(puuid, text));
@@ -82,28 +95,47 @@ export function Postgame({
   };
   const present = players.map((player, index) => (isOpen(player) ? index : -1)).filter((index) => index >= 0);
 
+  // Fokus na pole następnego otwartego gracza; gdy takiego nie ma, po zamknięciu tego pola fokus
+  // wraca na element, który go zastąpi (ramka „Dodaj notatkę” albo ołówek).
   const focusRelative = (index: number, direction: 1 | -1) => {
     const next = nextFieldIndex(index, present, direction);
     if (next !== null) inputs.current.get(players[next].puuid)?.focus();
+    else focusAfterRender.current = players[index].puuid;
   };
 
   const commit = async (puuid: string, text: string) => {
-    const record = await saveNote(puuid, text);
-    setNotes((current) => new Map(current).set(puuid, record));
-    dropDraft(puuid);
-    stopEditing(puuid);
+    try {
+      const record = await saveNote(puuid, text);
+      setErrors((current) => {
+        const next = new Map(current);
+        next.delete(puuid);
+        return next;
+      });
+      setNotes((current) => new Map(current).set(puuid, record));
+      dropDraft(puuid);
+      stopEditing(puuid);
+    } catch (problem) {
+      // Nieudany zapis: komunikat przy polu, a tekst zostaje w polu.
+      fail(puuid, problem);
+    }
   };
 
-  // Kosz: przy edycji usuwa zapisaną notatkę, przy nowym wpisie czyści pole.
+  // Kosz: przy edycji usuwa zapisaną notatkę, przy nowym wpisie zamyka pole.
   const trash = async (player: PostgamePlayer) => {
     if (notes.has(player.puuid)) {
-      await deleteNote(player.puuid);
+      try {
+        await deleteNote(player.puuid);
+      } catch (problem) {
+        fail(player.puuid, problem);
+        return;
+      }
       setNotes((current) => {
         const next = new Map(current);
         next.delete(player.puuid);
         return next;
       });
     }
+    focusAfterRender.current = player.puuid;
     dropDraft(player.puuid);
     stopEditing(player.puuid);
   };
@@ -115,21 +147,24 @@ export function Postgame({
       event.preventDefault();
       const text = input.value;
       if (text.trim() !== "") {
-        void commit(player.puuid, text).then(() => focusRelative(index, 1));
+        focusRelative(index, 1);
+        void commit(player.puuid, text);
       } else {
         // Puste pole się zamyka (wraca ramka), a kursor idzie do następnego otwartego pola.
+        focusRelative(index, 1);
         dropDraft(player.puuid);
         stopEditing(player.puuid);
-        focusRelative(index, 1);
       }
     } else if (event.key === "Escape") {
       // Esc zamyka pole bez zapisu i porzuca tekst.
       event.preventDefault();
+      focusAfterRender.current = player.puuid;
       dropDraft(player.puuid);
       stopEditing(player.puuid);
-      input.blur();
     } else if (event.key === "Tab") {
-      // Tab pomija pole bez zapisu.
+      // Tab przechodzi do pola następnego gracza tylko wtedy, gdy takie jest otwarte;
+      // w przeciwnym razie przeglądarka prowadzi dalej (na „Zapisz”).
+      if (nextFieldIndex(index, present, event.shiftKey ? -1 : 1) === null) return;
       event.preventDefault();
       focusRelative(index, event.shiftKey ? -1 : 1);
     }
@@ -177,8 +212,20 @@ export function Postgame({
   const noteArea = (player: PostgamePlayer, index: number) => {
     const saved = notes.get(player.puuid);
     const area = (content: React.ReactNode) => (
-      <div className="notearea" data-testid={`note-field-${player.puuid}`}>
+      <div
+        className="notearea"
+        data-testid={`note-field-${player.puuid}`}
+        ref={(element) => {
+          if (element) areas.current.set(player.puuid, element);
+          else areas.current.delete(player.puuid);
+        }}
+      >
         {content}
+        {errors.get(player.puuid) !== undefined && (
+          <p className="note-error" role="alert">
+            {errors.get(player.puuid)}
+          </p>
+        )}
       </div>
     );
     if (!saved && !isOpen(player)) {

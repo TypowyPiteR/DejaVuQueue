@@ -171,6 +171,45 @@ describe("Postgame", () => {
     expect(box("p1")).toBeInTheDocument();
   });
 
+  it("Tab w jedynym otwartym polu prowadzi dalej, do „Zapisz”", async () => {
+    setup();
+    await userEvent.click(box("p1"));
+    await userEvent.type(within(field("p1")).getByRole("textbox"), "tekst");
+
+    await userEvent.tab();
+
+    expect(within(field("p1")).getByRole("button", { name: "Zapisz" })).toHaveFocus();
+    await userEvent.tab({ shift: true });
+    expect(within(field("p1")).getByRole("textbox")).toHaveFocus();
+  });
+
+  it("po zamknięciu pola fokus wraca na element, który je zastąpił", async () => {
+    const { saveNote } = setup();
+    await userEvent.click(box("p1"));
+    await userEvent.type(within(field("p1")).getByRole("textbox"), "tekst");
+
+    await userEvent.keyboard("{Enter}");
+
+    expect(await within(field("p1")).findByRole("button", { name: "Edytuj" })).toHaveFocus();
+    expect(saveNote).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(box("p2"));
+    await userEvent.keyboard("{Escape}");
+    expect(box("p2")).toHaveFocus();
+  });
+
+  it("nieudany zapis pokazuje komunikat i zostawia pole z tekstem", async () => {
+    const { saveNote } = setup();
+    saveNote.mockRejectedValueOnce("Baza jest zajęta");
+    await userEvent.click(box("p1"));
+    await userEvent.type(within(field("p1")).getByRole("textbox"), "tekst");
+
+    await userEvent.click(within(field("p1")).getByRole("button", { name: "Zapisz" }));
+
+    expect(await within(field("p1")).findByRole("alert")).toHaveTextContent("Baza jest zajęta");
+    expect(within(field("p1")).getByRole("textbox")).toHaveValue("tekst");
+  });
+
   it("zapisana notatka: edycja w złotym polu, kosz ją usuwa", async () => {
     const { saveNote, deleteNote } = setup();
 

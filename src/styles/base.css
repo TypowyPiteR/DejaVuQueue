@@ -132,6 +132,11 @@ button {
   height: 15px;
 }
 
+/* Linia u dołu zajmuje miejsce także w nieaktywnej zakładce, żeby ikona nie podskakiwała */
+.dqctl.dqtab {
+  border-bottom: 2px solid transparent;
+}
+
 /* Aktywna zakładka: złota ikona i złota linia u dołu */
 .dqctl.dqtab.on {
   color: #e6c57a;

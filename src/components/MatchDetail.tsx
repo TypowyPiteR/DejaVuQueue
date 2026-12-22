@@ -43,8 +43,9 @@ export function MatchDetail({ gameId, puuid }: { gameId: number; puuid: string }
   }, [gameId, puuid]);
 
   if (detail === undefined) {
+    // Wysokość jak wczytany szczegół, żeby wiersz notatki pod nim nie skakał po załadowaniu.
     return (
-      <div className="mx">
+      <div className="mx loading">
         <span className="mx-t">{t("history.loadingDetails")}</span>
       </div>
     );

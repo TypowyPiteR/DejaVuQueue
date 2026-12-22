@@ -96,8 +96,10 @@ export function Settings({
       const restored = await api.importZip();
       if (restored !== null) {
         setBackupNote(formatRestore(restored));
-        // Baza jest teraz inna: ustawienia pochodzą z kopii.
-        setSettings(await api.getSettings());
+        // Baza jest teraz inna: ustawienia pochodzą z kopii — także język.
+        const saved = await api.getSettings();
+        setSettings(saved);
+        if (saved.language !== i18n.language) await applyLanguage(saved.language);
       }
     } catch (problem) {
       setError(message(problem));
@@ -296,7 +298,14 @@ export function Settings({
                 type="button"
                 className="btn danger confirm"
                 onClick={() => {
-                  void api.deleteAllData().then(close, (problem: unknown) => setError(message(problem)));
+                  void api
+                    .deleteAllData()
+                    .then(async () => {
+                      // Ustawienia wracają do domyślnych — także język, jeśli był zmieniony.
+                      const saved = await api.getSettings().catch(() => null);
+                      if (saved && saved.language !== i18n.language) await applyLanguage(saved.language);
+                      close();
+                    }, (problem: unknown) => setError(message(problem)));
                 }}
               >
                 {t("settings.deleteYes")}

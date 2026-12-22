@@ -182,6 +182,103 @@ describe("App", () => {
     expect(screen.queryByText("TwojNick#EUNE", { selector: ".name" })).toBeNull();
   });
 
+  it("ustawienia nie kończą ekranu „Koniec gry”", async () => {
+    getPostgame.mockResolvedValue(postgameView);
+    getAppState.mockResolvedValue({ ...idle, view: "postgame", gameId: 3 });
+    render(<App />);
+    await screen.findByTestId("note-add-p1");
+
+    await userEvent.click(screen.getByRole("button", { name: "Ustawienia" }));
+    expect(await screen.findByRole("region", { name: "Ustawienia" })).toBeInTheDocument();
+    // Zamknięcie historii, której nie było, kończyłoby ekran „Koniec gry”.
+    expect(closeHistory).not.toHaveBeenCalled();
+
+    await userEvent.keyboard("{Escape}");
+
+    expect(screen.queryByRole("region", { name: "Ustawienia" })).toBeNull();
+    expect(await screen.findByTestId("note-add-p1")).toBeInTheDocument();
+  });
+
+  it("po zapisaniu szkicu powrót do „Koniec gry” pokazuje zapisaną notatkę", async () => {
+    getPostgame.mockResolvedValue(postgameView);
+    getAppState.mockResolvedValue({ ...idle, view: "postgame", gameId: 3 });
+    render(<App />);
+    await userEvent.click(await screen.findByTestId("note-add-p1"));
+    await userEvent.type(screen.getByPlaceholderText("Dodaj notatkę do tego meczu"), "Notatka przed ustawieniami");
+    getPostgame.mockResolvedValue({
+      ...postgameView,
+      players: [
+        {
+          ...player("p1", true),
+          note: { id: 5, puuid: "p1", gameId: 3, text: "Notatka przed ustawieniami", createdAtMs: 1, updatedAtMs: 2 },
+        },
+      ],
+    });
+
+    await userEvent.click(screen.getByRole("button", { name: "Ustawienia" }));
+    await waitFor(() => expect(saveNote).toHaveBeenCalledWith("p1", 3, "Notatka przed ustawieniami"));
+    await userEvent.click(screen.getByRole("button", { name: "Gra" }));
+
+    expect(await screen.findByText("📝 „Notatka przed ustawieniami”")).toBeInTheDocument();
+  });
+
+  it("„Historia” otwarta z zasobnika jest widoczna, także gdy były otwarte ustawienia", async () => {
+    render(<App />);
+    await screen.findByText("Czekam na rozpoczęcie gry");
+    await userEvent.click(screen.getByRole("button", { name: "Ustawienia" }));
+    await screen.findByRole("region", { name: "Ustawienia" });
+
+    // Menu zasobnika: rdzeń otwiera historię.
+    await act(async () => {
+      emit.state({ ...idle, view: "history" });
+    });
+
+    expect(await screen.findByPlaceholderText("Szukaj gracza")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Ustawienia" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Historia" })).toHaveClass("on");
+  });
+
+  it("ekranu pierwszego uruchomienia nie da się opuścić paskiem okna", async () => {
+    render(<App />);
+    await screen.findByText("Czekam na rozpoczęcie gry");
+    await act(async () => {
+      emit.state({ ...idle, view: "setup", setupDone: false, gameId: null });
+    });
+
+    await userEvent.click(screen.getByRole("button", { name: "Historia" }));
+    await userEvent.click(screen.getByRole("button", { name: "Ustawienia" }));
+    await act(async () => {
+      emit.settings();
+    });
+
+    expect(openHistory).not.toHaveBeenCalled();
+    expect(closeHistory).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "Ustawienia" })).toBeNull();
+    await act(async () => {
+      emit.state({ ...idle, view: "now" });
+    });
+  });
+
+  it("powrót do pierwszego uruchomienia zbiera karty i ekran „Koniec gry”", async () => {
+    render(<App />);
+    await screen.findByText("Czekam na rozpoczęcie gry");
+    await act(async () => {
+      emit.state({ ...idle, phase: "ChampSelect", gameId: 2 });
+      emit.now(nowView);
+    });
+    expect(screen.getByText("TwojNick#EUNE", { selector: ".name" })).toBeInTheDocument();
+
+    // „Usuń wszystkie dane”: baza jest pusta, rdzeń wraca do pierwszego uruchomienia.
+    await act(async () => {
+      emit.state({ ...idle, view: "setup", setupDone: false, gameId: 2 });
+    });
+
+    expect(screen.queryByText("TwojNick#EUNE", { selector: ".name" })).toBeNull();
+    await act(async () => {
+      emit.state({ ...idle, view: "now" });
+    });
+  });
+
   it("„Ustawienia” z zasobnika otwierają zakładkę ustawień", async () => {
     render(<App />);
     await screen.findByText("Czekam na rozpoczęcie gry");

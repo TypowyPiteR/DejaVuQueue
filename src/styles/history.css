@@ -593,6 +593,12 @@ button.m-row {
   padding-left: 14px;
 }
 
+/* Wczytywanie szczegółów: to samo miejsce co wczytany szczegół */
+.history .mx.loading {
+  min-height: 73px;
+  align-items: center;
+}
+
 .history .mx-t {
   font-size: 10px;
   letter-spacing: 0.1em;
@@ -726,7 +732,19 @@ button.m-row {
   white-space: nowrap;
 }
 
-/* Notatka do meczu: złote pole albo przycisk „+” */
+/* Pusty slot (bez przedmiotu, bez zaklęcia) nie ma dymka — nawet pustego */
+.history .it:not([data-tip])::after {
+  content: none;
+}
+
+/* Nieudany zapis notatki: komunikat nad stroną gracza */
+.history .detail-error {
+  margin: 0 0 10px;
+  color: var(--red);
+  font-size: 12px;
+}
+
+/* Notatka do meczu: złote pole albo ramka „Dodaj notatkę” */
 .history .notearea {
   display: contents;
 }
@@ -1004,7 +1022,7 @@ button.m-row {
     grid-template-columns: auto auto minmax(0, 1fr);
   }
 
-  .history .mx-stats {
+  .history .mx-col.mx-stats {
     grid-column: 1 / -1;
     border-left: 0;
     border-top: 1px solid var(--line);

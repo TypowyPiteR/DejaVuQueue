@@ -54,6 +54,14 @@
   outline: none;
 }
 
+/* Nieudany zapis albo usunięcie: komunikat pod polem gracza */
+.post .note-error {
+  flex: none;
+  margin: 6px 0 0;
+  color: var(--red);
+  font-size: 12px;
+}
+
 /* Pole notatki */
 .post .field {
   flex: none;

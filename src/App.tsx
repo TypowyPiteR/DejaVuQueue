@@ -35,6 +35,8 @@ export default function App() {
   const savedOnScreen = useRef<Map<string, string>>(new Map());
   const latestPostgame = useRef<PostgameView | null>(null);
   latestPostgame.current = postgame;
+  // Widok rdzenia dla słuchaczy zarejestrowanych raz (menu zasobnika).
+  const viewRef = useRef<View>("now");
 
   useEffect(() => {
     let disposed = false;
@@ -52,8 +54,10 @@ export default function App() {
     // „Ustawienia” z menu zasobnika otwierają zakładkę ustawień.
     api
       .onOpenSettings(() => {
-        api.closeHistory();
-        setSettingsTab(true);
+        // Jak kliknięcie zębatki: zamyka historię tylko wtedy, gdy była otwarta, i nic nie robi
+        // na ekranie pierwszego uruchomienia.
+        if (viewRef.current === "history") void api.closeHistory();
+        if (viewRef.current !== "setup") setSettingsTab(true);
       })
       .then(keep);
     // Sprawdzanie w tle znalazło nową wersję: zębatka dostaje znacznik.
@@ -73,9 +77,17 @@ export default function App() {
   // nowego widoku „Teraz”.
   useEffect(() => {
     if (appState?.gameId === null) setNow(null);
+    // Powrót do pierwszego uruchomienia („Usuń wszystkie dane”): rdzeń nie ma już żadnego meczu.
+    if (appState?.view === "setup") {
+      setNow(null);
+      setPostgame(null);
+    }
+    // „Historia” otwarta z menu zasobnika jest widoczna, także gdy były otwarte ustawienia.
+    if (appState?.view === "history") setSettingsTab(false);
   }, [appState]);
 
   const view: View = appState?.view ?? "now";
+  viewRef.current = view;
   // Aktywna zakładka: ustawienia, gdy są otwarte; inaczej ta, którą pokazuje rdzeń.
   const tab: Tab = settingsTab && view !== "setup" ? "settings" : view === "history" ? "history" : "game";
   const screen: Screen = tab === "settings" ? "settings" : view;
@@ -93,9 +105,12 @@ export default function App() {
   const selectTab = (picked: Tab) => {
     // Aktywna zakładka nie przełącza się sama sobą.
     if (picked === tab) return;
-    // Pod ustawieniami i grą nie ma historii: „Gra” i „Ustawienia” zostawiają ją zamkniętą.
+    // Ekranu pierwszego uruchomienia nie da się opuścić paskiem okna.
+    if (view === "setup") return;
+    // Historię zamykają „Gra” i „Ustawienia” tylko wtedy, gdy była otwarta — zamknięcie jej
+    // w innym widoku kończy ekran „Koniec gry”, bo rdzeń wraca wtedy do „Teraz”.
     if (picked === "history") void api.openHistory();
-    else void api.closeHistory();
+    else if (view === "history") void api.closeHistory();
     setSettingsTab(picked === "settings");
   };
 
@@ -110,6 +125,11 @@ export default function App() {
         await Promise.all(
           dirty.map((note) => api.saveNote(note.puuid, note.gameId, note.text).catch(() => null)),
         );
+        if (dirty.length > 0) {
+          // Ekran „Koniec gry” ma po powrocie pokazać zapisane notatki w ich złotych polach.
+          const fresh = await api.getPostgame().catch(() => null);
+          if (!cancelled && fresh) setPostgame(fresh);
+        }
       }
       // To samo dla niezapisanych notatek na ekranie „Historia”.
       await Promise.all(
@@ -127,6 +147,11 @@ export default function App() {
   }, [screen, shown]);
 
   const gameId = postgame?.gameId;
+  // Zapamiętane zapisane teksty dotyczą jednego meczu: w następnym ten sam gracz może chcieć
+  // zapisać ten sam tekst jako nową notatkę.
+  useEffect(() => {
+    savedOnScreen.current.clear();
+  }, [gameId]);
   const saveNote = useCallback(
     async (puuid: string, text: string): Promise<NoteRecord> => {
       const record = await api.saveNote(puuid, gameId ?? 0, text);

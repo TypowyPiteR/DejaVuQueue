@@ -2,6 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api";
+import i18n, { applyLanguage } from "../i18n";
 import type { SettingsView, UpdateProgress } from "../types";
 import { Settings } from "./Settings";
 
@@ -211,6 +212,21 @@ describe("Settings", () => {
     await userEvent.click(wake);
 
     await waitFor(() => expect(setSettings).toHaveBeenCalledWith({ wakeOnGame: true }));
+  });
+
+  it("import kopii w innym języku przełącza interfejs", async () => {
+    importZip.mockResolvedValue({ matches: 20, backupFile: null });
+    getSettings.mockResolvedValueOnce(settings).mockResolvedValue({ ...settings, language: "en" });
+    render(<Settings onClose={onClose} />);
+    await screen.findByRole("switch", { name: "Uruchamiaj przy starcie systemu" });
+
+    await userEvent.click(screen.getByRole("button", { name: "Importuj z pliku ZIP" }));
+
+    expect(await screen.findByRole("switch", { name: "Launch at system startup" })).toBeInTheDocument();
+    expect(i18n.language).toBe("en");
+    await act(async () => {
+      await applyLanguage("pl");
+    });
   });
 
   it("Esc zamyka ustawienia", async () => {

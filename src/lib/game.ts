@@ -1,6 +1,7 @@
 // Nazwy z list klienta League (przedmioty, zaklęcia, runy) — pobierane raz, trzymane w pamięci.
 
 import { api } from "../api";
+import i18n from "../i18n";
 import type { ItemMeta } from "../types";
 
 const itemMeta = new Map<number, ItemMeta | null>();
@@ -26,7 +27,9 @@ export function loadItemMeta(id: number): void {
     .itemMeta(id)
     .catch(() => null)
     .then((meta) => {
-      itemMeta.set(id, meta);
+      // Brak danych (np. klient League nie działa) nie jest zapamiętywany: następne zamontowanie
+      // spróbuje ponownie.
+      if (meta) itemMeta.set(id, meta);
       itemPending.delete(id);
       itemListeners.forEach((listener) => listener());
     });
@@ -52,20 +55,36 @@ export function gameNamesVersion(): number {
   return namesVersion;
 }
 
-/** Ładuje nazwy zaklęć i run (raz na działanie aplikacji). */
+/** Ładuje nazwy zaklęć i run. Pusta lista (klient League nie działa) nie jest zapamiętywana —
+ * następne zamontowanie spróbuje ponownie. */
 export function loadGameNames(): Promise<void> {
   namesLoading ??= (async () => {
     const [spellList, perkList] = await Promise.all([
-      api.spellNames().catch(() => new Map<number, string>()),
-      api.perkNames().catch(() => new Map<number, string>()),
+      api.spellNames().catch(() => null),
+      api.perkNames().catch(() => null),
     ]);
-    spells = spellList;
-    perks = perkList;
+    spells = spellList && spellList.size > 0 ? spellList : null;
+    perks = perkList && perkList.size > 0 ? perkList : null;
+    if (spells === null || perks === null) namesLoading = null;
     namesVersion += 1;
     nameListeners.forEach((listener) => listener());
   })();
   return namesLoading;
 }
+
+/** Czyści zapamiętane nazwy i ładuje je od nowa: po zmianie języka (runy mają nazwy
+ * w języku interfejsu) albo gdy poprzednie wczytanie nie dało nazw. */
+export async function invalidateGameNames(): Promise<void> {
+  namesLoading = null;
+  spells = null;
+  perks = null;
+  await loadGameNames();
+}
+
+// Zmiana języka interfejsu zmienia nazwy run.
+i18n.on("languageChanged", () => {
+  void invalidateGameNames();
+});
 
 export function subscribeGameNames(listener: () => void): () => void {
   nameListeners.add(listener);

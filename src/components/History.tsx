@@ -6,6 +6,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { KeyboardEvent, ReactNode } from "react";
 import { api } from "../api";
+import { message } from "../lib/errors";
 import {
   formatAgo,
   formatDuration,
@@ -80,9 +81,11 @@ export function History({
     };
   }, [searched, limit, short]);
 
-  // Pierwszy gracz listy ma od razu swoją stronę.
+  // Pierwszy gracz listy ma od razu swoją stronę; gracz, którego nie ma już na liście
+  // (np. po wyszukaniu), ustępuje pierwszemu z listy.
   useEffect(() => {
-    if (selected === null && rows.length > 0) setSelected(rows[0].puuid);
+    if (rows.length === 0 || rows.some((row) => row.puuid === selected)) return;
+    setSelected(rows[0].puuid);
   }, [rows, selected]);
 
   const report = (current: MatchDraft[]) => {
@@ -190,6 +193,8 @@ function PlayerPanel({
   const [notesCount, setNotesCount] = useState(0);
   // Otwarte pola notatek: mecz → tekst.
   const [fields, setFields] = useState<Map<number, string>>(new Map());
+  // Nieudany zapis albo usunięcie notatki.
+  const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
   const { t } = useTranslation();
 
@@ -243,10 +248,12 @@ function PlayerPanel({
     try {
       const record = await saveNote(puuid, gameId, text);
       if (!notes.has(gameId)) setNotesCount((count) => count + 1);
+      setError(null);
       setNotes((current) => new Map(current).set(gameId, record));
       closeField(gameId);
-    } catch {
-      // Notatka się nie zapisała — pole zostaje otwarte z tekstem.
+    } catch (problem) {
+      // Nieudany zapis: komunikat nad stroną gracza, pole zostaje otwarte z tekstem.
+      setError(message(problem));
     }
   };
 
@@ -255,7 +262,8 @@ function PlayerPanel({
     if (notes.has(gameId)) {
       try {
         await deleteNote(puuid, gameId);
-      } catch {
+      } catch (problem) {
+        setError(message(problem));
         return;
       }
       setNotes((current) => {
@@ -417,6 +425,11 @@ function PlayerPanel({
 
   return (
     <div className="detail">
+      {error !== null && (
+        <p className="detail-error" role="alert">
+          {error}
+        </p>
+      )}
       <div className="dhead">
         <Portrait championId={portrait} />
         <div className="name">{playerName(page.player)}</div>
