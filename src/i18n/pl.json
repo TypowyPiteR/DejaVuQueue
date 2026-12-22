@@ -40,7 +40,8 @@
         "lastKda": "Statystyki gracza w ostatnim meczu",
         "lastChampion": "Postać i tryb w ostatnim meczu"
       },
-      "loading": "Wczytywanie…"
+      "loading": "Wczytywanie…",
+      "cancel": "Anuluj"
     },
     "notes": {
       "placeholder": "Dodaj notatkę do tego meczu",
@@ -104,7 +105,33 @@
       "restore_few": "Wczytano {{count}} mecze",
       "restore_many": "Wczytano {{count}} meczów",
       "restore_other": "Wczytano {{count}} meczów",
-      "restoreBackup": "Poprzednia baza: {{backup}}"
+      "restoreBackup": "Poprzednia baza: {{backup}}",
+      "group": {
+        "startup": "Uruchamianie",
+        "data": "Dane",
+        "updates": "Aktualizacje"
+      },
+      "autostart": "Uruchamiaj przy starcie systemu",
+      "checkUpdates": "Automatyczne sprawdzanie aktualizacji",
+      "changeFolder": "Zmień…",
+      "moving": "Przenoszenie…",
+      "openFolder": "Otwórz folder",
+      "syncedWarning": "Folder synchronizowany w chmurze — nie uruchamiaj aplikacji na dwóch komputerach naraz.",
+      "exportZip": "Eksportuj do pliku ZIP",
+      "importZip": "Importuj z pliku ZIP",
+      "deleteConfirm": "Usunąć wszystkie mecze, graczy i notatki?",
+      "deleteYes": "Tak, usuń wszystko",
+      "deleteAll": "Usuń wszystkie dane",
+      "version": "Wersja {{version}}",
+      "available": "Dostępna wersja {{version}}",
+      "downloadInstall": "Pobierz i zainstaluj",
+      "upToDate": "Masz najnowszą wersję",
+      "checking": "Sprawdzanie…",
+      "checkNow": "Sprawdź teraz",
+      "connecting": "Łączenie z serwerem aktualizacji…",
+      "downloading": "Pobieranie… {{percent}}%",
+      "installing": "Instalowanie — aplikacja uruchomi się ponownie…",
+      "backupSaved": "Kopię zapisano w: {{path}}"
     },
     "topbar": {
       "game": "Gra",
@@ -119,6 +146,17 @@
       "minimize": "Minimalizuj",
       "maximize": "Maksymalizuj",
       "close": "Zamknij"
+    },
+    "postgame": {
+      "title": "Koniec gry",
+      "placeholder": "Przygotowuję dane meczu…"
+    },
+    "setup": {
+      "dataFolder": "Gdzie trzymać dane?",
+      "chooseFolder": "Wybierz inny folder",
+      "syncedWarning": "Ten folder jest synchronizowany w chmurze. Nie uruchamiaj Déjà Queue na dwóch komputerach naraz — baza z notatkami może się uszkodzić.",
+      "saving": "Zapisywanie…",
+      "start": "Zapisz i zacznij"
     }
   }
 }

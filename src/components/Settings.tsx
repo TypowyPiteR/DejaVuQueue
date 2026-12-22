@@ -2,8 +2,10 @@
 // kopia zapasowa w pliku ZIP, usuwanie) i aktualizacje.
 
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api } from "../api";
+import i18n from "../i18n";
 import { message } from "../lib/errors";
 import { formatRestore } from "../lib/format";
 import type { SettingsView } from "../types";
@@ -23,6 +25,7 @@ export function Settings({
   /** Zgłasza wynik sprawdzenia, żeby pasek okna mógł oznaczyć zębatkę. */
   onUpdateAvailable?: (version: string | null) => void;
 }) {
+  const { t } = useTranslation();
   const [settings, setSettings] = useState<SettingsView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -56,10 +59,10 @@ export function Settings({
   const install = async () => {
     setError(null);
     setUpdating(true);
-    setUpdateStatus("Łączenie z serwerem aktualizacji…");
+    setUpdateStatus(i18n.t("settings.connecting"));
     try {
       await api.installUpdate();
-      setUpdateStatus("Pobieranie… 0%");
+      setUpdateStatus(i18n.t("settings.downloading", { percent: 0 }));
     } catch (problem) {
       setError(message(problem));
       setUpdating(false);
@@ -74,7 +77,7 @@ export function Settings({
     setCopying(true);
     try {
       const path = await api.exportZip();
-      if (path !== null) setBackupNote(`Kopię zapisano w: ${path}`);
+      if (path !== null) setBackupNote(i18n.t("settings.backupSaved", { path }));
     } catch (problem) {
       setError(message(problem));
     } finally {
@@ -115,10 +118,10 @@ export function Settings({
     api.onUpdateProgress((step) => {
       if (step.stage === "downloading") {
         setUpdating(true);
-        setUpdateStatus(`Pobieranie… ${step.detail ?? 0}%`);
+        setUpdateStatus(i18n.t("settings.downloading", { percent: step.detail ?? 0 }));
       } else if (step.stage === "installing") {
         setUpdating(true);
-        setUpdateStatus("Instalowanie — aplikacja uruchomi się ponownie…");
+        setUpdateStatus(i18n.t("settings.installing"));
       } else {
         setChecking(step.stage === "checking");
       }
@@ -175,7 +178,7 @@ export function Settings({
   }, []);
 
   return (
-    <div className="app settings" role="region" aria-label="Ustawienia">
+    <div className="app settings" role="region" aria-label={t("topbar.settings")}>
       <div className="settings-body">
         {error && (
           <p className="error" role="alert">
@@ -184,14 +187,14 @@ export function Settings({
         )}
 
         <section>
-          <h3>Uruchamianie</h3>
+          <h3>{t("settings.group.startup")}</h3>
           <div className="row">
-            <span>Uruchamiaj przy starcie systemu</span>
+            <span>{t("settings.autostart")}</span>
             <span className="switch">
               <input
                 type="checkbox"
                 role="switch"
-                aria-label="Uruchamiaj przy starcie systemu"
+                aria-label={t("settings.autostart")}
                 checked={settings?.autostart ?? false}
                 disabled={!settings}
                 onChange={(event) => void change({ autostart: event.target.checked })}
@@ -200,12 +203,12 @@ export function Settings({
             </span>
           </div>
           <div className="row">
-            <span>Automatyczne sprawdzanie aktualizacji</span>
+            <span>{t("settings.checkUpdates")}</span>
             <span className="switch">
               <input
                 type="checkbox"
                 role="switch"
-                aria-label="Automatyczne sprawdzanie aktualizacji"
+                aria-label={t("settings.checkUpdates")}
                 checked={settings?.checkUpdates ?? false}
                 disabled={!settings}
                 onChange={(event) => void change({ checkUpdates: event.target.checked })}
@@ -216,27 +219,27 @@ export function Settings({
         </section>
 
         <section>
-          <h3>Dane</h3>
+          <h3>{t("settings.group.data")}</h3>
           <div className="dir">
             <code dir="ltr">{settings?.dataDir ?? "…"}</code>
           </div>
           <div className="actions">
             <button type="button" className="btn" disabled={!settings || moving} onClick={() => void changeFolder()}>
-              {moving ? "Przenoszenie…" : "Zmień…"}
+              {moving ? t("settings.moving") : t("settings.changeFolder")}
             </button>
             <button type="button" className="btn" disabled={!settings} onClick={() => void api.openDataDir()}>
-              Otwórz folder
+              {t("settings.openFolder")}
             </button>
           </div>
           {settings && SYNCED.test(settings.dataDir) && (
-            <p className="hint">Folder synchronizowany w chmurze — nie uruchamiaj aplikacji na dwóch komputerach naraz.</p>
+            <p className="hint">{t("settings.syncedWarning")}</p>
           )}
           <div className="actions">
             <button type="button" className="btn" disabled={copying} onClick={() => void exportBackup()}>
-              Eksportuj do pliku ZIP
+              {t("settings.exportZip")}
             </button>
             <button type="button" className="btn" disabled={copying} onClick={() => void importBackup()}>
-              Importuj z pliku ZIP
+              {t("settings.importZip")}
             </button>
             <span className="status" aria-live="polite">
               {backupNote}
@@ -244,7 +247,7 @@ export function Settings({
           </div>
           {confirmDelete ? (
             <div className="actions">
-              <span>Usunąć wszystkie mecze, graczy i notatki?</span>
+              <span>{t("settings.deleteConfirm")}</span>
               <button
                 type="button"
                 className="btn danger confirm"
@@ -252,37 +255,37 @@ export function Settings({
                   void api.deleteAllData().then(close, (problem: unknown) => setError(message(problem)));
                 }}
               >
-                Tak, usuń wszystko
+                {t("settings.deleteYes")}
               </button>
               <button type="button" className="btn" onClick={() => setConfirmDelete(false)}>
-                Anuluj
+                {t("common.cancel")}
               </button>
             </div>
           ) : (
             <div className="actions">
               <button type="button" className="btn danger" onClick={() => setConfirmDelete(true)}>
-                Usuń wszystkie dane
+                {t("settings.deleteAll")}
               </button>
             </div>
           )}
         </section>
 
         <section>
-          <h3>Aktualizacje</h3>
+          <h3>{t("settings.group.updates")}</h3>
           <div className="row">
-            <span>Wersja {settings?.version ?? "…"}</span>
+            <span>{t("settings.version", { version: settings?.version ?? "…" })}</span>
             {available ? (
               <>
-                <span className="status">Dostępna wersja {available}</span>
+                <span className="status">{t("settings.available", { version: available })}</span>
                 <button type="button" className="btn" disabled={updating} onClick={() => void install()}>
-                  Pobierz i zainstaluj
+                  {t("settings.downloadInstall")}
                 </button>
               </>
             ) : (
               <>
-                {checked && <span className="status">Masz najnowszą wersję</span>}
+                {checked && <span className="status">{t("settings.upToDate")}</span>}
                 <button type="button" className="btn" disabled={checking} onClick={() => void check()}>
-                  {checking ? "Sprawdzanie…" : "Sprawdź teraz"}
+                  {checking ? t("settings.checking") : t("settings.checkNow")}
                 </button>
               </>
             )}

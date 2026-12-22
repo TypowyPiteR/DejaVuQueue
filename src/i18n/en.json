@@ -32,7 +32,8 @@
         "lastKda": "Player's K/D/A in the last game",
         "lastChampion": "Champion and mode in the last game"
       },
-      "loading": "Loading…"
+      "loading": "Loading…",
+      "cancel": "Cancel"
     },
     "notes": {
       "placeholder": "Add a note for this game",
@@ -88,7 +89,33 @@
     "settings": {
       "restore_one": "Loaded {{count}} match",
       "restore_other": "Loaded {{count}} matches",
-      "restoreBackup": "Previous database: {{backup}}"
+      "restoreBackup": "Previous database: {{backup}}",
+      "group": {
+        "startup": "Startup",
+        "data": "Data",
+        "updates": "Updates"
+      },
+      "autostart": "Launch at system startup",
+      "checkUpdates": "Check for updates automatically",
+      "changeFolder": "Change…",
+      "moving": "Moving…",
+      "openFolder": "Open folder",
+      "syncedWarning": "This folder is synced to the cloud — do not run the app on two computers at the same time.",
+      "exportZip": "Export to a ZIP file",
+      "importZip": "Import from a ZIP file",
+      "deleteConfirm": "Delete all games, players and notes?",
+      "deleteYes": "Yes, delete everything",
+      "deleteAll": "Delete all data",
+      "version": "Version {{version}}",
+      "available": "Version {{version}} available",
+      "downloadInstall": "Download and install",
+      "upToDate": "You have the latest version",
+      "checking": "Checking…",
+      "checkNow": "Check now",
+      "connecting": "Connecting to the update server…",
+      "downloading": "Downloading… {{percent}}%",
+      "installing": "Installing — the app will restart…",
+      "backupSaved": "Backup saved to: {{path}}"
     },
     "topbar": {
       "game": "Game",
@@ -103,6 +130,17 @@
       "minimize": "Minimize",
       "maximize": "Maximize",
       "close": "Close"
+    },
+    "postgame": {
+      "title": "Postgame",
+      "placeholder": "Preparing the match data…"
+    },
+    "setup": {
+      "dataFolder": "Where should the data be stored?",
+      "chooseFolder": "Choose another folder",
+      "syncedWarning": "This folder is synced to the cloud. Do not run Déjà Queue on two computers at the same time — the database with your notes could get corrupted.",
+      "saving": "Saving…",
+      "start": "Save and start"
     }
   }
 }

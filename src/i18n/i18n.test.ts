@@ -4,18 +4,11 @@ import en from "./en.json";
 import i18n from "./index";
 import pl from "./pl.json";
 
-/** Pliki interfejsu z tekstami jeszcze nieprzeniesionymi do tłumaczeń; w miarę migracji maleje. */
-const PENDING = new Set<string>([
-  "src/App.tsx",
-  "src/components/Setup.tsx",
-  "src/components/Settings.tsx",
-]);
-
 const CLEAN = { missing: [], unused: [], todo: [], pluralGaps: [], hardcoded: [] };
 
 describe("tłumaczenia", () => {
   it("oba języki mają te same klucze, każdy jest użyty, żaden nie czeka na tłumaczenie", () => {
-    expect(analyse({ pl, en, sources: listSources(), pending: PENDING })).toEqual(CLEAN);
+    expect(analyse({ pl, en, sources: listSources(), pending: new Set() })).toEqual(CLEAN);
   });
 
   it("odmiana liczebników w obu językach", () => {

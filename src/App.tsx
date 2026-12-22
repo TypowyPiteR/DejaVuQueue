@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { History } from "./components/History";
@@ -158,7 +159,7 @@ export default function App() {
               }}
             />
           ) : (
-            <Placeholder title="Koniec gry" />
+            <Placeholder />
           ))}
         {shown === "history" && (
           <History
@@ -182,12 +183,13 @@ export default function App() {
   );
 }
 
-/** Ekran, który powstaje w jednym z kolejnych zadań. */
-function Placeholder({ title }: { title: string }) {
+/** Ekran „Koniec gry”, zanim rdzeń przyśle dane meczu. */
+function Placeholder() {
+  const { t } = useTranslation();
   return (
     <div className="app ph">
-      <h1>{title}</h1>
-      <p>Ten ekran powstaje w kolejnym kroku budowy.</p>
+      <h1>{t("postgame.title")}</h1>
+      <p>{t("postgame.placeholder")}</p>
     </div>
   );
 }
