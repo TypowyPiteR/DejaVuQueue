@@ -1,103 +1,134 @@
 # Déjà Queue
 
-Lokalna aplikacja dla Windows 11, która korzystając z klienta League of Legends pokazuje, **z kim
-grasz**: gdy wchodzisz do gry — kogo masz w drużynie i po drugiej stronie i czy już się spotkaliście
-(kiedy, w jakim trybie, z jakim wynikiem i K/D/A); po meczu pozwala zapisać notatkę o każdym graczu;
-a w „Historii” szuka graczy i przegląda wspólne mecze ze szczegółami (wyposażenie, zaklęcia, runy,
-statystyki).
+A local Windows app that shows **who you play League of Legends with**. When a game starts it lists
+your teammates and opponents and whether you have met them before — when, in which mode, with what
+result and K/D/A. After the game you can leave a note on every player, and in **History** you search
+players and browse the matches you share, with the details of each one (items, summoner spells,
+runes, stats).
 
-Wszystkie dane zostają na twoim komputerze. Aplikacja czyta wyłącznie lokalne API klienta League
-(tylko odczyt), nie używa oficjalnego API Riot, nie wysyła nigdzie danych o graczach i nie ma
-telemetrii. Jedyny ruch wychodzący to GitHub — przy sprawdzaniu aktualizacji.
+Everything stays on your computer. The app only reads the local API of the League client (read-only),
+does not use the official Riot API, never sends player data anywhere and has no telemetry. The only
+outgoing traffic is GitHub, for update checks.
 
-## Uruchomienie
+![The Game screen](docs/screenshots/now.png)
 
-1. Pobierz z [Releases](https://github.com/TypowyPiteR/DejaVuQueue/releases) plik
-   `DejaVuQueue_<wersja>_x64.zip` i rozpakuj go do dowolnego folderu.
-2. Uruchom `dejavu-queue.exe`. Instalator nie jest potrzebny.
+*The screenshots show sample data from the demo mode.*
 
-Przy pierwszym uruchomieniu aplikacja pyta, gdzie trzymać dane (domyślnie folder `dane` obok
-programu) i ile meczów pobrać z historii.
+## What it does
 
-- **Ostrzeżenie SmartScreen.** Program nie jest podpisany cyfrowo, więc Windows przy pierwszym
-  uruchomieniu pokazuje „System Windows ochronił ten komputer”. Wystarczy wybrać **Więcej
-  informacji → Uruchom mimo to**. Ostrzeżenie dotyczy tylko plików pobranych przeglądarką —
-  wersja doinstalowana przez aktualizator nie wywołuje go.
-- **WebView2.** Interfejs rysuje przeglądarka Microsoft Edge WebView2, którą Windows 11 ma
-  zainstalowaną. Na komputerze bez niej aplikacja nie wystartuje i pokaże okno z komunikatem o
-  braku tego składnika — wtedy trzeba doinstalować darmowy
+- **Game.** When a game is found, the screen lists allies and enemies with champion portraits, the
+  number of matches you share, your win–loss balance against them and the last encounter; hover a
+  card for the shared matches and your notes. The window does not jump in front of the game: only its
+  taskbar button flashes. If you prefer the window to come forward on its own, there is a setting for
+  it.
+- **Postgame.** After the game the screen stays until the next one. A dashed box on every card opens
+  the note field; Enter saves and moves on, Esc discards. Text you have not saved is kept when the
+  screen changes.
+
+  ![The Postgame screen](docs/screenshots/postgame.png)
+
+- **History.** Search players, open a player's page (champions, balance, average K/D/A, notes) and
+  expand any shared match to see the build, spells, runes and stats of that game.
+
+  ![The History screen](docs/screenshots/history.png)
+
+- **Tray.** The close button hides the window to the tray (the app keeps running and detecting
+  games); the tray menu has Open, History, Settings and Quit. Started with Windows, the app waits in
+  the tray — autostart can be turned off in the settings.
+- **Settings** (the gear in the title bar): launch at startup, automatic update checks, bringing the
+  window forward when a game is found, interface language, the data folder, a backup to one ZIP file
+  and deleting all data.
+
+  ![The Settings screen](docs/screenshots/settings.png)
+
+## Download and run
+
+1. Download `DejaVuQueue_<version>_x64.zip` from [Releases](https://github.com/TypowyPiteR/DejaVuQueue/releases)
+   and unpack it anywhere.
+2. Run `dejavu-queue.exe`. There is no installer.
+
+At the first start the app asks where to keep its data (by default the `dane` folder next to the
+program) and, in the background, imports your 20 most recent matches.
+
+- **SmartScreen.** The program is not digitally signed, so Windows shows "Windows protected your
+  computer" at the first start: choose **More info → Run anyway**. The warning is only for files
+  downloaded by a browser; a version installed by the updater does not trigger it.
+- **WebView2.** The interface is drawn by Microsoft Edge WebView2, which Windows 11 has. Without it
+  the app does not start and shows a message instead; install the free
   [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
-  (Taka sytuacja nie była sprawdzana — na komputerze, na którym powstawała aplikacja, WebView2 jest.)
+- **League of Legends.** The client has to be running and logged in.
 
-## Co robi
+## Where the data lives
 
-- **Teraz.** Gdy wejdziesz do gry, okno pokazuje się samo: sojusznicy i przeciwnicy z portretami
-  postaci, liczbą wspólnych meczów, bilansem i ostatnim spotkaniem; po najechaniu — lista wspólnych
-  meczów i twoje notatki.
-- **Koniec gry.** Po meczu pojawia się sam; w polu przy każdym graczu można zapisać notatkę
-  (Enter zapisuje i przechodzi dalej, Esc porzuca). Niezapisany tekst nie przepada, gdy ekran ma
-  zniknąć.
-- **Historia.** Wyszukiwarka graczy, strona gracza (postacie, bilans, średnie K/D/A, notatki) i
-  wspólne mecze rozwijane po kliknięciu.
-- **Zasobnik.** Krzyżyk chowa okno do zasobnika (aplikacja dalej działa i wykrywa grę); menu
-  zasobnika ma „Otwórz”, „Historia”, „Ustawienia”, „Zakończ”. Przy uruchomieniu z Windows aplikacja
-  czeka w zasobniku — autostart można wyłączyć w ustawieniach.
-- **Ustawienia** (zębatka w pasku okna): autostart, sprawdzanie aktualizacji, import historii,
-  folder danych, kopia zapasowa w pliku ZIP, token GitHuba, usuwanie wszystkich danych.
+In the folder chosen at the first start (by default `dane` next to the program):
 
-## Gdzie są dane
+- `dejavu-queue.sqlite` — matches, players and notes;
+- `config.json` — settings;
+- `ikony/` — portraits and icons fetched from the League client (a cache).
 
-W folderze wybranym przy pierwszym uruchomieniu (domyślnie `dane` obok programu):
+The folder can be changed later in the settings (the app moves the data), and everything can be
+saved to one ZIP file and loaded on another computer. Settings → "Delete all data" clears the
+database, the icons and the settings. The folder may be synchronized by a cloud service, but do not
+run the app on two computers at once on the same folder — the database with the notes can get
+corrupted.
 
-- `dejavu-queue.sqlite` — mecze, gracze i notatki;
-- `config.json` — ustawienia;
-- `ikony/` — pobrane z klienta League portrety i ikony (pamięć podręczna).
+## Interface languages
 
-Folder można później zmienić w ustawieniach (aplikacja przenosi dane), a całość zapisać do
-jednego pliku ZIP i wczytać na innym komputerze. Ustawienia → „Usuń wszystkie dane” czyści bazę,
-ikonę i ustawienia. Token GitHuba trzymany jest w Menedżerze poświadczeń Windows, nie w tym folderze.
+Polish and English. The app follows the language of Windows and can be switched in the settings.
+Short mode names ("Solo/Duo", "Flex", "Blind Pick", "Chaos", "URF") and the names of runes come with
+the app; every other name comes from the League client.
 
-Folder może leżeć w katalogu synchronizowanym (np. OneDrive), ale nie uruchamiaj aplikacji na dwóch
-komputerach naraz na tym samym folderze — baza z notatkami może się uszkodzić.
+## Updates
 
-## Aktualizacje
+At start and then every six hours the app checks whether the newest release on GitHub is newer than
+itself and marks it with a gold dot next to the gear. Installing is up to you: the package is
+verified against a key built into the app before the program is replaced and restarted. The data
+folder is not touched; a failed update leaves the working version as it is.
 
-Aplikacja sprawdza przy starcie i co 6 godzin, czy w najnowszym Release na GitHubie jest nowa wersja,
-i oznacza to złotą kropką przy zębatce. Instalacja jest na żądanie: pobrana paczka jest sprawdzana
-podpisem kluczem wbudowanym w aplikację, dopiero potem program jest podmieniany i restartowany.
-Folder danych nie jest ruszany; nieudana aktualizacja nie psuje działającej wersji.
+## Good to know
 
-## Co warto wiedzieć
+- The app uses the unofficial local API of the League client, read-only. I consider the risk that
+  Riot counts this as a rule violation low, but it cannot be guaranteed.
+- In ranked champion select the client hides the opposing team until the game starts; the "Enemies"
+  column fills in during the loading screen.
+- The history import only sees what the League client has loaded at the moment: at first the client
+  offers only the most recent matches; older ones are imported at later starts, as the client loads
+  them.
 
-- Klient League musi być uruchomiony i zalogowany. Aplikacja korzysta z nieoficjalnego, lokalnego
-  API klienta (wyłącznie odczyt). Ryzyko, że Riot uzna to za naruszenie reguł, oceniam jako niskie,
-  ale nie da się go zagwarantować.
-- Import historii korzysta z tego, co klient League ma właśnie załadowane: na starcie klient udostępnia
-  tylko ostatnio załadowane mecze, a starsze doimportowują się przy kolejnych uruchomieniach
-  aplikacji, gdy klient je doładuje.
-- „Koniec gry” zależy od tego, czy klient ma już statystyki meczu; zwykle pojawia się od razu.
+## Build from source
 
-## Budowa ze źródeł
-
-Potrzebne: Node.js z npm, Rust (MSVC) i narzędzia kompilacji Visual Studio z pakietem C++.
+You need Node.js 24 or newer with npm, Rust (the MSVC toolchain) and the Visual Studio Build Tools
+with the C++ workload.
 
 ```powershell
 npm install
-npm run tauri dev      # uruchomienie w trybie deweloperskim
-npm run demo           # tryb demo: scenariusz meczu zamiast klienta League
-npm test               # testy interfejsu (Vitest)
-cargo test --manifest-path src-tauri/Cargo.toml   # testy rdzenia
-npm run typecheck
-npx tauri build --no-bundle   # program w src-tauri/target/release/dejavu-queue.exe
+npm run demo                                 # demo mode: a scripted game instead of the League client
+npm run tauri dev                            # development run against the real client
+npm test                                     # interface tests (Vitest)
+cargo test --manifest-path src-tauri/Cargo.toml   # core tests
+npm run check                                # type check and translation check
+npx tauri build --no-bundle                  # the program: src-tauri/target/release/dejavu-queue.exe
 ```
 
-Tryb demo (`npm run demo`) przeprowadza całą pętlę meczu na danych przykładowych, w osobnym folderze
-`dane-demo` — do oglądania ekranów bez grania; w pasku okna jest wtedy znacznik „Demo”.
+The demo mode (`npm run demo`) plays the whole loop on sample data in a separate `dane-demo` folder —
+for looking at the screens without playing. Each cycle shows the idle screens (client off, client
+unreachable, a failed save), a dodged champion select and a full game.
 
-## Struktura projektu
+## Project layout
 
-- `src/` — interfejs (React, TypeScript): ekrany „Teraz”, „Koniec gry”, „Historia”, pierwsze
-  uruchomienie, ustawienia.
-- `src-tauri/src/` — rdzeń (Rust): połączenie z klientem League (`lcu/`), automat stanów gry
-  (`flow/`), baza SQLite (`db/`), import historii (`sync.rs`), kopia ZIP (`backup.rs`), aktualizacje
-  (`update.rs`), zasobnik (`tray.rs`), tryb demo (`demo/`).
+- `src/` — the interface (React, TypeScript): the Game, Postgame, History and Settings screens;
+  `src/i18n/` holds the Polish and English texts.
+- `src-tauri/src/` — the core (Rust): the League client connection (`lcu/`), the game state machine
+  (`flow/`), the SQLite database (`db/`), the history import (`sync.rs`), the ZIP backup
+  (`backup.rs`), updates (`update.rs`), the tray (`tray.rs`), the demo mode (`demo/`).
+- `src-tauri/tests/` — integration tests of the core with anonymised samples of client responses.
+
+## Licence
+
+[MIT](LICENSE)
+
+## Disclaimer
+
+Déjà Queue is not endorsed by Riot Games and does not reflect the views or opinions of Riot Games or
+anyone officially involved in producing or managing League of Legends. League of Legends and Riot
+Games are trademarks or registered trademarks of Riot Games, Inc.
