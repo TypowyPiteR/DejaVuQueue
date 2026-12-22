@@ -3,6 +3,7 @@
 // Enter zapisuje notatkę, Esc porzuca; gdy strona gracza ma zniknąć, niezapisany tekst jest zapisywany [D20].
 
 import { Fragment, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { KeyboardEvent, ReactNode } from "react";
 import { api } from "../api";
 import {
@@ -27,7 +28,6 @@ import { Portrait } from "./ui/Portrait";
 const PAGE = 60;
 /** Czas od ostatniego znaku do wyszukania. */
 const SEARCH_DELAY_MS = 150;
-const ADD_LABEL = "Dodaj notatkę do tego meczu";
 
 type SaveNote = (puuid: string, gameId: number, text: string) => Promise<NoteRecord>;
 type DeleteNote = (puuid: string, gameId: number) => Promise<boolean>;
@@ -47,6 +47,7 @@ export function History({
   const [limit, setLimit] = useState(PAGE);
   const [rows, setRows] = useState<PlayerListRow[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
+  const { t } = useTranslation();
   const drafts = useRef<MatchDraft[]>([]);
   const reportUp = useRef(onDraftsChange);
   reportUp.current = onDraftsChange;
@@ -103,10 +104,10 @@ export function History({
 
   const hasMore = !short && rows.length === limit;
   const emptyText = short
-    ? "Podaj co najmniej 2 znaki"
+    ? t("history.shortQuery")
     : searched.trim()
-      ? "Nie znaleziono gracza"
-      : "Brak zapisanych meczów";
+      ? t("history.playerNotFound")
+      : t("history.noMatches");
 
   return (
     <div className="app history">
@@ -114,8 +115,8 @@ export function History({
         <label className="search">
           <IconSearch />
           <input
-            placeholder="Szukaj gracza"
-            aria-label="Szukaj gracza"
+            placeholder={t("history.searchPlayer")}
+            aria-label={t("history.searchPlayer")}
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
@@ -127,7 +128,7 @@ export function History({
       <div className="layout">
         <div className="list">
           <div className="list-h">
-            <span>Historia</span>
+            <span>{t("topbar.history")}</span>
             <span>{formatPlayers(rows.length)}</span>
           </div>
           <div className="list-body">
@@ -148,14 +149,14 @@ export function History({
             {rows.length === 0 && <p className="empty">{emptyText}</p>}
             {hasMore && (
               <button type="button" className="more" onClick={() => setLimit((count) => count + PAGE)}>
-                Pokaż więcej
+                {t("history.showMore")}
               </button>
             )}
           </div>
         </div>
         {selected === null ? (
           <div className="detail">
-            <p className="empty">Wybierz gracza z listy</p>
+            <p className="empty">{t("history.pickPlayer")}</p>
           </div>
         ) : (
           <PlayerPanel
@@ -190,6 +191,7 @@ function PlayerPanel({
   // Otwarte pola notatek: mecz → tekst.
   const [fields, setFields] = useState<Map<number, string>>(new Map());
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
+  const { t } = useTranslation();
 
   useEffect(() => {
     let alive = true;
@@ -295,20 +297,20 @@ function PlayerPanel({
           <input
             autoFocus
             value={draft}
-            placeholder={ADD_LABEL}
-            aria-label={ADD_LABEL}
+            placeholder={t("notes.placeholder")}
+            aria-label={t("notes.placeholder")}
             onChange={(event) => openField(gameId, event.target.value)}
             onKeyDown={handleKeys(gameId)}
           />
           <IconButton
-            label="Zapisz"
+            label={t("common.save")}
             kind="btn"
             disabled={draft.trim() === ""}
             onClick={() => void commit(gameId, draft)}
           >
             <IconCheck />
           </IconButton>
-          <IconButton label="Usuń" kind="btn danger" onClick={() => void trash(gameId)}>
+          <IconButton label={t("common.delete")} kind="btn danger" onClick={() => void trash(gameId)}>
             <IconTrash />
           </IconButton>
         </div>,
@@ -318,14 +320,14 @@ function PlayerPanel({
       return area(
         <div className="saved">
           <span className="txt">📝 „{saved.text}”</span>
-          <IconButton label="Edytuj" onClick={() => openField(gameId, saved.text)}>
+          <IconButton label={t("common.edit")} onClick={() => openField(gameId, saved.text)}>
             <IconEdit />
           </IconButton>
         </div>,
       );
     }
     return area(
-      <IconButton label={ADD_LABEL} kind="iconbtn add" onClick={() => openField(gameId, "")}>
+      <IconButton label={t("notes.placeholder")} kind="iconbtn add" onClick={() => openField(gameId, "")}>
         <IconPlus />
       </IconButton>,
     );
@@ -375,7 +377,7 @@ function PlayerPanel({
             {row}
           </button>
         ) : (
-          <div className="m-row" title="Statystyki tego meczu nie są jeszcze pobrane">
+          <div className="m-row" title={t("history.statsPending")}>
             {row}
           </div>
         )}
@@ -388,14 +390,14 @@ function PlayerPanel({
   if (page === undefined) {
     return (
       <div className="detail">
-        <p className="empty">Wczytywanie…</p>
+        <p className="empty">{t("common.loading")}</p>
       </div>
     );
   }
   if (page === null) {
     return (
       <div className="detail">
-        <p className="empty">Nie znaleziono gracza</p>
+        <p className="empty">{t("history.playerNotFound")}</p>
       </div>
     );
   }
@@ -412,7 +414,7 @@ function PlayerPanel({
         <div className="name">{playerName(page.player)}</div>
         <div className="pf">
           {champions.length > 0 && (
-            <span className="pfchip" data-tip="Postacie, w które grał w meczach z Tobą">
+            <span className="pfchip" data-tip={t("history.tip.champions")}>
               {champions.map((champion) => (
                 <Fragment key={champion.championId}>
                   <Portrait championId={champion.championId} size="mini" />
@@ -421,26 +423,26 @@ function PlayerPanel({
               ))}
             </span>
           )}
-          <span className="pfchip" data-tip="Liczba twoich notatek o tym graczu">
+          <span className="pfchip" data-tip={t("history.tip.notes")}>
             📝 {formatNotes(notesCount)}
           </span>
         </div>
       </div>
       <div className="cells">
-        <div className="cell" data-tip="Liczba wspólnych meczów">
+        <div className="cell" data-tip={t("common.tip.matches")}>
           <span className="val">{formatMatches(summary.matches)}</span>
         </div>
-        <div className="cell" data-tip="Mecze jako sojusznik / przeciwnik">
+        <div className="cell" data-tip={t("common.tip.relation")}>
           <span className="val">
             <span className="b">{summary.allies}</span> / <span className="r">{summary.enemies}</span>
           </span>
         </div>
-        <div className="cell" data-tip="Twój bilans zwycięstw i porażek">
+        <div className="cell" data-tip={t("common.tip.balance")}>
           <span className="val">
             <span className="g">{summary.wins}</span> – <span className="r">{summary.losses}</span>
           </span>
         </div>
-        <div className="cell" data-tip="Średnie K/D/A gracza w meczach z Tobą">
+        <div className="cell" data-tip={t("history.tip.avgKda")}>
           <span className="val avg">
             {avg === null ? (
               "—"
@@ -452,11 +454,11 @@ function PlayerPanel({
             )}
           </span>
         </div>
-        <div className="cell" data-tip="Czas od ostatniego meczu">
+        <div className="cell" data-tip={t("common.tip.lastGame")}>
           <span className="val">{formatAgo(page.player.lastSeenMs)}</span>
         </div>
       </div>
-      <div className="sec">Wspólne mecze</div>
+      <div className="sec">{t("common.sharedGames")}</div>
       {page.matches.map(matchBlock)}
     </div>
   );

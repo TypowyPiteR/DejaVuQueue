@@ -7,9 +7,6 @@ import pl from "./pl.json";
 /** Pliki interfejsu z tekstami jeszcze nieprzeniesionymi do tłumaczeń; w miarę migracji maleje. */
 const PENDING = new Set<string>([
   "src/App.tsx",
-  "src/components/History.tsx",
-  "src/components/ItemIcon.tsx",
-  "src/components/MatchDetail.tsx",
   "src/components/Setup.tsx",
   "src/components/Settings.tsx",
 ]);

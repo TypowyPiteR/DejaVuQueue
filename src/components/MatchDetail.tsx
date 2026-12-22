@@ -2,6 +2,7 @@
 // i cztery pola statystyk tego gracza z tego meczu oraz plakietka pierwszej krwi.
 
 import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { api } from "../api";
 import { formatNumber } from "../lib/format";
 import { perkName, spellName } from "../lib/game";
@@ -19,6 +20,7 @@ function Tile({ value, label }: { value: string; label: string }) {
 }
 
 export function MatchDetail({ gameId, puuid }: { gameId: number; puuid: string }) {
+  const { t } = useTranslation();
   const [detail, setDetail] = useState<MatchPlayerDetail | null | undefined>(undefined);
   useGameNames();
 
@@ -41,7 +43,7 @@ export function MatchDetail({ gameId, puuid }: { gameId: number; puuid: string }
   if (detail === undefined) {
     return (
       <div className="mx">
-        <span className="mx-t">Wczytywanie szczegółów…</span>
+        <span className="mx-t">{t("history.loadingDetails")}</span>
       </div>
     );
   }
@@ -61,12 +63,12 @@ export function MatchDetail({ gameId, puuid }: { gameId: number; puuid: string }
   const runes =
     detail.perks === null
       ? null
-      : detail.perks.map((perk) => perkName(perk) ?? `Runa ${perk}`).join(" · ");
+      : detail.perks.map((perk) => perkName(perk) ?? t("history.rune", { id: perk })).join(" · ");
 
   return (
     <div className="mx">
       <div className="mx-eq">
-        <div className="mx-t">Wyposażenie</div>
+        <div className="mx-t">{t("history.equipment")}</div>
         <div className="items">
           {equipment.map((slot, index) =>
             typeof slot === "number" || slot === null ? (
@@ -76,23 +78,27 @@ export function MatchDetail({ gameId, puuid }: { gameId: number; puuid: string }
             ),
           )}
         </div>
-        <div className="mx-t">Zaklęcia</div>
+        <div className="mx-t">{t("history.spells")}</div>
         <div className="spells">
           {detail.spells.map((id, index) => (
             <SpellIcon key={index} id={id} name={id === null ? null : spellName(id)} />
           ))}
         </div>
         {/* Tryb bez run nie pokazuje linii o runach. */}
-        {runes !== null && <div className="runes">Runy: {runes}</div>}
+        {runes !== null && (
+          <div className="runes">
+            {t("history.runes")}: {runes}
+          </div>
+        )}
       </div>
       <div className="mx-stats">
         <div className="mts">
-          <Tile value={formatNumber(s.totalDamageDealtToChampions)} label="Zadane obrażenia" />
-          <Tile value={formatNumber(s.totalDamageTaken)} label="Otrzymane obrażenia" />
-          <Tile value={formatNumber(s.totalHeal)} label="Leczenie" />
-          <Tile value={formatNumber(s.goldEarned)} label="Złoto" />
+          <Tile value={formatNumber(s.totalDamageDealtToChampions)} label={t("history.stat.damageDealt")} />
+          <Tile value={formatNumber(s.totalDamageTaken)} label={t("history.stat.damageTaken")} />
+          <Tile value={formatNumber(s.totalHeal)} label={t("history.stat.healing")} />
+          <Tile value={formatNumber(s.goldEarned)} label={t("history.stat.gold")} />
           {/* Plakietka tylko wtedy, gdy gracz zdobył pierwszą krew. */}
-          {s.firstBloodKill === true && <div className="mt badge">Pierwsza krew</div>}
+          {s.firstBloodKill === true && <div className="mt badge">{t("history.stat.firstBlood")}</div>}
         </div>
       </div>
     </div>
