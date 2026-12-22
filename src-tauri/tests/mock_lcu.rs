@@ -27,12 +27,17 @@ type WsSink = Arc<AsyncMutex<SplitSink<WebSocketStream<Prefixed>, Message>>>;
 /// Trasy zmienne w trakcie testu: ścieżka → bajty odpowiedzi.
 type Routes = Arc<AsyncMutex<HashMap<String, Vec<u8>>>>;
 
+/// Odpowiedź liczona z celu żądania (ścieżki z zapytaniem): ścieżka → funkcja.
+type Responders =
+    Arc<AsyncMutex<HashMap<String, Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>>>>;
+
 pub struct MockLcu {
     pub port: u16,
     pub token: String,
     /// Pełne cele żądań (ścieżka z zapytaniem) w kolejności nadejścia.
     pub hits: Arc<Mutex<Vec<String>>>,
     routes: Routes,
+    responders: Responders,
     sockets: Arc<Mutex<Vec<WsSink>>>,
     stop: watch::Sender<bool>,
 }
@@ -52,6 +57,7 @@ impl MockLcu {
         let routes: Routes = Arc::new(AsyncMutex::new(routes.into_iter().collect()));
         let hits = Arc::new(Mutex::new(Vec::new()));
         let sockets = Arc::new(Mutex::new(Vec::new()));
+        let responders: Responders = Arc::new(AsyncMutex::new(HashMap::new()));
         let (stop, stopped) = watch::channel(false);
 
         tokio::spawn(serve(
@@ -59,6 +65,7 @@ impl MockLcu {
             tls,
             token.clone(),
             routes.clone(),
+            responders.clone(),
             hits.clone(),
             sockets.clone(),
             stopped,
@@ -69,6 +76,7 @@ impl MockLcu {
             token,
             hits,
             routes,
+            responders,
             sockets,
             stop,
         }
@@ -80,6 +88,19 @@ impl MockLcu {
             .lock()
             .await
             .insert(path.to_string(), body.into());
+    }
+
+    /// Odpowiada na ścieżkę funkcją pełnego celu żądania (np. strony indeksu wg `begIndex`);
+    /// `None` oznacza 404. Funkcja ma pierwszeństwo przed odpowiedzią z [`Self::set`].
+    pub async fn respond_with(
+        &self,
+        path: &str,
+        responder: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static,
+    ) {
+        self.responders
+            .lock()
+            .await
+            .insert(path.to_string(), Arc::new(responder));
     }
 
     /// Usuwa ścieżkę — klient odpowiada wtedy 404.
@@ -181,6 +202,7 @@ async fn serve(
     tls: TlsAcceptor,
     token: String,
     routes: Routes,
+    responders: Responders,
     hits: Arc<Mutex<Vec<String>>>,
     sockets: Arc<Mutex<Vec<WsSink>>>,
     mut stopped: watch::Receiver<bool>,
@@ -193,26 +215,38 @@ async fn serve(
                 Err(_) => continue,
             },
         };
-        let (tls, token, routes, hits, sockets, mut stopped) = (
+        let (tls, token, routes, responders, hits, sockets, mut stopped) = (
             tls.clone(),
             token.clone(),
             routes.clone(),
+            responders.clone(),
             hits.clone(),
             sockets.clone(),
             stopped.clone(),
         );
         tokio::spawn(async move {
             if let Ok(stream) = tls.accept(stream).await {
-                let _ = handle(stream, &token, &routes, &hits, &sockets, &mut stopped).await;
+                let _ = handle(
+                    stream,
+                    &token,
+                    &routes,
+                    &responders,
+                    &hits,
+                    &sockets,
+                    &mut stopped,
+                )
+                .await;
             }
         });
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle(
     mut stream: TlsStream<TcpStream>,
     token: &str,
     routes: &Routes,
+    responders: &Responders,
     hits: &Mutex<Vec<String>>,
     sockets: &Mutex<Vec<WsSink>>,
     stopped: &mut watch::Receiver<bool>,
@@ -239,7 +273,7 @@ async fn handle(
         .iter()
         .any(|line| line.eq_ignore_ascii_case("upgrade: websocket"));
 
-    hits.lock().expect("lista żądań").push(target);
+    hits.lock().expect("lista żądań").push(target.clone());
 
     if upgrade {
         return if authorized {
@@ -249,9 +283,19 @@ async fn handle(
         };
     }
 
+    if !authorized {
+        return respond(&mut stream, "401 Unauthorized", br#""Unauthorized""#).await;
+    }
+    if let Some(body) = responders
+        .lock()
+        .await
+        .get(&path)
+        .and_then(|responder| responder(&target))
+    {
+        return respond(&mut stream, "200 OK", &body).await;
+    }
     let routes = routes.lock().await;
     match routes.get(&path) {
-        _ if !authorized => respond(&mut stream, "401 Unauthorized", br#""Unauthorized""#).await,
         Some(body) => respond(&mut stream, "200 OK", body).await,
         None => respond(&mut stream, "404 Not Found", br#""Not found""#).await,
     }

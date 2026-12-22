@@ -37,6 +37,8 @@ pub enum Input {
     SkeletonSaved(i64),
     FullMatchSaved(i64),
     StatsFailed(i64),
+    /// Uzupełnianie braków się skończyło — baza mogła się zmienić.
+    BackfillDone,
     OpenHistory,
     CloseHistory,
 }
@@ -143,6 +145,8 @@ impl Machine {
                     Vec::new()
                 }
             }
+            // Uzupełnianie braków się skończyło: baza mogła się zmienić, ekran idzie od nowa.
+            Input::BackfillDone => vec![Effect::EmitState],
             // Po dziesięciu minutach mecz zostaje szkieletem; dokończy go uzupełnianie braków [D15].
             Input::StatsFailed(game_id) => {
                 if self.current_game == Some(game_id) {
@@ -462,6 +466,15 @@ mod tests {
         assert!(effects.contains(&Effect::EmitState));
         assert!(effects.contains(&Effect::StartStats(1)));
         assert!(machine.client_connected());
+    }
+
+    #[test]
+    fn finished_backfill_refreshes_the_screen() {
+        let mut machine = Machine::new(true);
+
+        let effects = machine.step(Input::BackfillDone);
+
+        assert_eq!(effects, vec![Effect::EmitState]);
     }
 
     #[test]

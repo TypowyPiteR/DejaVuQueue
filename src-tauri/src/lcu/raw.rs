@@ -4,8 +4,8 @@
 
 use std::fmt;
 
-use serde::Deserialize;
 use serde::de::{Deserializer, Visitor};
+use serde::{Deserialize, Serialize};
 
 /// Liczba całkowita, która w odpowiedzi może być zapisana jako ułamek.
 fn lenient_i64<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
@@ -81,11 +81,16 @@ pub struct Summoner {
     pub tag_line: String,
 }
 
-/// `/lol-match-history/v1/products/lol/current-summoner/matches` — lista meczów konta.
+/// `/lol-match-history/v1/products/lol/current-summoner/matches` — strona listy meczów konta.
 #[derive(Debug, Clone, Default)]
 pub struct MatchIndex {
+    /// Liczba meczów w tej stronie (nie łączna liczba meczów konta).
     pub game_count: u32,
     pub games: Vec<IndexGame>,
+    /// Indeks pierwszego i ostatniego meczu strony na liście konta, jeśli klient je podał.
+    /// Poza końcem załadowanej historii klient oddaje wcześniejszą stronę, niż proszono.
+    pub index_begin: Option<u32>,
+    pub index_end: Option<u32>,
 }
 
 /// Klient zagnieżdża listę: `{ "games": { "gameCount": …, "games": […] } }`.
@@ -100,6 +105,8 @@ struct RawMatchIndex {
 struct RawMatchPage {
     game_count: u32,
     games: Vec<IndexGame>,
+    game_index_begin: Option<u32>,
+    game_index_end: Option<u32>,
 }
 
 impl<'de> Deserialize<'de> for MatchIndex {
@@ -108,6 +115,8 @@ impl<'de> Deserialize<'de> for MatchIndex {
         Ok(Self {
             game_count: raw.games.game_count,
             games: raw.games.games,
+            index_begin: raw.games.game_index_begin,
+            index_end: raw.games.game_index_end,
         })
     }
 }
@@ -180,7 +189,7 @@ pub struct Team {
 }
 
 /// Kolejka (`queue` w sesji, wpis z `/lol-game-queues/v1/queues`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct QueueInfo {
     pub id: i64,
