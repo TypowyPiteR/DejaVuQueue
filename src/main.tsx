@@ -1,9 +1,18 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import { api } from "./api";
+import { applyLanguage } from "./i18n";
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>,
-);
+async function start() {
+  // Język z ustawień (wybrany albo język systemu), zanim pojawi się pierwszy ekran.
+  const settings = await api.getSettings().catch(() => null);
+  await applyLanguage(settings?.language ?? "pl");
+  ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+    <React.StrictMode>
+      <App />
+    </React.StrictMode>,
+  );
+}
+
+void start();

@@ -5,10 +5,13 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api } from "../api";
-import i18n from "../i18n";
+import i18n, { applyLanguage, type Lang } from "../i18n";
 import { message } from "../lib/errors";
 import { formatRestore } from "../lib/format";
 import type { SettingsView } from "../types";
+
+/** Języki interfejsu; nazwy w własnym języku, bo ich nie tłumaczymy. */
+const LANGUAGE_NAMES: Record<Lang, string> = { pl: "Polski", en: "English" };
 
 /** Foldery synchronizowane w chmurze: dwa komputery naraz mogą uszkodzić bazę. */
 const SYNCED = /onedrive|dropbox|google drive/i;
@@ -138,10 +141,17 @@ export function Settings({
     };
   }, []);
 
-  const change = async (patch: { autostart?: boolean; checkUpdates?: boolean }) => {
+  const change = async (patch: {
+    autostart?: boolean;
+    checkUpdates?: boolean;
+    language?: Lang;
+  }) => {
     setError(null);
     try {
-      setSettings(await api.setSettings(patch));
+      const saved = await api.setSettings(patch);
+      setSettings(saved);
+      // Zmiana języka działa od razu w interfejsie; rdzeń zmienił już zasobnik i okna dialogowe.
+      if (patch.language !== undefined) await applyLanguage(saved.language);
     } catch (problem) {
       setError(message(problem));
     }
@@ -215,6 +225,25 @@ export function Settings({
               />
               <span />
             </span>
+          </div>
+        </section>
+
+        <section>
+          <h3>{t("settings.group.language")}</h3>
+          <div className="counts" role="radiogroup" aria-label={t("settings.group.language")}>
+            {(Object.keys(LANGUAGE_NAMES) as Lang[]).map((option) => (
+              <label key={option} className="opt">
+                <input
+                  type="radio"
+                  name="settings-language"
+                  value={option}
+                  checked={settings?.language === option}
+                  disabled={!settings}
+                  onChange={() => void change({ language: option })}
+                />
+                <span>{LANGUAGE_NAMES[option]}</span>
+              </label>
+            ))}
           </div>
         </section>
 

@@ -25,4 +25,10 @@ void i18next.use(initReactI18next).init({
   interpolation: { escapeValue: false },
 });
 
+/** Ustawia język interfejsu i język dokumentu (czytniki ekranu, sprawdzanie pisowni). */
+export async function applyLanguage(lang: Lang): Promise<void> {
+  await i18next.changeLanguage(lang);
+  document.documentElement.lang = lang;
+}
+
 export default i18next;

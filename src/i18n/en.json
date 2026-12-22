@@ -159,6 +159,7 @@
       "restoreBackup": "Previous database: {{backup}}",
       "group": {
         "startup": "Startup",
+        "language": "Language",
         "data": "Data",
         "updates": "Updates"
       },
