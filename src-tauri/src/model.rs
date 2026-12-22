@@ -78,6 +78,78 @@ pub struct NoteRecord {
     pub updated_at_ms: i64,
 }
 
+/// Wiersz listy graczy w „Historia”.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerListRow {
+    pub puuid: String,
+    pub game_name: String,
+    pub tag_line: String,
+    pub matches: u32,
+    pub last_at_ms: i64,
+    pub last_champion_id: i64,
+}
+
+/// Podsumowanie wspólnych meczów z graczem — liczone tylko z meczów ze statystykami.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Summary {
+    pub matches: u32,
+    pub allies: u32,
+    pub enemies: u32,
+    /// Bilans z perspektywy użytkownika.
+    pub wins: u32,
+    pub losses: u32,
+    pub avg_kda: Option<[f32; 3]>,
+    pub first_at_ms: Option<i64>,
+    pub last_at_ms: Option<i64>,
+    pub champions: Vec<ChampionCount>,
+    pub notes_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChampionCount {
+    pub champion_id: i64,
+    pub count: u32,
+}
+
+/// Jeden wspólny mecz na karcie gracza.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchLine {
+    pub game_id: i64,
+    pub created_at_ms: i64,
+    pub queue_name: String,
+    pub is_ally: bool,
+    /// Wynik meczu z perspektywy użytkownika.
+    pub owner_win: bool,
+    pub champion_id: i64,
+    pub kills: i32,
+    pub deaths: i32,
+    pub assists: i32,
+    /// `false` dla meczu-szkieletu: statystyki nie są jeszcze znane (zera).
+    pub stats_fetched: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerMatch {
+    pub line: MatchLine,
+    pub note: Option<NoteRecord>,
+    /// Postać użytkownika w tym meczu.
+    pub my_champion_id: i64,
+}
+
+/// Karta gracza w „Historia”.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerPage {
+    pub player: Player,
+    pub summary: Summary,
+    pub matches: Vec<PlayerMatch>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

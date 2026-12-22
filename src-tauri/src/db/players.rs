@@ -1,0 +1,373 @@
+//! Lista graczy w „Historia” i karta gracza.
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::error::{AppError, AppResult};
+use crate::model::{MatchLine, NoteRecord, Player, PlayerListRow, PlayerMatch, PlayerPage};
+
+/// Polskie litery i ich odpowiedniki bez znaków diakrytycznych.
+const DIACRITICS: [(char, char); 18] = [
+    ('ą', 'a'),
+    ('ć', 'c'),
+    ('ę', 'e'),
+    ('ł', 'l'),
+    ('ń', 'n'),
+    ('ó', 'o'),
+    ('ś', 's'),
+    ('ź', 'z'),
+    ('ż', 'z'),
+    ('Ą', 'a'),
+    ('Ć', 'c'),
+    ('Ę', 'e'),
+    ('Ł', 'l'),
+    ('Ń', 'n'),
+    ('Ó', 'o'),
+    ('Ś', 's'),
+    ('Ź', 'z'),
+    ('Ż', 'z'),
+];
+
+/// Wyrażenie SQL: nazwa z tagiem złożona do małych liter i bez diakrytyków
+/// („Zębak#EUNE” → „zeba#eune”), żeby `LIKE` znalazło „zeba”.
+fn folded_name_sql() -> String {
+    DIACRITICS.iter().fold(
+        String::from("lower(p.game_name || '#' || p.tag_line)"),
+        |expression, (from, to)| format!("replace({expression}, '{from}', '{to}')"),
+    )
+}
+
+/// Gracze z meczów konta, których nazwa lub tag zawiera fragment `query`
+/// (co najmniej 2 znaki; bez rozróżniania wielkości liter i polskich znaków diakrytycznych),
+/// bez samego właściciela.
+pub fn search_players(
+    conn: &Connection,
+    account_puuid: &str,
+    query: &str,
+    limit: u32,
+) -> AppResult<Vec<PlayerListRow>> {
+    let fragment = query.trim();
+    if fragment.chars().count() < 2 {
+        return Ok(Vec::new());
+    }
+    let pattern = format!("%{}%", escape_like(&fold(fragment)));
+
+    let rows = conn
+        .prepare(&format!(
+            r#"
+            SELECT p.puuid, p.game_name, p.tag_line, count(*) AS matches,
+                   max(m.created_at_ms) AS last_at_ms,
+                   (SELECT recent.champion_id
+                      FROM match_player recent
+                      JOIN "match" recent_match ON recent_match.game_id = recent.game_id
+                     WHERE recent_match.account_puuid = ?1 AND recent.puuid = p.puuid
+                     ORDER BY recent_match.created_at_ms DESC
+                     LIMIT 1) AS last_champion_id
+            FROM player p
+            JOIN match_player mp ON mp.puuid = p.puuid
+            JOIN "match" m ON m.game_id = mp.game_id
+            WHERE m.account_puuid = ?1
+              AND p.puuid != ?1
+              AND {} LIKE ?2 ESCAPE '\'
+            GROUP BY p.puuid
+            ORDER BY matches DESC, last_at_ms DESC, p.game_name
+            LIMIT ?3
+            "#,
+            folded_name_sql()
+        ))?
+        .query_map(params![account_puuid, pattern, limit], |row| {
+            Ok(PlayerListRow {
+                puuid: row.get(0)?,
+                game_name: row.get(1)?,
+                tag_line: row.get(2)?,
+                matches: row.get(3)?,
+                last_at_ms: row.get(4)?,
+                last_champion_id: row.get(5)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Karta gracza: dane, podsumowanie i wspólne mecze od najnowszego.
+pub fn player_page(conn: &Connection, account_puuid: &str, puuid: &str) -> AppResult<PlayerPage> {
+    let player = conn
+        .query_row(
+            r#"
+            SELECT p.puuid, p.game_name, p.tag_line,
+                   coalesce((SELECT min(m.created_at_ms)
+                               FROM match_player mp JOIN "match" m ON m.game_id = mp.game_id
+                              WHERE m.account_puuid = ?1 AND mp.puuid = p.puuid), p.first_seen_ms),
+                   coalesce((SELECT max(m.created_at_ms)
+                               FROM match_player mp JOIN "match" m ON m.game_id = mp.game_id
+                              WHERE m.account_puuid = ?1 AND mp.puuid = p.puuid), p.last_seen_ms)
+            FROM player p
+            WHERE p.puuid = ?2
+            "#,
+            params![account_puuid, puuid],
+            |row| {
+                Ok(Player {
+                    puuid: row.get(0)?,
+                    game_name: row.get(1)?,
+                    tag_line: row.get(2)?,
+                    first_seen_ms: row.get(3)?,
+                    last_seen_ms: row.get(4)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound(format!("gracz {puuid}")))?;
+
+    let summary = super::summary::summary(conn, account_puuid, puuid)?;
+
+    let matches = conn
+        .prepare(
+            r#"
+            SELECT m.game_id, m.created_at_ms, m.queue_name, mp.team = m.owner_team,
+                   coalesce(m.owner_win, 0), mp.champion_id,
+                   coalesce(mp.kills, 0), coalesce(mp.deaths, 0), coalesce(mp.assists, 0),
+                   m.stats_fetched,
+                   (SELECT me.champion_id FROM match_player me
+                     WHERE me.game_id = m.game_id AND me.is_owner = 1),
+                   n.id, n.puuid, n.game_id, n.text, n.created_at_ms, n.updated_at_ms
+            FROM match_player mp
+            JOIN "match" m ON m.game_id = mp.game_id
+            LEFT JOIN note n ON n.game_id = m.game_id AND n.puuid = mp.puuid
+            WHERE m.account_puuid = ?1 AND mp.puuid = ?2
+            ORDER BY m.created_at_ms DESC
+            "#,
+        )?
+        .query_map(params![account_puuid, puuid], |row| {
+            let note = match row.get::<_, Option<i64>>(11)? {
+                Some(id) => Some(NoteRecord {
+                    id,
+                    puuid: row.get(12)?,
+                    game_id: row.get(13)?,
+                    text: row.get(14)?,
+                    created_at_ms: row.get(15)?,
+                    updated_at_ms: row.get(16)?,
+                }),
+                None => None,
+            };
+            Ok(PlayerMatch {
+                line: MatchLine {
+                    game_id: row.get(0)?,
+                    created_at_ms: row.get(1)?,
+                    queue_name: row.get(2)?,
+                    is_ally: row.get(3)?,
+                    owner_win: row.get(4)?,
+                    champion_id: row.get(5)?,
+                    kills: row.get(6)?,
+                    deaths: row.get(7)?,
+                    assists: row.get(8)?,
+                    stats_fetched: row.get::<_, i64>(9)? == 1,
+                },
+                note,
+                my_champion_id: row.get::<_, Option<i64>>(10)?.unwrap_or(0),
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(PlayerPage {
+        player,
+        summary,
+        matches,
+    })
+}
+
+/// Małe litery i bez polskich znaków diakrytycznych — tak samo jak po stronie SQL.
+fn fold(text: &str) -> String {
+    text.chars()
+        .map(|character| {
+            DIACRITICS
+                .iter()
+                .find(|(from, _)| *from == character)
+                .map_or_else(|| character.to_ascii_lowercase(), |(_, to)| *to)
+        })
+        .collect()
+}
+
+/// Fragment szukany dosłownie: znaki specjalne `LIKE` dostają ukośnik.
+fn escape_like(fragment: &str) -> String {
+    let mut escaped = String::with_capacity(fragment.len());
+    for character in fragment.chars() {
+        if matches!(character, '%' | '_' | '\\') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::matches::{upsert_full, upsert_skeleton};
+    use crate::db::open_in_memory;
+    use crate::db::testdata::{OWNER, five_vs_five, five_vs_five_skeleton, record, spec};
+    use crate::error::AppError;
+    use crate::model::Player;
+
+    #[test]
+    fn search_finds_fragment_case_insensitively() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        let mut rec = record(
+            1,
+            1000,
+            Some(true),
+            &[spec(OWNER, 100, true, 1), spec("p1", 100, false, 2)],
+        );
+        rec.players[1].game_name = Some("Zębak".into());
+        rec.players[1].tag_line = Some("EUNE".into());
+        upsert_full(&conn, &rec).unwrap();
+
+        let rows = search_players(&conn, OWNER, "zeba", 20).unwrap();
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (rows[0].game_name.as_str(), rows[0].tag_line.as_str()),
+            ("Zębak", "EUNE")
+        );
+        assert_eq!(
+            (
+                rows[0].matches,
+                rows[0].last_at_ms,
+                rows[0].last_champion_id
+            ),
+            (1, 1000, 2)
+        );
+        // Fragment w tagu, wielkie litery i diakrytyki w zapytaniu też działają.
+        assert_eq!(search_players(&conn, OWNER, "eune", 20).unwrap().len(), 1);
+        assert_eq!(search_players(&conn, OWNER, "ZEBA", 20).unwrap().len(), 1);
+        assert_eq!(search_players(&conn, OWNER, "Zębak", 20).unwrap().len(), 1);
+        assert!(search_players(&conn, OWNER, "zzz", 20).unwrap().is_empty());
+    }
+
+    #[test]
+    fn search_returns_empty_for_short_query() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        upsert_full(&conn, &record(1, 1000, Some(true), &five_vs_five())).unwrap();
+
+        assert!(search_players(&conn, OWNER, "", 20).unwrap().is_empty());
+        assert!(search_players(&conn, OWNER, "p", 20).unwrap().is_empty());
+        assert!(search_players(&conn, OWNER, "   ", 20).unwrap().is_empty());
+    }
+
+    #[test]
+    fn search_excludes_the_owner_orders_by_matches_and_respects_limit() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        upsert_full(&conn, &record(1, 1000, Some(true), &five_vs_five())).unwrap();
+        upsert_full(
+            &conn,
+            &record(
+                2,
+                2000,
+                Some(true),
+                &[spec(OWNER, 100, true, 1), spec("p1", 100, false, 2)],
+            ),
+        )
+        .unwrap();
+
+        let rows = search_players(&conn, OWNER, "gracz", 20).unwrap();
+
+        assert_eq!(rows.len(), 9);
+        assert_eq!(
+            (rows[0].puuid.as_str(), rows[0].matches, rows[0].last_at_ms),
+            ("p1", 2, 2000)
+        );
+        assert!(rows.iter().all(|row| row.puuid != OWNER));
+        assert_eq!(search_players(&conn, OWNER, "gracz", 3).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn player_page_lists_matches_newest_first_with_notes() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        upsert_full(&conn, &record(1, 1000, Some(true), &five_vs_five())).unwrap();
+        upsert_full(
+            &conn,
+            &record(
+                2,
+                2000,
+                Some(false),
+                &[spec(OWNER, 100, true, 20), spec("p1", 200, false, 21)],
+            ),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO note (puuid, game_id, text, created_at_ms, updated_at_ms)
+             VALUES ('p1', 1, 'gra agresywnie', 5, 6)",
+            [],
+        )
+        .unwrap();
+
+        let page = player_page(&conn, OWNER, "p1").unwrap();
+
+        assert_eq!(
+            page.player,
+            Player {
+                puuid: "p1".into(),
+                game_name: "Gracz-p1".into(),
+                tag_line: "EUNE".into(),
+                first_seen_ms: 1000,
+                last_seen_ms: 2000,
+            }
+        );
+        assert_eq!(page.summary.matches, 2);
+        assert_eq!(page.matches.len(), 2);
+        let newest = &page.matches[0];
+        assert_eq!(newest.line.game_id, 2);
+        assert_eq!((newest.line.is_ally, newest.line.owner_win), (false, false));
+        assert_eq!(
+            (newest.line.kills, newest.line.deaths, newest.line.assists),
+            (21, 1, 2)
+        );
+        assert_eq!(newest.my_champion_id, 20);
+        assert!(newest.note.is_none());
+        let older = &page.matches[1];
+        assert_eq!(
+            (
+                older.line.is_ally,
+                older.line.owner_win,
+                older.my_champion_id
+            ),
+            (true, true, 1)
+        );
+        assert_eq!(
+            older.note.as_ref().map(|note| note.text.as_str()),
+            Some("gra agresywnie")
+        );
+    }
+
+    #[test]
+    fn player_page_of_unknown_player_is_not_found() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        upsert_full(&conn, &record(1, 1000, Some(true), &five_vs_five())).unwrap();
+
+        assert!(matches!(
+            player_page(&conn, OWNER, "nikt"),
+            Err(AppError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn page_line_of_skeleton_reports_missing_stats() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        upsert_full(&conn, &record(1, 1000, Some(true), &five_vs_five())).unwrap();
+        upsert_skeleton(&conn, &record(2, 2000, None, &five_vs_five_skeleton())).unwrap();
+
+        let page = player_page(&conn, OWNER, "p1").unwrap();
+
+        assert_eq!(page.matches.len(), 2);
+        assert!(!page.matches[0].line.stats_fetched);
+        assert_eq!(
+            (page.matches[0].line.kills, page.matches[0].line.owner_win),
+            (0, false)
+        );
+        assert_eq!(page.summary.matches, 1);
+    }
+}

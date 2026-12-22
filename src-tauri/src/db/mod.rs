@@ -58,6 +58,116 @@ fn prepare(mut conn: Connection) -> AppResult<Db> {
     Ok(Db(Mutex::new(conn)))
 }
 
+/// Zapis i odczyt meczów.
+pub mod matches;
+/// Lista graczy i karta gracza.
+pub mod players;
+/// Podsumowania wspólnych meczów.
+pub mod summary;
+
+/// Dane do testów magazynu.
+#[cfg(test)]
+pub(crate) mod testdata {
+    use crate::model::{MatchPlayerRecord, MatchRecord};
+
+    pub const OWNER: &str = "ja";
+
+    /// `(puuid, drużyna, is_owner, postać, kills/deaths/assists)`; `None` → mecz-szkielet.
+    pub type PlayerSpec<'a> = (&'a str, i64, bool, i64, Option<(i32, i32, i32)>);
+
+    /// Mecz konta `OWNER`; mecz ze statystykami ma `owner_win`, szkielet nie.
+    pub fn record(
+        game_id: i64,
+        created_at_ms: i64,
+        owner_win: Option<bool>,
+        players: &[PlayerSpec<'_>],
+    ) -> MatchRecord {
+        let stats_fetched = owner_win.is_some();
+        MatchRecord {
+            game_id,
+            account_puuid: OWNER.into(),
+            created_at_ms,
+            duration_s: stats_fetched.then_some(1500),
+            queue_id: 450,
+            queue_name: "ARAM".into(),
+            map_id: 12,
+            owner_team: 100,
+            owner_win,
+            game_version: stats_fetched.then(|| "16.24.1".into()),
+            stats_fetched,
+            players: players
+                .iter()
+                .map(
+                    |&(puuid, team, is_owner, champion_id, kda)| MatchPlayerRecord {
+                        puuid: puuid.into(),
+                        game_name: Some(format!("Gracz-{puuid}")),
+                        tag_line: Some("EUNE".into()),
+                        team,
+                        is_owner,
+                        champion_id,
+                        kills: kda.map(|kda| kda.0),
+                        deaths: kda.map(|kda| kda.1),
+                        assists: kda.map(|kda| kda.2),
+                        win: kda.map(|_| {
+                            if team == 100 {
+                                owner_win.unwrap_or(false)
+                            } else {
+                                !owner_win.unwrap_or(false)
+                            }
+                        }),
+                        spell1_id: kda.map(|_| 4),
+                        spell2_id: kda.map(|_| 6),
+                        perks: kda.map(|_| [0; 6]),
+                        perk_primary_style: kda.map(|_| 0),
+                        perk_sub_style: kda.map(|_| 0),
+                        stats_json: kda.map(|_| "{}".into()),
+                    },
+                )
+                .collect(),
+        }
+    }
+
+    /// Gracz o postaci `champion_id`; liczba zabójstw równa się postaci.
+    pub fn spec(
+        puuid: &'static str,
+        team: i64,
+        is_owner: bool,
+        champion_id: i64,
+    ) -> PlayerSpec<'static> {
+        (
+            puuid,
+            team,
+            is_owner,
+            champion_id,
+            Some((champion_id as i32, 1, 2)),
+        )
+    }
+
+    /// Skład 5 na 5 ze statystykami: właściciel i `p1`–`p4` przeciwko `e1`–`e5`.
+    pub fn five_vs_five() -> Vec<PlayerSpec<'static>> {
+        vec![
+            spec(OWNER, 100, true, 1),
+            spec("p1", 100, false, 2),
+            spec("p2", 100, false, 3),
+            spec("p3", 100, false, 4),
+            spec("p4", 100, false, 5),
+            spec("e1", 200, false, 6),
+            spec("e2", 200, false, 7),
+            spec("e3", 200, false, 8),
+            spec("e4", 200, false, 9),
+            spec("e5", 200, false, 10),
+        ]
+    }
+
+    /// Skład 5 na 5 bez statystyk — mecz-szkielet.
+    pub fn five_vs_five_skeleton() -> Vec<PlayerSpec<'static>> {
+        five_vs_five()
+            .into_iter()
+            .map(|(puuid, team, is_owner, _, _)| (puuid, team, is_owner, 0, None))
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
