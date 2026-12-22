@@ -1,0 +1,4 @@
+# Plik podpisany kluczem projektu: jego bajty są częścią podpisu, więc git nie może zmieniać
+# końców linii przy pobieraniu (inaczej test podpisu aktualizacji nie zgadza się na runnerze CI).
+src-tauri/tests/fixtures/update-signed.txt -text
+src-tauri/tests/fixtures/update-signed.txt.sig -text
