@@ -16,7 +16,9 @@ use crate::lcu::assets::{
 };
 use crate::lcu::finder::find_client;
 use crate::lcu::http::LcuClient;
-use crate::model::{AppState, NoteRecord, NowView, PostgameView};
+use crate::model::{
+    AppState, MatchPlayerDetail, NoteRecord, NowView, PlayerListRow, PlayerPage, PostgameView,
+};
 
 /// Ostatnio wysłane stan aplikacji i widoki — komendy oddają je bez czekania na zdarzenie.
 #[derive(Default)]
@@ -83,6 +85,68 @@ pub fn save_note(
 pub fn delete_note(db: State<'_, Arc<Db>>, puuid: String, game_id: i64) -> AppResult<bool> {
     let conn = db.lock()?;
     crate::db::notes::delete_note(&conn, &puuid, game_id)
+}
+
+/// Lista „Historia”: przy pustym fragmencie wszyscy gracze z historii (najwięcej meczów
+/// na początku), przy fragmencie nazwy lub tagu (co najmniej 2 znaki) — pasujący.
+#[tauri::command]
+pub fn search_players(
+    db: State<'_, Arc<Db>>,
+    query: String,
+    limit: Option<u32>,
+) -> AppResult<Vec<PlayerListRow>> {
+    let conn = db.lock()?;
+    let Some(owner) = crate::db::players::owner_puuid(&conn)? else {
+        return Ok(Vec::new());
+    };
+    let limit = limit.unwrap_or(50).clamp(1, 500);
+    if query.trim().is_empty() {
+        crate::db::players::player_list(&conn, &owner, limit)
+    } else {
+        crate::db::players::search_players(&conn, &owner, &query, limit)
+    }
+}
+
+/// Strona gracza: dane, podsumowanie i wspólne mecze.
+#[tauri::command]
+pub fn player_page(db: State<'_, Arc<Db>>, puuid: String) -> AppResult<PlayerPage> {
+    let conn = db.lock()?;
+    let Some(owner) = crate::db::players::owner_puuid(&conn)? else {
+        return Err(AppError::NotFound(format!("gracz {puuid}")));
+    };
+    crate::db::players::player_page(&conn, &owner, &puuid)
+}
+
+/// Wyposażenie, zaklęcia, runy i statystyki gracza z jednego meczu.
+#[tauri::command]
+pub fn match_player_detail(
+    db: State<'_, Arc<Db>>,
+    game_id: i64,
+    puuid: String,
+) -> AppResult<Option<MatchPlayerDetail>> {
+    let conn = db.lock()?;
+    crate::db::detail::match_player_detail(&conn, game_id, &puuid)
+}
+
+/// Nazwy zaklęć przywoływacza.
+#[tauri::command]
+pub async fn spell_names(db: State<'_, Arc<Db>>) -> AppResult<BTreeMap<i64, String>> {
+    let spells = crate::lcu::assets::summoner_spells(&db, &client)
+        .await
+        .unwrap_or_default();
+    Ok(spells
+        .into_iter()
+        .map(|spell| (spell.id, spell.name))
+        .collect())
+}
+
+/// Nazwy run.
+#[tauri::command]
+pub async fn perk_names(db: State<'_, Arc<Db>>) -> AppResult<BTreeMap<i64, String>> {
+    let perks = crate::lcu::assets::perks(&db, &client)
+        .await
+        .unwrap_or_default();
+    Ok(perks.into_iter().map(|perk| (perk.id, perk.name)).collect())
 }
 
 /// Klient League do jednorazowych odczytów; `NotFound`, gdy klient nie działa.

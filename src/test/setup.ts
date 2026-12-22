@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
+import type { MatchPlayerDetail, NoteRecord, PlayerListRow, PlayerPage } from "../types";
 
 // Most do rdzenia (Tauri) zamieniony na atrapę — testy nie dotykają aplikacji.
 vi.mock("../api", () => ({
@@ -9,7 +10,18 @@ vi.mock("../api", () => ({
       throw new Error("brak klienta League");
     }),
     championNames: vi.fn(async () => new Map<number, string>()),
-    itemMeta: vi.fn(async () => null),
+    itemMeta: vi.fn(async (): Promise<null> => null),
+    searchPlayers: vi.fn(async (): Promise<PlayerListRow[]> => []),
+    playerPage: vi.fn(async (): Promise<PlayerPage> => {
+      throw new Error("brak gracza");
+    }),
+    matchPlayerDetail: vi.fn(async (): Promise<MatchPlayerDetail | null> => null),
+    spellNames: vi.fn(async () => new Map<number, string>()),
+    perkNames: vi.fn(async () => new Map<number, string>()),
+    saveNote: vi.fn(async (): Promise<NoteRecord> => {
+      throw new Error("brak gry");
+    }),
+    deleteNote: vi.fn(async () => false),
   },
 }));
 

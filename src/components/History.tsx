@@ -1,0 +1,449 @@
+// Ekran „Historia”: wyszukiwarka graczy, lista graczy i strona wybranego gracza —
+// podsumowanie, wspólne mecze rozwijane po kliknięciu i notatki do poszczególnych meczów.
+// Enter zapisuje notatkę, Esc porzuca; gdy strona gracza ma zniknąć, niezapisany tekst jest zapisywany [D20].
+
+import { Fragment, useEffect, useRef, useState } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
+import { api } from "../api";
+import { formatAgo, formatKda, formatMatches, formatNotes, formatPlayers } from "../lib/format";
+import type { MatchDraft } from "../lib/notes";
+import { playerName } from "../lib/players";
+import { decimal } from "../lib/stats";
+import type { NoteRecord, PlayerListRow, PlayerMatch, PlayerPage } from "../types";
+import { MatchDetail } from "./MatchDetail";
+import { Chip, relationChip, resultChip } from "./ui/Chip";
+import { IconCheck, IconEdit, IconPlus, IconSearch, IconTrash } from "./ui/Icons";
+import { IconButton } from "./ui/IconButton";
+import { Portrait } from "./ui/Portrait";
+
+/** Ilu graczy pokazuje lista naraz. */
+const PAGE = 60;
+/** Czas od ostatniego znaku do wyszukania. */
+const SEARCH_DELAY_MS = 150;
+const ADD_LABEL = "Dodaj notatkę do tego meczu";
+
+type SaveNote = (puuid: string, gameId: number, text: string) => Promise<NoteRecord>;
+type DeleteNote = (puuid: string, gameId: number) => Promise<boolean>;
+
+export function History({
+  saveNote,
+  deleteNote,
+  onDraftsChange,
+}: {
+  saveNote: SaveNote;
+  deleteNote: DeleteNote;
+  /** Zgłasza niezapisany tekst notatek — nadrzędny widok zapisuje go, zanim ekran zniknie [D20]. */
+  onDraftsChange?: (drafts: MatchDraft[]) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [searched, setSearched] = useState("");
+  const [limit, setLimit] = useState(PAGE);
+  const [rows, setRows] = useState<PlayerListRow[]>([]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const drafts = useRef<MatchDraft[]>([]);
+  const reportUp = useRef(onDraftsChange);
+  reportUp.current = onDraftsChange;
+
+  // Wyszukiwanie startuje dopiero po chwili bez pisania.
+  useEffect(() => {
+    const timer = setTimeout(() => setSearched(query), SEARCH_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  // Jednego znaku wyszukiwarka nie przyjmuje — lista prosi o drugi.
+  const short = searched.trim().length === 1;
+
+  useEffect(() => {
+    if (short) {
+      setRows([]);
+      return;
+    }
+    let alive = true;
+    api
+      .searchPlayers(searched, limit)
+      .then((loaded) => {
+        if (alive) setRows(loaded);
+      })
+      .catch(() => {
+        if (alive) setRows([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [searched, limit, short]);
+
+  // Pierwszy gracz listy ma od razu swoją stronę.
+  useEffect(() => {
+    if (selected === null && rows.length > 0) setSelected(rows[0].puuid);
+  }, [rows, selected]);
+
+  const report = (current: MatchDraft[]) => {
+    drafts.current = current;
+    reportUp.current?.(current);
+  };
+
+  const select = (puuid: string) => {
+    if (puuid === selected) return;
+    // Niezapisany tekst notatki na stronie, która znika, jest zapisywany [D20].
+    drafts.current
+      .filter((note) => note.text.trim() !== "")
+      .forEach((note) => {
+        void saveNote(note.puuid, note.gameId, note.text).catch(() => null);
+      });
+    report([]);
+    setSelected(puuid);
+  };
+
+  const hasMore = !short && rows.length === limit;
+  const emptyText = short
+    ? "Podaj co najmniej 2 znaki"
+    : searched.trim()
+      ? "Nie znaleziono gracza"
+      : "Brak zapisanych meczów";
+
+  return (
+    <div className="app history">
+      <div className="top">
+        <label className="search">
+          <IconSearch />
+          <input
+            placeholder="Szukaj gracza"
+            aria-label="Szukaj gracza"
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setLimit(PAGE);
+            }}
+          />
+        </label>
+      </div>
+      <div className="layout">
+        <div className="list">
+          <div className="list-h">
+            <span>Historia</span>
+            <span>{formatPlayers(rows.length)}</span>
+          </div>
+          <div className="list-body">
+            {rows.map((row) => (
+              <button
+                type="button"
+                key={row.puuid}
+                className={row.puuid === selected ? "prow sel" : "prow"}
+                aria-pressed={row.puuid === selected}
+                onClick={() => select(row.puuid)}
+              >
+                <Portrait championId={row.lastChampionId} size="mini" />
+                <span className="n">{playerName(row)}</span>
+                <span className="c">{formatMatches(row.matches)}</span>
+                <span className="t">{formatAgo(row.lastAtMs)}</span>
+              </button>
+            ))}
+            {rows.length === 0 && <p className="empty">{emptyText}</p>}
+            {hasMore && (
+              <button type="button" className="more" onClick={() => setLimit((count) => count + PAGE)}>
+                Pokaż więcej
+              </button>
+            )}
+          </div>
+        </div>
+        {selected === null ? (
+          <div className="detail">
+            <p className="empty">Wybierz gracza z listy</p>
+          </div>
+        ) : (
+          <PlayerPanel
+            key={selected}
+            puuid={selected}
+            saveNote={saveNote}
+            deleteNote={deleteNote}
+            report={report}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Strona gracza: plakietki, pięć pól i wspólne mecze z notatkami. */
+function PlayerPanel({
+  puuid,
+  saveNote,
+  deleteNote,
+  report,
+}: {
+  puuid: string;
+  saveNote: SaveNote;
+  deleteNote: DeleteNote;
+  report: (drafts: MatchDraft[]) => void;
+}) {
+  const [page, setPage] = useState<PlayerPage | null | undefined>(undefined);
+  // Notatki znane stronie: z danych, potem aktualizowane po zapisie i usunięciu.
+  const [notes, setNotes] = useState<Map<number, NoteRecord>>(new Map());
+  const [notesCount, setNotesCount] = useState(0);
+  // Otwarte pola notatek: mecz → tekst.
+  const [fields, setFields] = useState<Map<number, string>>(new Map());
+  const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
+
+  useEffect(() => {
+    let alive = true;
+    setPage(undefined);
+    api
+      .playerPage(puuid)
+      .then((loaded) => {
+        if (!alive) return;
+        setPage(loaded);
+        setNotes(
+          new Map(
+            loaded.matches
+              .filter((match) => match.note)
+              .map((match) => [match.line.gameId, match.note as NoteRecord]),
+          ),
+        );
+        setNotesCount(loaded.summary.notesCount);
+      })
+      .catch(() => {
+        if (alive) setPage(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [puuid]);
+
+  const latestReport = useRef(report);
+  latestReport.current = report;
+  useEffect(() => {
+    latestReport.current([...fields].map(([gameId, text]) => ({ puuid, gameId, text })));
+  }, [fields, puuid]);
+
+  const openField = (gameId: number, text: string) =>
+    setFields((current) => new Map(current).set(gameId, text));
+  const closeField = (gameId: number) =>
+    setFields((current) => {
+      const next = new Map(current);
+      next.delete(gameId);
+      return next;
+    });
+  const toggle = (gameId: number) =>
+    setOpen((current) => {
+      const next = new Set(current);
+      if (!next.delete(gameId)) next.add(gameId);
+      return next;
+    });
+
+  const commit = async (gameId: number, text: string) => {
+    try {
+      const record = await saveNote(puuid, gameId, text);
+      if (!notes.has(gameId)) setNotesCount((count) => count + 1);
+      setNotes((current) => new Map(current).set(gameId, record));
+      closeField(gameId);
+    } catch {
+      // Notatka się nie zapisała — pole zostaje otwarte z tekstem.
+    }
+  };
+
+  // Kosz: przy edycji usuwa zapisaną notatkę, przy nowym wpisie tylko zamyka pole.
+  const trash = async (gameId: number) => {
+    if (notes.has(gameId)) {
+      try {
+        await deleteNote(puuid, gameId);
+      } catch {
+        return;
+      }
+      setNotes((current) => {
+        const next = new Map(current);
+        next.delete(gameId);
+        return next;
+      });
+      setNotesCount((count) => Math.max(0, count - 1));
+    }
+    closeField(gameId);
+  };
+
+  const handleKeys =
+    (gameId: number) =>
+    (event: KeyboardEvent<HTMLInputElement>): void => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        const text = event.currentTarget.value;
+        if (text.trim() !== "") void commit(gameId, text);
+      } else if (event.key === "Escape") {
+        // Esc porzuca tekst i zamyka pole.
+        event.preventDefault();
+        closeField(gameId);
+      }
+    };
+
+  const noteArea = (match: PlayerMatch) => {
+    const gameId = match.line.gameId;
+    const saved = notes.get(gameId) ?? null;
+    const area = (content: ReactNode) => (
+      <div className="notearea" data-testid={`note-${gameId}`}>
+        {content}
+      </div>
+    );
+    const draft = fields.get(gameId);
+    if (draft !== undefined) {
+      return area(
+        <div className={`field${saved ? " edit" : ""}`}>
+          <input
+            autoFocus
+            value={draft}
+            placeholder={ADD_LABEL}
+            aria-label={ADD_LABEL}
+            onChange={(event) => openField(gameId, event.target.value)}
+            onKeyDown={handleKeys(gameId)}
+          />
+          {draft.trim() !== "" && (
+            <>
+              <IconButton label="Zapisz" kind="btn" onClick={() => void commit(gameId, draft)}>
+                <IconCheck />
+              </IconButton>
+              <IconButton label="Usuń" kind="btn danger" onClick={() => void trash(gameId)}>
+                <IconTrash />
+              </IconButton>
+            </>
+          )}
+        </div>,
+      );
+    }
+    if (saved) {
+      return area(
+        <div className="saved">
+          <span className="txt">📝 „{saved.text}”</span>
+          <IconButton label="Edytuj" onClick={() => openField(gameId, saved.text)}>
+            <IconEdit />
+          </IconButton>
+        </div>,
+      );
+    }
+    return area(
+      <IconButton label={ADD_LABEL} kind="iconbtn add" onClick={() => openField(gameId, "")}>
+        <IconPlus />
+      </IconButton>,
+    );
+  };
+
+  const matchBlock = (match: PlayerMatch) => {
+    const { line } = match;
+    const expandable = line.statsFetched;
+    const isOpen = open.has(line.gameId);
+    const relation = relationChip(line.isAlly);
+    const result = line.statsFetched ? resultChip(line.ownerWin) : null;
+    const row = (
+      <>
+        <span className="chev" aria-hidden="true">
+          ›
+        </span>
+        <span className="m-when">{formatAgo(line.createdAtMs)}</span>
+        <span className="m-queue">{line.queueName}</span>
+        <Chip kind={relation.kind}>{relation.label}</Chip>
+        {result ? <Chip kind={result.kind}>{result.label}</Chip> : <span className="m-none">—</span>}
+        <span className="m-kda">
+          {line.statsFetched ? (
+            <>
+              <span className="tag">K/D/A</span>
+              {formatKda(line)}
+            </>
+          ) : (
+            "—"
+          )}
+        </span>
+        <Portrait championId={line.championId} size="mini" />
+      </>
+    );
+    return (
+      <div key={line.gameId} className={isOpen ? "match open" : "match"} data-testid={`match-${line.gameId}`}>
+        {expandable ? (
+          <button type="button" className="m-row" aria-expanded={isOpen} onClick={() => toggle(line.gameId)}>
+            {row}
+          </button>
+        ) : (
+          <div className="m-row" title="Statystyki tego meczu nie są jeszcze pobrane">
+            {row}
+          </div>
+        )}
+        {expandable && isOpen && <MatchDetail gameId={line.gameId} puuid={puuid} />}
+        {noteArea(match)}
+      </div>
+    );
+  };
+
+  if (page === undefined) {
+    return (
+      <div className="detail">
+        <p className="empty">Wczytywanie…</p>
+      </div>
+    );
+  }
+  if (page === null) {
+    return (
+      <div className="detail">
+        <p className="empty">Nie znaleziono gracza</p>
+      </div>
+    );
+  }
+
+  const { summary } = page;
+  const avg = summary.avgKda?.map(decimal).join(" / ") ?? null;
+  const champions = summary.champions.slice(0, 3);
+  const portrait = champions[0]?.championId ?? page.matches[0]?.line.championId ?? 0;
+
+  return (
+    <div className="detail">
+      <div className="dhead">
+        <Portrait championId={portrait} />
+        <div className="name">{playerName(page.player)}</div>
+        <div className="pf">
+          {champions.length > 0 && (
+            <span className="pfchip" data-tip="Postacie, w które grał w meczach z Tobą">
+              {champions.map((champion) => (
+                <Fragment key={champion.championId}>
+                  <Portrait championId={champion.championId} size="mini" />
+                  <span>×{champion.count}</span>
+                </Fragment>
+              ))}
+            </span>
+          )}
+          <span className="pfchip" data-tip="Czas od pierwszego wspólnego meczu">
+            Pierwszy mecz {formatAgo(page.player.firstSeenMs)}
+          </span>
+          <span className="pfchip" data-tip="Liczba twoich notatek o tym graczu">
+            📝 {formatNotes(notesCount)}
+          </span>
+        </div>
+      </div>
+      <div className="cells">
+        <div className="cell" data-tip="Liczba wspólnych meczów">
+          <span className="val">{formatMatches(summary.matches)}</span>
+        </div>
+        <div className="cell" data-tip="Mecze jako sojusznik / przeciwnik">
+          <span className="val">
+            <span className="b">{summary.allies}</span> / <span className="r">{summary.enemies}</span>
+          </span>
+        </div>
+        <div className="cell" data-tip="Twój bilans zwycięstw i porażek">
+          <span className="val">
+            <span className="g">{summary.wins}</span> – <span className="r">{summary.losses}</span>
+          </span>
+        </div>
+        <div className="cell" data-tip="Średnie K/D/A gracza w meczach z Tobą">
+          <span className="val avg">
+            {avg === null ? (
+              "—"
+            ) : (
+              <>
+                <span className="tag">K/D/A</span>
+                {avg}
+              </>
+            )}
+          </span>
+        </div>
+        <div className="cell" data-tip="Czas od ostatniego meczu">
+          <span className="val">{formatAgo(page.player.lastSeenMs)}</span>
+        </div>
+      </div>
+      <div className="sec">Wspólne mecze</div>
+      {page.matches.map(matchBlock)}
+    </div>
+  );
+}

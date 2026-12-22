@@ -36,6 +36,28 @@ fn folded_name_sql() -> String {
     )
 }
 
+/// Konto, na którym ostatnio grano — jego mecze pokazuje „Historia”.
+pub fn owner_puuid(conn: &Connection) -> AppResult<Option<String>> {
+    let puuid: Option<String> = conn
+        .query_row(
+            "SELECT puuid FROM account ORDER BY last_seen_ms DESC, puuid LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(puuid)
+}
+
+/// Gracze z meczów konta — najwięcej meczów na początku, bez samego właściciela;
+/// co najwyżej `limit`. Lista „Historia” przy pustym polu wyszukiwania.
+pub fn player_list(
+    conn: &Connection,
+    account_puuid: &str,
+    limit: u32,
+) -> AppResult<Vec<PlayerListRow>> {
+    list(conn, account_puuid, None, limit)
+}
+
 /// Gracze z meczów konta, których nazwa lub tag zawiera fragment `query`
 /// (co najmniej 2 znaki; bez rozróżniania wielkości liter i polskich znaków diakrytycznych),
 /// bez samego właściciela.
@@ -49,8 +71,21 @@ pub fn search_players(
     if fragment.chars().count() < 2 {
         return Ok(Vec::new());
     }
-    let pattern = format!("%{}%", escape_like(&fold(fragment)));
+    list(
+        conn,
+        account_puuid,
+        Some(format!("%{}%", escape_like(&fold(fragment)))),
+        limit,
+    )
+}
 
+/// Wspólne zapytanie obu list; `pattern` (wyrażenie `LIKE`) ogranicza nazwę z tagiem.
+fn list(
+    conn: &Connection,
+    account_puuid: &str,
+    pattern: Option<String>,
+    limit: u32,
+) -> AppResult<Vec<PlayerListRow>> {
     let rows = conn
         .prepare(&format!(
             r#"
@@ -67,7 +102,7 @@ pub fn search_players(
             JOIN "match" m ON m.game_id = mp.game_id
             WHERE m.account_puuid = ?1
               AND p.puuid != ?1
-              AND {} LIKE ?2 ESCAPE '\'
+              AND (?2 IS NULL OR {} LIKE ?2 ESCAPE '\')
             GROUP BY p.puuid
             ORDER BY matches DESC, last_at_ms DESC, p.game_name
             LIMIT ?3
@@ -339,6 +374,33 @@ mod tests {
         );
         assert!(rows.iter().all(|row| row.puuid != OWNER));
         assert_eq!(search_players(&conn, OWNER, "gracz", 3).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn player_list_returns_everyone_by_matches_then_last_seen() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        upsert_full(&conn, &record(1, 1000, Some(true), &five_vs_five())).unwrap();
+        upsert_full(
+            &conn,
+            &record(
+                2,
+                2000,
+                Some(true),
+                &[spec(OWNER, 100, true, 1), spec("p1", 100, false, 2)],
+            ),
+        )
+        .unwrap();
+
+        let rows = player_list(&conn, OWNER, 20).unwrap();
+
+        assert_eq!(rows.len(), 9);
+        assert_eq!(
+            (rows[0].puuid.as_str(), rows[0].matches, rows[0].last_at_ms),
+            ("p1", 2, 2000)
+        );
+        assert!(rows.iter().all(|row| row.puuid != OWNER));
+        assert_eq!(player_list(&conn, OWNER, 3).unwrap().len(), 3);
     }
 
     #[test]

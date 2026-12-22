@@ -58,6 +58,8 @@ fn prepare(mut conn: Connection) -> AppResult<Db> {
     Ok(Db(Mutex::new(conn)))
 }
 
+/// Szczegóły gracza z jednego meczu.
+pub mod detail;
 /// Pamięć podręczna danych gry.
 pub mod game_data;
 /// Zapis i odczyt meczów.

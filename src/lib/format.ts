@@ -15,6 +15,19 @@ export function formatMatches(count: number): string {
   return plural(count, ["mecz", "mecze", "meczów"]);
 }
 
+export function formatPlayers(count: number): string {
+  return plural(count, ["gracz", "gracze", "graczy"]);
+}
+
+export function formatNotes(count: number): string {
+  return plural(count, ["notatka", "notatki", "notatek"]);
+}
+
+/** Liczba z tysiącami oddzielonymi spacją niełamiącą: „32 366”. */
+export function formatNumber(value: number): string {
+  return String(Math.round(value)).replace(/\B(?=(\d{3})+(?!\d))/g, "\u00a0");
+}
+
 const DAY = 86_400_000;
 
 function startOfDay(date: Date): number {
