@@ -1,0 +1,47 @@
+// Formatowanie tekstów interfejsu po polsku.
+
+type Forms = [one: string, few: string, many: string];
+
+/** Polska odmiana liczby: 1 mecz, 2 mecze, 5 meczów (12–14 → „meczów”, 22 → „mecze”). */
+export function plural(count: number, forms: Forms): string {
+  const last = Math.abs(count) % 10;
+  const tens = Math.floor((Math.abs(count) % 100) / 10);
+  const form =
+    count === 1 ? 0 : tens === 1 || last === 0 || last >= 5 ? 2 : last >= 2 ? 1 : 2;
+  return `${count} ${forms[form]}`;
+}
+
+export function formatMatches(count: number): string {
+  return plural(count, ["mecz", "mecze", "meczów"]);
+}
+
+const DAY = 86_400_000;
+
+function startOfDay(date: Date): number {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+
+/** Czas, jaki minął od daty: dziś, wczoraj, 3 dni temu, 2 miesiące temu, 1 rok temu. */
+export function formatAgo(atMs: number, nowMs: number = Date.now()): string {
+  const date = new Date(atMs);
+  const now = new Date(nowMs);
+  const days = Math.round((startOfDay(now) - startOfDay(date)) / DAY);
+  if (days <= 0) return "dziś";
+  if (days === 1) return "wczoraj";
+  if (days < 32) return `${days} dni temu`;
+
+  let months = (now.getFullYear() - date.getFullYear()) * 12 + (now.getMonth() - date.getMonth());
+  if (now.getDate() < date.getDate()) months -= 1;
+  if (months < 12) return `${plural(months, ["miesiąc", "miesiące", "miesięcy"])} temu`;
+  const years = Math.floor(months / 12);
+  return `${plural(years, ["rok", "lata", "lat"])} temu`;
+}
+
+export function formatKda(kda: { kills: number; deaths: number; assists: number }): string {
+  return `${kda.kills}/${kda.deaths}/${kda.assists}`;
+}
+
+/** Nazwa z tagiem: „Zębak#EUNE”, a bez tagu sama nazwa. */
+export function fullName(gameName: string, tagLine: string): string {
+  return tagLine ? `${gameName}#${tagLine}` : gameName;
+}

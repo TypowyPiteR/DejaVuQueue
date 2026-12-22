@@ -1,0 +1,24 @@
+// Most do rdzenia: komendy Tauri i zdarzenia nadchodzące od supervisora.
+
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import type { AppState, NowView } from "./types";
+
+export const api = {
+  getAppState: () => invoke<AppState | null>("get_app_state"),
+  getNow: () => invoke<NowView | null>("get_now"),
+  hideWindow: () => invoke<void>("hide_window"),
+  quit: () => invoke<void>("quit"),
+  openHistory: () => invoke<void>("open_history"),
+  closeHistory: () => invoke<void>("close_history"),
+
+  minimize: () => getCurrentWindow().minimize(),
+  toggleMaximize: () => getCurrentWindow().toggleMaximize(),
+
+  onAppState: (handler: (state: AppState) => void): Promise<UnlistenFn> =>
+    listen<AppState>("app-state", (event) => handler(event.payload)),
+  onNow: (handler: (view: NowView) => void): Promise<UnlistenFn> =>
+    listen<NowView>("now", (event) => handler(event.payload)),
+};

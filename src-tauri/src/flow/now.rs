@@ -1,18 +1,21 @@
 //! Ekran „Teraz”: bieżący mecz i wspólna historia z każdym graczem — bez bieżącego meczu.
 
 use crate::db::Db;
-use crate::db::players::last_shared_match;
+use crate::db::players::shared_matches;
 use crate::db::summary::{latest_note, summary_excluding};
 use crate::error::AppResult;
 use crate::model::{MatchPlayerRecord, MatchRecord, NowPlayer, NowView};
 
 /// Buduje dane ekranu „Teraz” z zapisanego szkieletu bieżącego meczu.
+/// Ile ostatnich wspólnych meczów pokazuje dymek karty.
+const RECENT_MATCHES: u32 = 8;
+
 pub fn build_now(db: &Db, skeleton: &MatchRecord) -> AppResult<NowView> {
     let conn = db.lock()?;
     let player = |player: &MatchPlayerRecord| -> AppResult<NowPlayer> {
         // Historia użytkownika ze sobą samym nie ma sensu.
-        let (summary, last_match, latest_note) = if player.is_owner {
-            (None, None, None)
+        let (summary, recent_matches, latest_note) = if player.is_owner {
+            (None, Vec::new(), None)
         } else {
             let summary = summary_excluding(
                 &conn,
@@ -22,11 +25,12 @@ pub fn build_now(db: &Db, skeleton: &MatchRecord) -> AppResult<NowView> {
             )?;
             (
                 (summary.matches > 0).then_some(summary),
-                last_shared_match(
+                shared_matches(
                     &conn,
                     &skeleton.account_puuid,
                     &player.puuid,
                     skeleton.game_id,
+                    RECENT_MATCHES,
                 )?,
                 latest_note(&conn, &player.puuid)?,
             )
@@ -38,8 +42,9 @@ pub fn build_now(db: &Db, skeleton: &MatchRecord) -> AppResult<NowView> {
             champion_id: player.champion_id,
             is_ally: skeleton.is_ally(player),
             summary,
-            last_match,
+            last_match: recent_matches.first().cloned(),
             latest_note,
+            recent_matches,
         })
     };
 
@@ -60,6 +65,7 @@ pub fn build_now(db: &Db, skeleton: &MatchRecord) -> AppResult<NowView> {
             summary: None,
             last_match: None,
             latest_note: None,
+            recent_matches: Vec::new(),
         },
     };
 
