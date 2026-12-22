@@ -160,6 +160,42 @@ pub struct AppState {
     pub setup_done: bool,
     /// Tryb demo — dane przykładowe, nie z prawdziwego klienta League.
     pub demo: bool,
+    /// Problem widoczny dla użytkownika, gdy żaden mecz nie jest na ekranie.
+    pub problem: Option<Problem>,
+}
+
+/// Problem zgłaszany w stanie aplikacji: klient niedostępny albo nieudana operacja.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Problem {
+    pub kind: ProblemKind,
+    /// Komunikat w języku użytkownika.
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProblemKind {
+    /// Proces klienta League działa, ale klient nie odpowiada albo odrzuca poświadczenia.
+    Unreachable,
+    /// Operacja rdzenia się nie powiodła — np. zapis meczu do bazy.
+    Failure,
+}
+
+impl Problem {
+    pub fn unreachable(text: impl Into<String>) -> Self {
+        Self {
+            kind: ProblemKind::Unreachable,
+            text: text.into(),
+        }
+    }
+
+    pub fn failure(text: impl Into<String>) -> Self {
+        Self {
+            kind: ProblemKind::Failure,
+            text: text.into(),
+        }
+    }
 }
 
 /// Ustawienia aplikacji i stan pierwszego uruchomienia — dla ekranu ustawień.
