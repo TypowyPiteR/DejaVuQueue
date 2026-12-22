@@ -1,5 +1,6 @@
-// Dymek po najechaniu na kartę gracza: „Wspólne mecze”, po wierszu na mecz.
+// Dymek po najechaniu na kartę gracza: wspólne mecze, po wierszu na mecz.
 
+import { useTranslation } from "react-i18next";
 import { formatAgo, formatKda } from "../lib/format";
 import { playerName } from "../lib/players";
 import type { NowPlayer } from "../types";
@@ -7,6 +8,7 @@ import { Chip, relationChip, resultChip } from "./ui/Chip";
 import { Portrait } from "./ui/Portrait";
 
 export function Popover({ player }: { player: NowPlayer }) {
+  const { t } = useTranslation();
   const relation = (isAlly: boolean) => {
     const chip = relationChip(isAlly);
     return <Chip kind={chip.kind}>{chip.label}</Chip>;
@@ -19,7 +21,7 @@ export function Popover({ player }: { player: NowPlayer }) {
   return (
     <div className="tip" aria-hidden="true">
       <div className="tip-h">
-        {playerName(player)} <span>Wspólne mecze</span>
+        {playerName(player)} <span>{t("common.sharedGames")}</span>
       </div>
       {player.latestNote && <div className="tip-note">📝 „{player.latestNote}”</div>}
       {player.recentMatches.length > 0 && (

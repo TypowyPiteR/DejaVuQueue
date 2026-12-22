@@ -1,12 +1,17 @@
 // Obliczenia statystyk wyświetlane w „Historia”.
 
+import i18n from "../i18n";
+
 export { formatDuration } from "./format";
 
 type Kda = { kills: number | null; deaths: number | null; assists: number | null };
 
-/** Liczba z jednym miejscem po przecinku: „9,0”. */
+/** Liczba z jednym miejscem po przecinku w bieżącym języku: „9,0”, po angielsku „9.0”. */
 export function decimal(value: number): string {
-  return value.toFixed(1).replace(".", ",");
+  return new Intl.NumberFormat(i18n.language === "en" ? "en-US" : "pl-PL", {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  }).format(value);
 }
 
 /** Średnie K/D/A z jednym miejscem po przecinku („9,0”); `null` bez meczów ze statystykami. */

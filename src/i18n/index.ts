@@ -12,12 +12,9 @@ export type Lang = "pl" | "en";
 
 const resources = { pl: { translation: pl.ui }, en: { translation: en.ui } } as const;
 
-declare module "i18next" {
-  interface CustomTypeOptions {
-    defaultNS: "translation";
-    resources: typeof resources;
-  }
-}
+// Klucze są nietypowane: typowanie biblioteki zna tylko końcówkę „_plural”, a polska odmiana
+// wymaga „_one / _few / _many / _other”. Poprawność kluczy sprawdza `src/i18n/i18n.test.ts`
+// (skrypt `scripts/i18n-sync.mjs`), który porównuje kod z oboma plikami językowymi.
 
 // Zasoby są w programie, więc inicjalizacja jest synchroniczna: pierwszy rysunek ma już teksty.
 void i18next.use(initReactI18next).init({

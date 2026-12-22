@@ -1,7 +1,10 @@
 // Tekst błędu do pokazania użytkownikowi.
 
-/** Komunikat błędu: rdzeń wysyła gotowy tekst po polsku, most Tauri — łańcuch albo `Error`. */
+import i18n from "../i18n";
+
+/** Komunikat błędu: rdzeń wysyła gotowy tekst w języku użytkownika, most Tauri — łańcuch albo `Error`. */
 export function message(error: unknown): string {
   if (error instanceof Error) return error.message;
-  return typeof error === "string" ? error : JSON.stringify(error) ?? "Nieznany błąd";
+  if (typeof error === "string") return error;
+  return JSON.stringify(error) ?? i18n.t("common.unknownError");
 }

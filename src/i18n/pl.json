@@ -1,5 +1,81 @@
 {
   "ui": {
+    "common": {
+      "ally": "Sojusznik",
+      "opponent": "Przeciwnik",
+      "victory": "Zwycięstwo",
+      "defeat": "Porażka",
+      "me": "Ty",
+      "edit": "Edytuj",
+      "save": "Zapisz",
+      "delete": "Usuń",
+      "sharedGames": "Wspólne mecze",
+      "allies": "Sojusznicy",
+      "enemies": "Przeciwnicy",
+      "unknownError": "Nieznany błąd",
+      "matches_one": "{{count}} mecz",
+      "matches_few": "{{count}} mecze",
+      "matches_many": "{{count}} meczów",
+      "matches_other": "{{count}} meczów",
+      "players_one": "{{count}} gracz",
+      "players_few": "{{count}} gracze",
+      "players_many": "{{count}} graczy",
+      "players_other": "{{count}} graczy",
+      "notes_one": "{{count}} notatka",
+      "notes_few": "{{count}} notatki",
+      "notes_many": "{{count}} notatek",
+      "notes_other": "{{count}} notatek",
+      "olderNotes_one": "{{count}} wcześniejsza",
+      "olderNotes_few": "{{count}} wcześniejsze",
+      "olderNotes_many": "{{count}} wcześniejszych",
+      "olderNotes_other": "{{count}} wcześniejszych",
+      "tip": {
+        "total": "Ogółem",
+        "matches": "Liczba wspólnych meczów",
+        "relation": "Mecze jako sojusznik / przeciwnik",
+        "balance": "Twój bilans zwycięstw i porażek",
+        "lastGame": "Czas od ostatniego meczu",
+        "lastRelation": "Relacja w ostatnim meczu",
+        "lastResult": "Twój wynik w ostatnim meczu",
+        "lastKda": "Statystyki gracza w ostatnim meczu",
+        "lastChampion": "Postać i tryb w ostatnim meczu"
+      }
+    },
+    "notes": {
+      "placeholder": "Dodaj notatkę do tego meczu",
+      "forPlayer": "Notatka do {{name}}"
+    },
+    "now": {
+      "status": {
+        "waiting": "Czekam na rozpoczęcie gry",
+        "off": "Klient League nie jest uruchomiony",
+        "unreachable": "Nie można połączyć się z klientem League",
+        "failure": "Coś poszło nie tak"
+      }
+    },
+    "ago": {
+      "today": "dziś",
+      "yesterday": "wczoraj",
+      "days_one": "{{count}} dzień temu",
+      "days_few": "{{count}} dni temu",
+      "days_many": "{{count}} dni temu",
+      "days_other": "{{count}} dni temu",
+      "months_one": "{{count}} miesiąc temu",
+      "months_few": "{{count}} miesiące temu",
+      "months_many": "{{count}} miesięcy temu",
+      "months_other": "{{count}} miesięcy temu",
+      "years_one": "{{count}} rok temu",
+      "years_few": "{{count}} lata temu",
+      "years_many": "{{count}} lat temu",
+      "years_other": "{{count}} lat temu"
+    },
+    "settings": {
+      "restore_one": "Wczytano {{count}} mecz",
+      "restore_few": "Wczytano {{count}} mecze",
+      "restore_many": "Wczytano {{count}} meczów",
+      "restore_other": "Wczytano {{count}} meczów",
+      "restoreBackup": "Poprzednia baza: {{backup}}"
+    },
     "topbar": {
       "game": "Gra",
       "history": "Historia",
