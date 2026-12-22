@@ -6,6 +6,9 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AppState,
+  ImportCount,
+  ImportProgress,
+  ImportReport,
   ItemMeta,
   MatchPlayerDetail,
   NoteRecord,
@@ -13,6 +16,7 @@ import type {
   PlayerListRow,
   PlayerPage,
   PostgameView,
+  SettingsView,
 } from "./types";
 
 export const api = {
@@ -27,6 +31,25 @@ export const api = {
     invoke<NoteRecord>("save_note", { puuid, gameId, text }),
   deleteNote: (puuid: string, gameId: number) =>
     invoke<boolean>("delete_note", { puuid, gameId }),
+
+  // Ustawienia i pierwsze uruchomienie.
+  getSettings: () => invoke<SettingsView>("get_settings"),
+  /** Zmienia podane ustawienia; niepodane zostają bez zmian. */
+  setSettings: (changes: { autostart?: boolean; checkUpdates?: boolean }) =>
+    invoke<SettingsView>("set_settings", {
+      autostart: changes.autostart ?? null,
+      checkUpdates: changes.checkUpdates ?? null,
+    }),
+  /** Okno wyboru folderu; `null`, gdy użytkownik je zamknął. */
+  chooseDataDir: () => invoke<string | null>("choose_data_dir"),
+  moveDataDir: (newDir: string) => invoke<SettingsView>("move_data_dir", { newDir }),
+  openDataDir: () => invoke<void>("open_data_dir"),
+  /** Koniec pierwszego uruchomienia: folder (`null` — bez zmiany) i liczba meczów do importu. */
+  completeSetup: (dataDir: string | null, importCount: ImportCount) =>
+    invoke<void>("complete_setup", { dataDir, importCount }),
+  deleteAllData: () => invoke<void>("delete_all_data"),
+  /** Import najnowszych meczów; postęp przychodzi zdarzeniem `import-progress`. */
+  runImport: (count: ImportCount) => invoke<ImportReport>("run_import", { count }),
 
   // Ikona jako adres `data:image/png;base64,…`; `NotFound`, gdy nie ma klienta League ani ikony w pamięci.
   assetUrl: (kind: "champion" | "item" | "spell", id: number) =>
@@ -60,4 +83,8 @@ export const api = {
     listen<NowView>("now", (event) => handler(event.payload)),
   onPostgame: (handler: (view: PostgameView) => void): Promise<UnlistenFn> =>
     listen<PostgameView>("postgame", (event) => handler(event.payload)),
+  onImportProgress: (handler: (step: ImportProgress) => void): Promise<UnlistenFn> =>
+    listen<ImportProgress>("import-progress", (event) => handler(event.payload)),
+  onOpenSettings: (handler: () => void): Promise<UnlistenFn> =>
+    listen<unknown>("open-settings", () => handler()),
 };

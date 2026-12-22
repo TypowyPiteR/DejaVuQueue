@@ -41,6 +41,10 @@ pub enum Input {
     BackfillDone,
     OpenHistory,
     CloseHistory,
+    /// Pierwsze uruchomienie dokończone.
+    SetupCompleted,
+    /// Wszystkie dane usunięte — wracamy do pierwszego uruchomienia.
+    SetupReset,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +163,20 @@ impl Machine {
             }
             Input::OpenHistory => self.show(View::History),
             Input::CloseHistory => self.show(View::Now),
+            // Pierwsze uruchomienie dokończone [D14]. Gdy już było dokończone, nic się nie zmienia.
+            Input::SetupCompleted => {
+                if self.view == View::Setup {
+                    self.view = View::Now;
+                    vec![Effect::EmitState]
+                } else {
+                    Vec::new()
+                }
+            }
+            // „Usuń wszystkie dane”: aplikacja wraca do ekranu pierwszego uruchomienia.
+            Input::SetupReset => {
+                self.view = View::Setup;
+                vec![Effect::EmitState]
+            }
         }
     }
 
@@ -556,5 +574,35 @@ mod tests {
     fn initial_view_follows_setup() {
         assert_eq!(Machine::new(false).view(), View::Setup);
         assert_eq!(Machine::new(true).view(), View::Now);
+    }
+
+    #[test]
+    fn setup_completed_moves_machine_from_setup_to_now() {
+        let mut machine = Machine::new(false);
+
+        let effects = machine.step(Input::SetupCompleted);
+
+        assert_eq!(effects, vec![Effect::EmitState]);
+        assert_eq!(machine.view(), View::Now);
+    }
+
+    #[test]
+    fn setup_completed_changes_nothing_when_already_done() {
+        let mut machine = finished_game();
+
+        let effects = machine.step(Input::SetupCompleted);
+
+        assert!(effects.is_empty());
+        assert_eq!(machine.view(), View::Postgame);
+    }
+
+    #[test]
+    fn reset_returns_machine_to_setup() {
+        let mut machine = finished_game();
+
+        let effects = machine.step(Input::SetupReset);
+
+        assert_eq!(effects, vec![Effect::EmitState]);
+        assert_eq!(machine.view(), View::Setup);
     }
 }

@@ -4,6 +4,8 @@ import { api } from "./api";
 import { History } from "./components/History";
 import { Now } from "./components/Now";
 import { Postgame } from "./components/Postgame";
+import { Settings } from "./components/Settings";
+import { Setup } from "./components/Setup";
 import { TopBar } from "./components/TopBar";
 import { dirtyNotes } from "./lib/notes";
 import type { MatchDraft } from "./lib/notes";
@@ -13,6 +15,7 @@ import "./styles/cards.css";
 import "./styles/now.css";
 import "./styles/postgame.css";
 import "./styles/history.css";
+import "./styles/settings.css";
 
 export default function App() {
   const [appState, setAppState] = useState<AppState | null>(null);
@@ -20,6 +23,7 @@ export default function App() {
   const [postgame, setPostgame] = useState<PostgameView | null>(null);
   // Ekran pokazywany z opóźnieniem względem stanu, gdy trzeba najpierw zapisać notatki [D20].
   const [shownView, setShownView] = useState<View>("now");
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const drafts = useRef<Map<string, string>>(new Map());
   const historyDrafts = useRef<MatchDraft[]>([]);
   const savedOnScreen = useRef<Map<string, string>>(new Map());
@@ -39,6 +43,8 @@ export default function App() {
     api.onAppState(setAppState).then(keep);
     api.onNow(setNow).then(keep);
     api.onPostgame(setPostgame).then(keep);
+    // „Ustawienia” z menu zasobnika otwierają panel nad bieżącym ekranem.
+    api.onOpenSettings(() => setSettingsOpen(true)).then(keep);
     // Stan sprzed subskrypcji — zdarzenia mogły przyjść przed uruchomieniem interfejsu.
     api.getAppState().then((state) => setAppState((current) => current ?? state));
     api.getNow().then((view) => setNow((current) => current ?? view));
@@ -95,6 +101,7 @@ export default function App() {
         clientConnected={appState?.clientConnected ?? false}
         demo={appState?.demo ?? false}
         onToggleHistory={() => (view === "history" ? api.closeHistory() : api.openHistory())}
+        onOpenSettings={() => setSettingsOpen(true)}
         onMinimize={api.minimize}
         onToggleMaximize={api.toggleMaximize}
         onClose={api.hideWindow}
@@ -124,8 +131,9 @@ export default function App() {
             }}
           />
         )}
-        {shownView === "setup" && <Placeholder title="Pierwsze uruchomienie" />}
+        {shownView === "setup" && <Setup onComplete={api.completeSetup} />}
       </div>
+      {settingsOpen && <Settings onClose={() => setSettingsOpen(false)} />}
     </div>
   );
 }

@@ -40,6 +40,22 @@ pub fn open_in_memory() -> AppResult<Db> {
     prepare(Connection::open_in_memory()?)
 }
 
+/// Usuwa wszystkie dane: mecze, występy, graczy, konto, notatki i pamięć podręczną danych gry.
+/// Schemat zostaje — baza nadal przyjmuje nowe mecze.
+pub fn wipe(conn: &Connection) -> AppResult<()> {
+    conn.execute_batch(
+        r#"
+        DELETE FROM note;
+        DELETE FROM match_player;
+        DELETE FROM "match";
+        DELETE FROM player;
+        DELETE FROM account;
+        DELETE FROM game_data;
+        "#,
+    )?;
+    Ok(())
+}
+
 fn prepare(mut conn: Connection) -> AppResult<Db> {
     conn.pragma_update(None, "foreign_keys", true)?;
     conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
@@ -177,6 +193,9 @@ pub(crate) mod testdata {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::game_data::game_data as cached;
+    use crate::db::matches::upsert_full;
+    use testdata::{five_vs_five, record};
 
     fn table_count(conn: &rusqlite::Connection) -> i64 {
         conn.query_row(
@@ -231,5 +250,44 @@ mod tests {
             .pragma_query_value(None, "foreign_keys", |row| row.get(0))
             .unwrap();
         assert_eq!(foreign_keys, 1);
+    }
+
+    #[test]
+    fn wipe_removes_every_match_player_note_and_cached_name() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        upsert_full(&conn, &record(1, 1000, Some(true), &five_vs_five())).unwrap();
+        conn.execute(
+            "INSERT INTO note (puuid, game_id, text, created_at_ms, updated_at_ms)
+             VALUES ('p1', 1, 'notatka', 1, 1)",
+            [],
+        )
+        .unwrap();
+        let cached: Vec<i64> = cached(&conn, "queues", 0, || Ok(vec![450])).unwrap();
+        assert_eq!(cached, [450]);
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+        };
+        assert!(count("\"match\"") > 0 && count("player") > 0);
+
+        wipe(&conn).unwrap();
+
+        assert_eq!(
+            (
+                count("note"),
+                count("match_player"),
+                count("\"match\""),
+                count("player"),
+                count("account"),
+                count("game_data")
+            ),
+            (0, 0, 0, 0, 0, 0)
+        );
+        // Schemat zostaje: baza nadal przyjmuje nowe mecze.
+        upsert_full(&conn, &record(2, 2000, Some(true), &five_vs_five())).unwrap();
+        assert_eq!(count("\"match\""), 1);
     }
 }

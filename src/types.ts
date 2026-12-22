@@ -192,3 +192,35 @@ export interface PlayerPage {
   summary: Summary;
   matches: PlayerMatch[];
 }
+
+/** Ustawienia aplikacji i stan pierwszego uruchomienia. */
+export interface SettingsView {
+  autostart: boolean;
+  checkUpdates: boolean;
+  /** Obecny katalog z danymi. */
+  dataDir: string;
+  setupDone: boolean;
+  /** Czy ustawiono token GitHuba do aktualizacji. */
+  githubTokenSet: boolean;
+}
+
+/** Liczba meczów do zaimportowania: `0` — żadnego, `null` — wszystkie. */
+export type ImportCount = number | null;
+
+export interface ImportProgress {
+  /** Ile meczów już pobrano. */
+  done: number;
+  /** Ile meczów zostanie pobrane łącznie (limit albo tyle, ile klient pokazał). */
+  total: number;
+}
+
+export interface ImportReport {
+  /** Pobrane i zapisane mecze (także dokończone szkielety). */
+  fetched: number;
+  skippedExisting: number;
+  /** Mecze poza zakresem [D17]: TFT, trening, sami boty. */
+  skippedFiltered: number;
+  newPlayers: number;
+  /** Mecze, których klient jeszcze nie ma. */
+  failed: number;
+}

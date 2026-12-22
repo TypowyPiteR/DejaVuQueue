@@ -1,13 +1,16 @@
 //! Komendy wywoływane z interfejsu.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use tauri::{AppHandle, Emitter as _, State, Window};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::config::{self, Config};
 use crate::db::Db;
 use crate::error::{AppError, AppResult, LcuError};
 use crate::flow::source::{LiveSource, Source};
@@ -20,8 +23,10 @@ use crate::lcu::http::LcuClient;
 use crate::lcu::ws::ReconnectPolicy;
 use crate::model::{
     AppState, MatchPlayerDetail, NoteRecord, NowView, PlayerListRow, PlayerPage, PostgameView,
+    SettingsView,
 };
 use crate::sync::{self, ImportReport, account_of};
+use crate::tray;
 
 /// Ostatnio wysłane stan aplikacji i widoki — komendy oddają je bez czekania na zdarzenie.
 #[derive(Default)]
@@ -34,8 +39,195 @@ pub struct Latest {
 /// Kanał do automatu stanów — tędy przyciski interfejsu podają mu wejścia.
 pub struct ToMachine(pub UnboundedSender<Input>);
 
-/// Katalog danych aplikacji — w nim leży pamięć podręczna ikon.
-pub struct DataDir(pub PathBuf);
+/// Ustawienia aplikacji i stan pierwszego uruchomienia.
+#[tauri::command]
+pub fn get_settings() -> AppResult<SettingsView> {
+    settings_view()
+}
+
+/// Zmienia ustawienia; `None` zostawia wartość bez zmian. Autostart jest od razu dopasowany
+/// do nowego ustawienia.
+#[tauri::command]
+pub fn set_settings(
+    app: AppHandle,
+    autostart: Option<bool>,
+    check_updates: Option<bool>,
+) -> AppResult<SettingsView> {
+    let data_dir = config::active_data_dir()?;
+    let mut cfg = Config::load(&data_dir)?;
+    let was_autostart = cfg.autostart;
+    if let Some(value) = autostart {
+        cfg.autostart = value;
+    }
+    if let Some(value) = check_updates {
+        cfg.check_updates = value;
+    }
+    cfg.save(&data_dir)?;
+    if was_autostart != cfg.autostart && !crate::demo::enabled() {
+        tray::sync_autostart(&cfg, &tray::PluginAutostart(app))?;
+    }
+    settings_view()
+}
+
+/// Okno wyboru folderu danych; `None`, gdy użytkownik je zamknął.
+#[tauri::command]
+pub async fn choose_data_dir(app: AppHandle) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("Wybierz folder danych Déjà Queue")
+            .blocking_pick_folder()
+    })
+    .await
+    .ok()
+    .flatten()
+    .and_then(|path| path.into_path().ok())
+    .map(|path| path.to_string_lossy().into_owned())
+}
+
+/// Przenosi dane do `new_dir` i zapamiętuje nowy katalog.
+#[tauri::command]
+pub async fn move_data_dir(db: State<'_, Arc<Db>>, new_dir: String) -> AppResult<SettingsView> {
+    if crate::demo::enabled() {
+        return Err(AppError::InvalidData(
+            "w trybie demo folderu danych nie da się zmienić".into(),
+        ));
+    }
+    relocate(&db, &new_dir)?;
+    settings_view()
+}
+
+/// Otwiera folder danych w Eksploratorze.
+#[tauri::command]
+pub fn open_data_dir(app: AppHandle) -> AppResult<()> {
+    let dir = config::active_data_dir()?;
+    std::fs::create_dir_all(&dir)?;
+    app.opener()
+        .open_path(dir.to_string_lossy().into_owned(), None::<&str>)
+        .map_err(|error| AppError::System(format!("otwarcie folderu danych: {error}")))?;
+    Ok(())
+}
+
+/// Koniec pierwszego uruchomienia [D14]: folder danych (ten sam, gdy `None`) i liczba meczów
+/// do zaimportowania — `None` znaczy wszystkie, `0` żadnego. Import rusza w tle; bez klienta
+/// League ustawienia i tak są zapisane, a historię da się zaimportować później.
+#[tauri::command]
+pub async fn complete_setup(
+    app: AppHandle,
+    db: State<'_, Arc<Db>>,
+    to_machine: State<'_, ToMachine>,
+    data_dir: Option<String>,
+    import_count: Option<u32>,
+) -> AppResult<()> {
+    if let Some(dir) = data_dir.filter(|dir| !dir.is_empty()) {
+        relocate(&db, &dir)?;
+    }
+    let dir = config::active_data_dir()?;
+    let mut cfg = Config::load(&dir)?;
+    cfg.setup_done = true;
+    cfg.save(&dir)?;
+    let _ = to_machine.0.send(Input::SetupCompleted);
+    if !crate::demo::enabled() && import_count != Some(0) {
+        start_import(&app, &db, import_count);
+    }
+    Ok(())
+}
+
+/// „Usuń wszystkie dane”: czyści bazę, ikony i ustawienia; aplikacja wraca do pierwszego uruchomienia.
+#[tauri::command]
+pub fn delete_all_data(db: State<'_, Arc<Db>>, to_machine: State<'_, ToMachine>) -> AppResult<()> {
+    let dir = config::active_data_dir()?;
+    {
+        let conn = db.lock()?;
+        crate::db::wipe(&conn)?;
+    }
+    config::remove(&dir.join("ikony"))?;
+    Config::default().save(&dir)?;
+    let _ = to_machine.0.send(Input::SetupReset);
+    Ok(())
+}
+
+fn settings_view() -> AppResult<SettingsView> {
+    let data_dir = config::active_data_dir()?;
+    let cfg = Config::load(&data_dir)?;
+    Ok(SettingsView {
+        autostart: cfg.autostart,
+        check_updates: cfg.check_updates,
+        data_dir: data_dir.to_string_lossy().into_owned(),
+        setup_done: cfg.setup_done,
+        github_token_set: false,
+    })
+}
+
+/// Rzeczy, z których składają się dane aplikacji.
+const DATA_ITEMS: [&str; 3] = [crate::db::DB_FILE, "config.json", "ikony"];
+
+/// Przenosi dane do `to`: kopiuje pliki, przestawia otwarte połączenie bazy i zapamiętuje nowy
+/// katalog w rejestrze. Pliki ze starego miejsca znikają dopiero, gdy baza otworzy się w nowym.
+fn relocate(db: &Db, dir: &str) -> AppResult<()> {
+    // Pełna ścieżka w jednym zapisie: te same ukośniki, bez kropek i podwójnych separatorów.
+    let to: PathBuf = Path::new(dir).components().collect();
+    config::require_absolute(&to)?;
+    let from = config::active_data_dir()?;
+    if from == to {
+        return Ok(());
+    }
+    // Blokada trzyma się do przestawienia: w tym czasie nikt nie zapisuje do bazy.
+    let mut conn = db.lock()?;
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    config::move_data_dir(&from, &to)?;
+    match crate::db::open(&to) {
+        Ok(fresh) => {
+            config::set_data_dir(&to)?;
+            *conn = fresh
+                .0
+                .into_inner()
+                .expect("świeżo otwarta baza bez blokady");
+        }
+        Err(error) => {
+            // Nowa baza się nie otworzyła: cofnij kopię, stara zostaje w użyciu.
+            for name in DATA_ITEMS {
+                let _ = config::remove(&to.join(name));
+            }
+            return Err(error);
+        }
+    }
+    drop(conn);
+    for name in DATA_ITEMS {
+        let _ = config::remove(&from.join(name));
+    }
+    Ok(())
+}
+
+/// Import w tle z postępem do interfejsu: `import-progress`, potem `import-done` albo `import-failed`.
+fn start_import(app: &AppHandle, db: &Arc<Db>, count: Option<u32>) {
+    let app = app.clone();
+    let db = db.clone();
+    tokio::spawn(async move {
+        let reported = async {
+            let creds = find_client().ok_or_else(|| AppError::Message(NO_CLIENT.into()))?;
+            let (source, _) = LiveSource::open(&creds, ReconnectPolicy::default(), false).await?;
+            let account = account_of(&source.current_summoner().await?);
+            sync::import_history(&source, &db, &account, count, &|step| {
+                let _ = app.emit("import-progress", step);
+            })
+            .await
+        }
+        .await;
+        match reported {
+            Ok(report) => {
+                let _ = app.emit("import-done", report);
+            }
+            Err(error) => {
+                let _ = app.emit("import-failed", error.to_string());
+            }
+        }
+    });
+}
+
+/// Komunikat, gdy import jest niemożliwy, bo klient League nie działa.
+const NO_CLIENT: &str =
+    "Klient League nie jest uruchomiony — uruchom go i zaimportuj historię w ustawieniach.";
 
 #[tauri::command]
 pub fn get_app_state(latest: State<'_, Arc<Latest>>) -> Option<AppState> {
@@ -153,21 +345,20 @@ pub async fn perk_names(db: State<'_, Arc<Db>>) -> AppResult<BTreeMap<i64, Strin
 }
 
 /// Import historii: `count` najnowszych meczów, których baza nie ma (albo ma bez statystyk);
-/// `None` — wszystkie. Postęp idzie zdarzeniem `import-progress`, wynik zdarzeniem `import-done`.
+/// `None` — wszystkie. Postęp idzie zdarzeniem `import-progress`.
 #[tauri::command]
 pub async fn run_import(
     db: State<'_, Arc<Db>>,
     app: AppHandle,
     count: Option<u32>,
 ) -> AppResult<ImportReport> {
-    let creds = find_client().ok_or(LcuError::NotFound)?;
+    let creds = find_client().ok_or_else(|| AppError::Message(NO_CLIENT.into()))?;
     let (source, _) = LiveSource::open(&creds, ReconnectPolicy::default(), false).await?;
     let account = account_of(&source.current_summoner().await?);
     let report = sync::import_history(&source, &db, &account, count, &|step| {
         let _ = app.emit("import-progress", step);
     })
     .await?;
-    let _ = app.emit("import-done", report);
     Ok(report)
 }
 
@@ -180,15 +371,11 @@ fn client() -> AppResult<LcuClient> {
 /// Ikona jako adres `data:image/png;base64,…`. Bez klienta League i bez ikony w pamięci
 /// podręcznej odpowiada `NotFound` — interfejs pokazuje wtedy kafelek z literą.
 #[tauri::command]
-pub async fn asset_url(
-    db: State<'_, Arc<Db>>,
-    dirs: State<'_, DataDir>,
-    kind: String,
-    id: i64,
-) -> AppResult<String> {
+pub async fn asset_url(db: State<'_, Arc<Db>>, kind: String, id: i64) -> AppResult<String> {
     let kind = AssetKind::parse(&kind)
         .ok_or_else(|| AppError::InvalidData(format!("nieznany rodzaj ikony: {kind}")))?;
-    let cache = AssetCache::new(&dirs.0);
+    let data_dir = config::active_data_dir()?;
+    let cache = AssetCache::new(&data_dir);
     let path = match cache.cached(kind, id) {
         Some(path) => path,
         None => {

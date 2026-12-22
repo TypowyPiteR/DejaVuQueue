@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 
 const CONFIG_FILE: &str = "config.json";
 const REG_PATH: &str = r"Software\DejaVuQueue";
@@ -36,7 +36,10 @@ pub fn set_data_dir(path: &Path) -> AppResult<()> {
 
 fn data_dir_from<K: RegKey>(reg: &K) -> AppResult<PathBuf> {
     match reg.get(REG_VALUE) {
-        Some(dir) if !dir.trim().is_empty() => Ok(PathBuf::from(dir)),
+        // Tylko pełna ścieżka: względna oznaczałaby inny folder w zależności od katalogu roboczego.
+        Some(dir) if !dir.trim().is_empty() && Path::new(dir.as_str()).is_absolute() => {
+            Ok(PathBuf::from(dir))
+        }
         _ => default_data_dir(),
     }
 }
@@ -49,6 +52,96 @@ fn set_data_dir_in<K: RegKey>(reg: &K, path: &Path) -> AppResult<()> {
 fn default_data_dir() -> AppResult<PathBuf> {
     let exe = std::env::current_exe()?;
     Ok(exe.parent().unwrap_or(Path::new(".")).join("dane"))
+}
+
+/// Katalog danych tej sesji: w trybie demo zawsze `dane-demo` obok programu, poza nim —
+/// katalog z rejestru, a przy braku wyboru ten obok programu.
+pub fn active_data_dir() -> AppResult<PathBuf> {
+    if crate::demo::enabled() {
+        let exe = std::env::current_exe()?;
+        return Ok(crate::demo::data_dir(
+            exe.parent().unwrap_or(Path::new(".")),
+        ));
+    }
+    data_dir()
+}
+
+/// Odmawia ścieżki względnej: oznaczałaby inny folder w zależności od katalogu roboczego procesu.
+pub fn require_absolute(path: &Path) -> AppResult<()> {
+    if path.is_absolute() {
+        Ok(())
+    } else {
+        Err(AppError::InvalidData(
+            "ścieżka folderu danych musi być pełna (z literą dysku)".into(),
+        ))
+    }
+}
+
+/// Katalog z ikonami w katalogu danych.
+const ICONS_DIR: &str = "ikony";
+
+/// Kopiuje dane aplikacji z `from` do `to`: bazę, konfigurację i katalog ikon (folder docelowy
+/// powstaje, jeśli trzeba). Przy błędzie usuwa to, co zdążyła skopiować, i zostawia źródło
+/// nietknięte. Odmawia, gdy cel jest plikiem albo zawiera już bazę aplikacji — istniejących danych
+/// nie nadpisujemy.
+pub fn move_data_dir(from: &Path, to: &Path) -> AppResult<()> {
+    require_absolute(to)?;
+    if to.is_file() {
+        return Err(AppError::InvalidData(
+            "wybrane miejsce na dane jest plikiem, a nie folderem".into(),
+        ));
+    }
+    let database = Path::new(crate::db::DB_FILE);
+    if to.join(database).exists() {
+        return Err(AppError::InvalidData(
+            "wybrany folder zawiera już bazę Déjà Queue".into(),
+        ));
+    }
+    let created = !to.exists();
+    std::fs::create_dir_all(to)?;
+    let mut copied: Vec<PathBuf> = Vec::new();
+    for name in [database, Path::new(CONFIG_FILE), Path::new(ICONS_DIR)] {
+        let source = from.join(name);
+        if !source.exists() {
+            continue;
+        }
+        let target = to.join(name);
+        if let Err(error) = copy_item(&source, &target) {
+            for path in &copied {
+                let _ = remove(path);
+            }
+            if created {
+                let _ = std::fs::remove_dir(to);
+            }
+            return Err(error);
+        }
+        copied.push(target);
+    }
+    Ok(())
+}
+
+/// Usuwa plik albo katalog z zawartością.
+pub fn remove(path: &Path) -> std::io::Result<()> {
+    if path.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else if path.exists() {
+        std::fs::remove_file(path)
+    } else {
+        Ok(())
+    }
+}
+
+fn copy_item(from: &Path, to: &Path) -> AppResult<()> {
+    if from.is_dir() {
+        std::fs::create_dir(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            copy_item(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else {
+        std::fs::copy(from, to).map(|_| ()).map_err(Into::into)
+    }
 }
 
 struct WinReg(winreg::RegKey);
@@ -154,6 +247,28 @@ mod tests {
     }
 
     #[test]
+    fn data_dir_ignores_a_value_that_is_not_a_full_path() {
+        // Wpis względny oznaczałby inny folder w zależności od katalogu roboczego procesu.
+        let relative = MemReg(RefCell::new(HashMap::from([(
+            REG_VALUE.to_string(),
+            "C:dane".to_string(),
+        )])));
+
+        assert_eq!(
+            data_dir_from(&relative).unwrap(),
+            default_data_dir().unwrap()
+        );
+    }
+
+    #[test]
+    fn move_refuses_a_relative_target() {
+        let source = data_folder();
+
+        assert!(move_data_dir(source.path(), Path::new("dane-test")).is_err());
+        assert!(source.path().join("dejavu-queue.sqlite").exists());
+    }
+
+    #[test]
     fn config_roundtrip() {
         let dir = tempfile::TempDir::new().unwrap();
         assert_eq!(
@@ -188,5 +303,92 @@ mod tests {
                 ..Config::default()
             }
         );
+    }
+
+    /// Katalog z danymi z trzema rzeczami, które przenosimy.
+    fn data_folder() -> tempfile::TempDir {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("dejavu-queue.sqlite"), b"baza").unwrap();
+        std::fs::write(dir.path().join("config.json"), b"{}").unwrap();
+        let icons = dir.path().join("ikony");
+        std::fs::create_dir(&icons).unwrap();
+        std::fs::write(icons.join("champion-1.png"), b"png").unwrap();
+        // Plik pomocniczy, którego nie przenosimy.
+        std::fs::write(dir.path().join("dejavu-queue.sqlite-wal"), b"wal").unwrap();
+        dir
+    }
+
+    #[test]
+    fn move_copies_database_config_and_icons() {
+        let source = data_folder();
+        let target = tempfile::TempDir::new().unwrap();
+        let new_dir = target.path().join("nowy");
+
+        move_data_dir(source.path(), &new_dir).unwrap();
+
+        assert_eq!(
+            std::fs::read(new_dir.join("dejavu-queue.sqlite")).unwrap(),
+            b"baza"
+        );
+        assert_eq!(std::fs::read(new_dir.join("config.json")).unwrap(), b"{}");
+        assert_eq!(
+            std::fs::read(new_dir.join("ikony").join("champion-1.png")).unwrap(),
+            b"png"
+        );
+        assert!(!new_dir.join("dejavu-queue.sqlite-wal").exists());
+        // Źródło zostaje: usuwa je dopiero wywołujący, gdy baza w nowym miejscu się otworzy.
+        assert_eq!(
+            std::fs::read(source.path().join("dejavu-queue.sqlite")).unwrap(),
+            b"baza"
+        );
+    }
+
+    #[test]
+    fn move_failure_leaves_source_and_removes_partial_target() {
+        let source = data_folder();
+        let target = tempfile::TempDir::new().unwrap();
+        // W miejscu konfiguracji w celu jest katalog — zapis pliku się nie powiedzie.
+        std::fs::create_dir(target.path().join("config.json")).unwrap();
+
+        let failed = move_data_dir(source.path(), target.path());
+
+        assert!(failed.is_err());
+        // Częściowy cel znika, a to, co było w celu wcześniej, zostaje.
+        assert!(!target.path().join("dejavu-queue.sqlite").exists());
+        assert!(target.path().join("config.json").is_dir());
+        assert_eq!(
+            std::fs::read(source.path().join("dejavu-queue.sqlite")).unwrap(),
+            b"baza"
+        );
+        assert!(source.path().join("ikony").join("champion-1.png").exists());
+    }
+
+    #[test]
+    fn move_refuses_a_target_that_is_a_file() {
+        let source = data_folder();
+        let target = tempfile::TempDir::new().unwrap();
+        let file = target.path().join("plik");
+        std::fs::write(&file, b"x").unwrap();
+
+        assert!(move_data_dir(source.path(), &file).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"x");
+        assert!(source.path().join("dejavu-queue.sqlite").exists());
+    }
+
+    #[test]
+    fn move_refuses_to_overwrite_a_database_already_in_the_target() {
+        let source = data_folder();
+        let target = tempfile::TempDir::new().unwrap();
+        std::fs::write(target.path().join("dejavu-queue.sqlite"), b"stara baza").unwrap();
+
+        let failed = move_data_dir(source.path(), target.path());
+
+        assert!(failed.is_err());
+        assert_eq!(
+            std::fs::read(target.path().join("dejavu-queue.sqlite")).unwrap(),
+            b"stara baza"
+        );
+        assert!(!target.path().join("config.json").exists());
+        assert!(source.path().join("config.json").exists());
     }
 }

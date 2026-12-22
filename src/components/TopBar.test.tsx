@@ -5,17 +5,30 @@ import type { View } from "../types";
 import { TopBar } from "./TopBar";
 
 function renderBar(view: View, clientConnected: boolean, onToggleHistory = vi.fn()) {
-  const actions = { onMinimize: vi.fn(), onToggleMaximize: vi.fn(), onClose: vi.fn() };
+  const actions = {
+    onMinimize: vi.fn(),
+    onToggleMaximize: vi.fn(),
+    onClose: vi.fn(),
+    onOpenSettings: vi.fn(),
+  };
   render(<TopBar view={view} clientConnected={clientConnected} onToggleHistory={onToggleHistory} {...actions} />);
   return { actions, onToggleHistory };
 }
 
+const noActions = {
+  onToggleHistory: vi.fn(),
+  onMinimize: vi.fn(),
+  onToggleMaximize: vi.fn(),
+  onClose: vi.fn(),
+  onOpenSettings: vi.fn(),
+};
+
 describe("TopBar", () => {
   it("pokazuje stan połączenia z klientem", () => {
-    const { rerender } = render(<TopBar view="now" clientConnected onToggleHistory={vi.fn()} onMinimize={vi.fn()} onToggleMaximize={vi.fn()} onClose={vi.fn()} />);
+    const { rerender } = render(<TopBar view="now" clientConnected {...noActions} />);
     expect(screen.getByRole("status")).toHaveAttribute("data-connected", "true");
 
-    rerender(<TopBar view="now" clientConnected={false} onToggleHistory={vi.fn()} onMinimize={vi.fn()} onToggleMaximize={vi.fn()} onClose={vi.fn()} />);
+    rerender(<TopBar view="now" clientConnected={false} {...noActions} />);
     expect(screen.getByRole("status")).toHaveAttribute("data-connected", "false");
     expect(screen.getByRole("status")).toHaveAttribute("title", "Klient League nie jest uruchomiony");
   });
@@ -32,9 +45,7 @@ describe("TopBar", () => {
   });
 
   it("w trybie demo pokazuje znacznik przy nazwie", () => {
-    render(
-      <TopBar view="now" clientConnected demo onToggleHistory={vi.fn()} onMinimize={vi.fn()} onToggleMaximize={vi.fn()} onClose={vi.fn()} />,
-    );
+    render(<TopBar view="now" clientConnected demo {...noActions} />);
     expect(screen.getByText("Demo")).toBeInTheDocument();
   });
 
@@ -46,5 +57,11 @@ describe("TopBar", () => {
     expect(actions.onMinimize).toHaveBeenCalledTimes(1);
     expect(actions.onToggleMaximize).toHaveBeenCalledTimes(1);
     expect(actions.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("zębatka otwiera ustawienia", async () => {
+    const { actions } = renderBar("now", true);
+    await userEvent.click(screen.getByRole("button", { name: "Ustawienia" }));
+    expect(actions.onOpenSettings).toHaveBeenCalledTimes(1);
   });
 });

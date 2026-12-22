@@ -1,7 +1,14 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
-import type { MatchPlayerDetail, NoteRecord, PlayerListRow, PlayerPage } from "../types";
+import type {
+  ImportReport,
+  MatchPlayerDetail,
+  NoteRecord,
+  PlayerListRow,
+  PlayerPage,
+  SettingsView,
+} from "../types";
 
 // Most do rdzenia (Tauri) zamieniony na atrapę — testy nie dotykają aplikacji.
 vi.mock("../api", () => ({
@@ -22,6 +29,23 @@ vi.mock("../api", () => ({
       throw new Error("brak gry");
     }),
     deleteNote: vi.fn(async () => false),
+    getSettings: vi.fn(async (): Promise<SettingsView> => {
+      throw new Error("brak ustawień");
+    }),
+    setSettings: vi.fn(async (): Promise<SettingsView> => {
+      throw new Error("brak ustawień");
+    }),
+    chooseDataDir: vi.fn(async (): Promise<string | null> => null),
+    moveDataDir: vi.fn(async (): Promise<SettingsView> => {
+      throw new Error("brak ustawień");
+    }),
+    openDataDir: vi.fn(async (): Promise<void> => {}),
+    completeSetup: vi.fn(async (): Promise<void> => {}),
+    deleteAllData: vi.fn(async (): Promise<void> => {}),
+    runImport: vi.fn(async (): Promise<ImportReport> => {
+      throw new Error("brak klienta League");
+    }),
+    onImportProgress: vi.fn(async () => () => {}),
   },
 }));
 

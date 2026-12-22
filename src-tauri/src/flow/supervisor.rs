@@ -490,7 +490,7 @@ impl<S: Source> Supervisor<S> {
             client_connected: live.connected,
             phase: live.machine.phase().map(str::to_string),
             view: live.machine.view(),
-            setup_done: self.setup_done || live.machine.view() != View::Setup,
+            setup_done: live.machine.view() != View::Setup,
             demo: self.demo,
         };
         self.emitter.emit("app-state", &json(&state));
