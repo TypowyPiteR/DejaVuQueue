@@ -1,10 +1,10 @@
 // Panel ustawień [D11] nad bieżącym ekranem: uruchamianie, historia, folder danych,
-// usuwanie danych. Token GitHuba i kopie ZIP dochodzą w kolejnych zadaniach.
+// kopia zapasowa w pliku ZIP, usuwanie danych. Token GitHuba dochodzi w zadaniu 19.
 
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { message } from "../lib/errors";
-import { formatImportReport } from "../lib/format";
+import { formatImportReport, formatRestore } from "../lib/format";
 import type { ImportCount, ImportProgress, ImportReport, SettingsView } from "../types";
 import { IconClose } from "./ui/Icons";
 
@@ -27,6 +27,42 @@ export function Settings({ onClose }: { onClose: () => void }) {
   const [importing, setImporting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [moving, setMoving] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const [backupNote, setBackupNote] = useState<string | null>(null);
+
+  // Kopia zapasowa: eksport zapisuje plik wybrany w oknie, import wczytuje go i zastępuje
+  // bieżącą bazę (poprzednia zostaje obok jako `backup-….sqlite`).
+  const exportBackup = async () => {
+    setError(null);
+    setBackupNote(null);
+    setCopying(true);
+    try {
+      const path = await api.exportZip();
+      if (path !== null) setBackupNote(`Kopię zapisano w: ${path}`);
+    } catch (problem) {
+      setError(message(problem));
+    } finally {
+      setCopying(false);
+    }
+  };
+
+  const importBackup = async () => {
+    setError(null);
+    setBackupNote(null);
+    setCopying(true);
+    try {
+      const restored = await api.importZip();
+      if (restored !== null) {
+        setBackupNote(formatRestore(restored));
+        // Baza jest teraz inna: ustawienia pochodzą z kopii.
+        setSettings(await api.getSettings());
+      }
+    } catch (problem) {
+      setError(message(problem));
+    } finally {
+      setCopying(false);
+    }
+  };
 
   useEffect(() => {
     api.getSettings().then(setSettings, (problem: unknown) => setError(message(problem)));
@@ -181,6 +217,23 @@ export function Settings({ onClose }: { onClose: () => void }) {
             Ten folder jest synchronizowany w chmurze — nie uruchamiaj Déjà Queue na dwóch komputerach naraz.
           </p>
         )}
+
+        <h3>Kopia zapasowa</h3>
+        <div className="actions">
+          <button type="button" className="btn" disabled={copying} onClick={() => void exportBackup()}>
+            Eksportuj dane do pliku ZIP
+          </button>
+          <button type="button" className="btn" disabled={copying} onClick={() => void importBackup()}>
+            Importuj dane z pliku ZIP
+          </button>
+          <span className="status" aria-live="polite">
+            {backupNote}
+          </span>
+        </div>
+        <p className="hint">
+          Jednym plikiem: mecze, graczy, notatki i ustawienia. Po imporcie poprzednia baza zostaje
+          w folderze danych jako „backup-….sqlite”.
+        </p>
 
         <h3>Dane</h3>
         {confirmDelete ? (

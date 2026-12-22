@@ -29,6 +29,11 @@ pub fn db_path(data_dir: &Path) -> PathBuf {
     data_dir.join(DB_FILE)
 }
 
+/// Numer wersji schematu, który ta wersja aplikacji tworzy (`PRAGMA user_version`).
+pub fn schema_version() -> i64 {
+    MIGRATIONS.len() as i64
+}
+
 /// Otwiera (tworzy, jeśli trzeba) bazę w katalogu z danymi.
 pub fn open(data_dir: &Path) -> AppResult<Db> {
     std::fs::create_dir_all(data_dir)?;

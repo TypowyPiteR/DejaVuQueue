@@ -1,6 +1,6 @@
 // Formatowanie tekstów interfejsu po polsku.
 
-import type { ImportReport } from "../types";
+import type { ImportReport, RestoreReport } from "../types";
 
 type Forms = [one: string, few: string, many: string];
 
@@ -46,6 +46,14 @@ export function formatImportReport(report: ImportReport): string {
   }
   if (report.failed > 0) parts.push(`${report.failed} nie udało się pobrać`);
   return parts.join(", ");
+}
+
+/** Wynik wczytania kopii danych: ile meczów i pod jaką nazwą została poprzednia baza. */
+export function formatRestore(report: RestoreReport): string {
+  const loaded = `Wczytano ${formatMatches(report.matches)}`;
+  return report.backupFile === null
+    ? `${loaded}.`
+    : `${loaded}. Poprzednia baza: ${report.backupFile}`;
 }
 
 const DAY = 86_400_000;

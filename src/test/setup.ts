@@ -7,6 +7,7 @@ import type {
   NoteRecord,
   PlayerListRow,
   PlayerPage,
+  RestoreReport,
   SettingsView,
 } from "../types";
 
@@ -45,6 +46,8 @@ vi.mock("../api", () => ({
     runImport: vi.fn(async (): Promise<ImportReport> => {
       throw new Error("brak klienta League");
     }),
+    exportZip: vi.fn(async (): Promise<string | null> => null),
+    importZip: vi.fn(async (): Promise<RestoreReport | null> => null),
     onImportProgress: vi.fn(async () => () => {}),
   },
 }));

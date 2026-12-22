@@ -101,6 +101,11 @@ pub fn has_match(conn: &Connection, game_id: i64) -> AppResult<bool> {
     Ok(exists)
 }
 
+/// Liczba zapisanych meczów (także szkielet bez statystyk).
+pub fn count_matches(conn: &Connection) -> AppResult<u32> {
+    Ok(conn.query_row(r#"SELECT count(*) FROM "match""#, [], |row| row.get(0))?)
+}
+
 /// Usuwa mecz; jego występy i notatki znikają razem z nim (klucze obce).
 pub fn delete_match(conn: &Connection, game_id: i64) -> AppResult<()> {
     conn.execute(r#"DELETE FROM "match" WHERE game_id = ?1"#, [game_id])?;
@@ -320,6 +325,20 @@ mod tests {
         assert_eq!(rows, 1);
         assert!(!has_match(&conn, 2).unwrap());
         assert!(get_match(&conn, 2).unwrap().is_none());
+    }
+
+    #[test]
+    fn count_matches_counts_skeletons_and_full_matches() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        assert_eq!(count_matches(&conn).unwrap(), 0);
+
+        upsert_full(&conn, &record(1, 1000, Some(false), &five_vs_five())).unwrap();
+        upsert_skeleton(&conn, &record(2, 2000, None, &five_vs_five())).unwrap();
+        assert_eq!(count_matches(&conn).unwrap(), 2);
+
+        delete_match(&conn, 1).unwrap();
+        assert_eq!(count_matches(&conn).unwrap(), 1);
     }
 
     #[test]
