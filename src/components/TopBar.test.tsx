@@ -31,6 +31,13 @@ describe("TopBar", () => {
     expect(screen.getByRole("button", { name: "Historia" })).toHaveClass("on");
   });
 
+  it("w trybie demo pokazuje znacznik przy nazwie", () => {
+    render(
+      <TopBar view="now" clientConnected demo onToggleHistory={vi.fn()} onMinimize={vi.fn()} onToggleMaximize={vi.fn()} onClose={vi.fn()} />,
+    );
+    expect(screen.getByText("Demo")).toBeInTheDocument();
+  });
+
   it("ikony okna wołają podane akcje", async () => {
     const { actions } = renderBar("now", true);
     await userEvent.click(screen.getByRole("button", { name: "Minimalizuj" }));

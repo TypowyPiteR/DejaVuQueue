@@ -158,6 +158,8 @@ pub struct AppState {
     pub phase: Option<String>,
     pub view: crate::flow::state::View,
     pub setup_done: bool,
+    /// Tryb demo — dane przykładowe, nie z prawdziwego klienta League.
+    pub demo: bool,
 }
 
 /// Ekran „Teraz”: bieżący mecz i wspólne historie z każdym graczem (bez bieżącego meczu).

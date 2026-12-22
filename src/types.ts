@@ -7,6 +7,8 @@ export interface AppState {
   phase: string | null;
   view: View;
   setupDone: boolean;
+  /** Tryb demo — dane przykładowe, nie z prawdziwego klienta League. */
+  demo: boolean;
 }
 
 export interface ChampionCount {

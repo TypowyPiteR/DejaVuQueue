@@ -439,3 +439,58 @@ async fn polling_mode_detects_phase_change_without_websocket() {
     assert!(has_match(&harness.db.lock().unwrap(), NEW_GAME).unwrap());
     harness.task.abort();
 }
+
+#[tokio::test]
+async fn demo_scenario_drives_the_real_supervisor() {
+    use dejavu_queue_lib::demo::{Demo, DemoSource, play, seed_history};
+    use std::sync::atomic::Ordering;
+
+    let scenario = Demo::launch();
+    let db = Arc::new(open_in_memory().unwrap());
+    assert!(seed_history(&db, 5).unwrap() >= 20);
+    let events = Collector::default();
+    let supervisor = Supervisor::<DemoSource>::with_source(db.clone(), Arc::new(events.clone()))
+        .with_timing(timing())
+        .in_demo(true);
+    let running = scenario.running_flag();
+    let task = tokio::spawn(supervisor.run(Arc::new(move || {
+        running.load(Ordering::Relaxed).then(|| Credentials {
+            port: 0,
+            token: "demo".into(),
+        })
+    })));
+    let player = scenario.clone();
+    tokio::spawn(async move {
+        play(player, Duration::from_millis(20), 1, 1).await;
+    });
+
+    // Wybór postaci: karty dziewięciu graczy z nazwami.
+    let now = events
+        .first("now", |now| {
+            now["allies"]
+                .as_array()
+                .is_some_and(|allies| allies.len() == 4)
+        })
+        .await;
+    let game_id = now["gameId"].as_i64().unwrap();
+    assert_eq!(now["me"]["gameName"], "TwojNick");
+    // Historia z bazy demo: ktoś z dziewięciu już z nami grał.
+    let known = now["allies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(now["enemies"].as_array().unwrap())
+        .filter(|player| !player["summary"].is_null())
+        .count();
+    assert!(known >= 1, "gracze z historią: {known}");
+
+    // Koniec gry: ekran „Koniec gry” ze stanem oznaczonym jako demo i statystyki w bazie.
+    let state = events
+        .first("app-state", |state| state["view"] == "postgame")
+        .await;
+    assert_eq!(state["demo"], json!(true));
+    let record = wait_saved(&db, game_id, |record| record.stats_fetched).await;
+    assert_eq!(record.players.len(), 10);
+    assert!(record.players.iter().all(|player| player.kills.is_some()));
+    task.abort();
+}

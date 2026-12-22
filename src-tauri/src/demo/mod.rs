@@ -1,0 +1,877 @@
+//! Tryb demo: zamiast klienta League gra scenariusz — pętla meczów na przykładowych danych.
+//! Dane przechodzą przez prawdziwy rdzeń (automat stanów, supervisor, baza), więc okno
+//! zachowuje się tak jak na żywo. Baza demo jest osobna od prawdziwej.
+//!
+//! Włączenie: zmienna `DEJAVU_QUEUE_DEMO=1` albo argument `--demo` (`npm run demo`).
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rusqlite::params;
+use serde_json::json;
+use tokio::sync::broadcast;
+
+use crate::db::Db;
+use crate::db::matches::upsert_full;
+use crate::error::{AppError, AppResult, LcuError};
+use crate::flow::source::{EventFeed, Source};
+use crate::lcu::finder::Credentials;
+use crate::lcu::raw::{
+    CurrentSummoner, FullMatch, GameflowGameData, GameflowSession, Identity, IdentityPlayer,
+    Participant, QueueInfo, Summoner, Team, TeamPlayer,
+};
+use crate::lcu::ws::{LcuEvent, ReconnectPolicy};
+use crate::matches::{merge_full_match, skeleton_from_session};
+
+/// Czy uruchomiono w trybie demo: zmienna `DEJAVU_QUEUE_DEMO=1` albo argument `--demo`.
+pub fn enabled() -> bool {
+    std::env::var_os("DEJAVU_QUEUE_DEMO").is_some_and(|value| value != "0")
+        || std::env::args().any(|argument| argument == "--demo")
+}
+
+/// Osobny katalog danych trybu demo, żeby nie mieszać się z prawdziwymi danymi.
+pub fn data_dir(exe_dir: &Path) -> PathBuf {
+    exe_dir.join("dane-demo")
+}
+
+/// Czyści bazę demo — każdy przebieg zaczyna się od tych samych danych.
+pub fn reset(data_dir: &Path) -> AppResult<()> {
+    std::fs::create_dir_all(data_dir)?;
+    for name in [
+        crate::db::DB_FILE,
+        "dejavu-queue.sqlite-wal",
+        "dejavu-queue.sqlite-shm",
+        "config.json",
+    ] {
+        let path = data_dir.join(name);
+        if path.exists() {
+            std::fs::remove_file(path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Właściciel konta w demo.
+const OWNER: DemoPlayer = DemoPlayer {
+    summoner_id: 1,
+    name: "TwojNick",
+    tag: "EUNE",
+};
+
+/// Gracze, z którymi „gramy” — wszyscy wymyśleni.
+const POOL: [DemoPlayer; 36] = [
+    player(101, "Zębak", "EUNE"),
+    player(102, "KtośInny", "123"),
+    player(103, "Mirel", "WR"),
+    player(104, "Xanter", "777"),
+    player(105, "Lilith", "owo"),
+    player(106, "Bartek", "GG"),
+    player(107, "qqq", "qqq"),
+    player(108, "Nadia", "NRG"),
+    player(109, "Krusinka", "PL"),
+    player(110, "Piotrek", "EUNE"),
+    player(111, "Marlena", "XD"),
+    player(112, "Gh0st", "PL"),
+    player(113, "Wiewiór", "EUNE"),
+    player(114, "Saper", "GG"),
+    player(115, "Kicia", "123"),
+    player(116, "Brzoskwinka", "PL"),
+    player(117, "Kwas", "XD"),
+    player(118, "Młody", "EUNE"),
+    player(119, "StaryNinja", "PL"),
+    player(120, "Zielony", "777"),
+    player(121, "CzarnyLotos", "owo"),
+    player(122, "BiałyKruk", "GG"),
+    player(123, "Fala", "EUNE"),
+    player(124, "Grom", "NRG"),
+    player(125, "Iskra", "PL"),
+    player(126, "Jarzębina", "123"),
+    player(127, "Klops", "XD"),
+    player(128, "Mors", "EUNE"),
+    player(129, "Nil", "PL"),
+    player(130, "Orka", "GG"),
+    player(131, "Puma", "777"),
+    player(132, "Ryś", "owo"),
+    player(133, "Sowa", "EUNE"),
+    player(134, "Tarpn", "PL"),
+    player(135, "Watt", "XD"),
+    player(136, "Zumer", "123"),
+];
+
+const CHAMPIONS: [i64; 48] = [
+    1, 22, 32, 34, 42, 51, 53, 63, 64, 67, 74, 81, 84, 89, 99, 103, 105, 106, 110, 112, 114, 119,
+    120, 122, 131, 136, 141, 143, 145, 147, 157, 161, 163, 164, 202, 203, 236, 238, 245, 266, 427,
+    497, 498, 516, 517, 523, 526, 875,
+];
+
+const SPELLS: [i64; 8] = [3, 4, 6, 7, 11, 12, 14, 21];
+
+const ITEMS: [i64; 47] = [
+    3001, 3003, 3004, 3006, 3009, 3011, 3020, 3024, 3025, 3026, 3031, 3033, 3035, 3036, 3040, 3041,
+    3042, 3043, 3044, 3046, 3047, 3050, 3053, 3057, 3065, 3066, 3068, 3071, 3072, 3074, 3075, 3077,
+    3078, 3083, 3085, 3089, 3091, 3094, 3095, 3100, 3102, 3107, 3110, 3115, 3116, 3118, 3119,
+];
+const TRINKETS: [i64; 3] = [3340, 3363, 3364];
+
+const NOTES: [&str; 8] = [
+    "dobry engage",
+    "ten sam build co wtedy",
+    "gra agresywnie w pierwszych minutach",
+    "unika walk",
+    "rozwozi wardy — uważaj",
+    "słaby early, mocny late",
+    "gankuje od poziomu 2",
+    "nie przepuszcza smoka",
+];
+
+#[derive(Clone, Copy)]
+struct Queue {
+    id: i64,
+    name: &'static str,
+    map_id: i64,
+}
+
+/// Kolejki widziane u użytkownika (zob. `docs/lcu-notes.md`).
+const QUEUES: [Queue; 4] = [
+    Queue {
+        id: 450,
+        name: "ARAM",
+        map_id: 12,
+    },
+    Queue {
+        id: 2400,
+        name: "ARAM: Chaos",
+        map_id: 12,
+    },
+    Queue {
+        id: 420,
+        name: "Rankingowa solo/duet",
+        map_id: 11,
+    },
+    Queue {
+        id: 430,
+        name: "Wybór w ciemno",
+        map_id: 11,
+    },
+];
+
+const fn player(summoner_id: u64, name: &'static str, tag: &'static str) -> DemoPlayer {
+    DemoPlayer {
+        summoner_id,
+        name,
+        tag,
+    }
+}
+
+/// Gracz demo; `puuid` powstaje z identyfikatora przywoływacza.
+pub struct DemoPlayer {
+    pub summoner_id: u64,
+    pub name: &'static str,
+    pub tag: &'static str,
+}
+
+impl DemoPlayer {
+    fn puuid(&self) -> String {
+        format!("demo-{}", self.summoner_id)
+    }
+
+    fn summoner(&self) -> Summoner {
+        Summoner {
+            puuid: self.puuid(),
+            game_name: self.name.into(),
+            tag_line: self.tag.into(),
+        }
+    }
+
+    fn identity(&self) -> IdentityPlayer {
+        IdentityPlayer {
+            puuid: self.puuid(),
+            game_name: self.name.into(),
+            tag_line: self.tag.into(),
+        }
+    }
+}
+
+fn owner() -> CurrentSummoner {
+    CurrentSummoner {
+        puuid: OWNER.puuid(),
+        game_name: OWNER.name.into(),
+        tag_line: OWNER.tag.into(),
+        summoner_id: OWNER.summoner_id,
+    }
+}
+
+fn pool() -> &'static [DemoPlayer] {
+    &POOL
+}
+
+/// Prosty powtarzalny generator — te same ziarno, ten sam przebieg.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Self(seed ^ 0x9E37_79B9_7F4A_7C15 | 1)
+    }
+
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn below(&mut self, count: usize) -> usize {
+        (self.next() % count as u64) as usize
+    }
+
+    /// Prawda ze średnio percent procent szans.
+    fn chance(&mut self, percent: u8) -> bool {
+        self.below(100) < percent as usize
+    }
+
+    fn between(&mut self, low: i64, high: i64) -> i64 {
+        low + self.below((high - low + 1) as usize) as i64
+    }
+
+    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        &items[self.below(items.len())]
+    }
+
+    /// `count` różnych elementów w losowej kolejności.
+    fn sample<'a, T>(&mut self, items: &'a [T], count: usize) -> Vec<&'a T> {
+        let mut order: Vec<usize> = (0..items.len()).collect();
+        for position in 0..count {
+            let swap = position + self.below(items.len() - position);
+            order.swap(position, swap);
+        }
+        order[..count].iter().map(|&index| &items[index]).collect()
+    }
+}
+
+/// Miejsce gracza w meczu: kto, po której stronie i z jakim wynikiem.
+#[derive(Clone)]
+struct Seat {
+    player: &'static DemoPlayer,
+    team: i64,
+    champion: i64,
+    kills: i64,
+    deaths: i64,
+    assists: i64,
+    spells: (i64, i64),
+    items: [i64; 7],
+    perks: [i64; 6],
+    styles: (i64, i64),
+}
+
+/// Zaplanowany mecz: skład, postacie i statystyki są stałe, zanim gra się zacznie.
+#[derive(Clone)]
+pub struct GamePlan {
+    pub game_id: i64,
+    pub owner_win: bool,
+    queue: Queue,
+    duration_s: i64,
+    seats: Vec<Seat>,
+}
+
+fn plan_game(rng: &mut Rng, index: usize) -> GamePlan {
+    let queue = *rng.pick(&QUEUES);
+    let chosen = rng.sample(pool(), 9);
+    let mut players: Vec<(&DemoPlayer, i64)> = vec![(&OWNER, 100)];
+    players.extend(chosen[..4].iter().map(|&player| (player, 100)));
+    players.extend(chosen[4..].iter().map(|&player| (player, 200)));
+
+    let aram = queue.map_id == 12;
+    let seats = players
+        .into_iter()
+        .map(|(player, team)| Seat {
+            player,
+            team,
+            champion: *rng.pick(&CHAMPIONS),
+            kills: rng.between(0, 30),
+            deaths: rng.between(0, 20),
+            assists: rng.between(0, 28),
+            spells: (*rng.pick(&SPELLS), *rng.pick(&SPELLS)),
+            items: std::array::from_fn(|slot| {
+                if slot == 6 {
+                    *rng.pick(&TRINKETS)
+                } else if slot >= 3 && rng.chance(25) {
+                    0
+                } else {
+                    *rng.pick(&ITEMS)
+                }
+            }),
+            perks: if aram {
+                [0; 6]
+            } else {
+                std::array::from_fn(|_| rng.between(8000, 8400))
+            },
+            styles: if aram {
+                (0, 0)
+            } else {
+                (rng.between(8000, 8200), rng.between(8200, 8400))
+            },
+        })
+        .collect();
+
+    GamePlan {
+        game_id: 4_000_000_000 + index as i64 * 7919 + rng.below(1000) as i64,
+        owner_win: rng.chance(50),
+        queue,
+        duration_s: rng.between(900, 2100),
+        seats,
+    }
+}
+
+impl GamePlan {
+    /// Sesja, w której pierwsze `picks_known` postaci jest już wybranych (reszta: `0`).
+    pub fn session(&self, picks_known: usize) -> GameflowSession {
+        let member = |index: usize, seat: &Seat| TeamPlayer {
+            puuid: seat.player.puuid(),
+            summoner_id: seat.player.summoner_id,
+            champion_id: if index < picks_known {
+                seat.champion
+            } else {
+                0
+            },
+        };
+        let split = |team: i64| {
+            self.seats
+                .iter()
+                .enumerate()
+                .filter(|(_, seat)| seat.team == team)
+                .map(|(index, seat)| member(index, seat))
+                .collect()
+        };
+        GameflowSession {
+            phase: String::new(),
+            game_data: GameflowGameData {
+                game_id: self.game_id,
+                queue: QueueInfo {
+                    id: self.queue.id,
+                    description: self.queue.name.into(),
+                    map_id: self.queue.map_id,
+                },
+                team_one: split(100),
+                team_two: split(200),
+            },
+        }
+    }
+
+    /// Pełny mecz ze statystykami, jak kończy się gra.
+    pub fn full_match(&self, created_ms: i64) -> FullMatch {
+        let mut participant_identities = Vec::new();
+        let mut participants = Vec::new();
+        for (index, seat) in self.seats.iter().enumerate() {
+            let participant_id = index as i64 + 1;
+            let won = (seat.team == 100) == self.owner_win;
+            participant_identities.push(Identity {
+                participant_id,
+                player: seat.player.identity(),
+            });
+            participants.push(Participant {
+                participant_id,
+                champion_id: seat.champion,
+                spell1_id: seat.spells.0,
+                spell2_id: seat.spells.1,
+                team_id: seat.team,
+                stats: json!({
+                    "kills": seat.kills,
+                    "deaths": seat.deaths,
+                    "assists": seat.assists,
+                    "win": won,
+                    "item0": seat.items[0], "item1": seat.items[1], "item2": seat.items[2],
+                    "item3": seat.items[3], "item4": seat.items[4], "item5": seat.items[5],
+                    "item6": seat.items[6],
+                    "perk0": seat.perks[0], "perk1": seat.perks[1], "perk2": seat.perks[2],
+                    "perk3": seat.perks[3], "perk4": seat.perks[4], "perk5": seat.perks[5],
+                    "perkPrimaryStyle": seat.styles.0,
+                    "perkSubStyle": seat.styles.1,
+                    "champLevel": 9 + seat.kills % 10,
+                    "totalDamageDealtToChampions": seat.kills * 9_500 + seat.assists * 1_200,
+                    "totalDamageTaken": seat.deaths * 6_000 + 8_000,
+                    "goldEarned": 9_000 + seat.kills * 450 + seat.assists * 200,
+                    "totalMinionsKilled": seat.kills * 4 + 40,
+                    "neutralMinionsKilled": seat.kills,
+                    "visionScore": seat.assists * 2 + 8,
+                    "totalHeal": seat.assists * 350,
+                    "timeCCingOthers": seat.assists * 3,
+                }),
+            });
+        }
+        let (top, bottom) = if self.owner_win {
+            ("Win", "Fail")
+        } else {
+            ("Fail", "Win")
+        };
+        FullMatch {
+            game_id: self.game_id,
+            participant_identities,
+            participants,
+            teams: vec![
+                Team {
+                    team_id: 100,
+                    win: top.into(),
+                },
+                Team {
+                    team_id: 200,
+                    win: bottom.into(),
+                },
+            ],
+            queue_id: self.queue.id,
+            map_id: self.queue.map_id,
+            game_duration: self.duration_s,
+            game_creation: created_ms,
+            game_version: "16.24.846.9498".into(),
+        }
+    }
+}
+
+/// Zapisuje przeszłe mecze i notatki (co drugi mecz dostaje jedną), żeby karty od razu miały historię.
+pub fn seed_history(db: &Db, seed: u64) -> AppResult<usize> {
+    let mut rng = Rng::new(seed);
+    let names: HashMap<String, Summoner> = pool()
+        .iter()
+        .map(|player| (player.puuid(), player.summoner()))
+        .collect();
+    let now = now_ms();
+    let mut seeded = 0;
+
+    let conn = db.lock()?;
+    for index in 1..=26_usize {
+        let plan = plan_game(&mut rng, index);
+        // Coraz świeższe mecze, mniej więcej co dwa dni.
+        let days_ago = 1 + (26 - index) as i64 * 2 + rng.below(2) as i64;
+        let created_ms = now - days_ago * 86_400_000 - rng.below(40_000_000) as i64;
+        let mut session = plan.session(10);
+        session.phase = "InProgress".into();
+        let Some(mut record) = skeleton_from_session(&session, &owner(), &names) else {
+            continue;
+        };
+        merge_full_match(&mut record, &plan.full_match(created_ms))?;
+        upsert_full(&conn, &record)?;
+
+        if index % 2 == 0 {
+            let seat = rng.pick(&plan.seats[1..]);
+            conn.execute(
+                "INSERT INTO note (puuid, game_id, text, created_at_ms, updated_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?4)
+                 ON CONFLICT (puuid, game_id) DO NOTHING",
+                params![
+                    seat.player.puuid(),
+                    record.game_id,
+                    rng.pick(&NOTES),
+                    created_ms + 3_600_000
+                ],
+            )?;
+        }
+        seeded += 1;
+    }
+    drop(conn);
+    Ok(seeded)
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as i64)
+}
+
+#[derive(Default)]
+struct DemoState {
+    phase: String,
+    plan: Option<GamePlan>,
+    /// Ile postaci jest już wybranych w bieżącym meczu.
+    picks_known: usize,
+    /// Pełne mecze dostępne już „w historii” klienta.
+    matches: HashMap<i64, FullMatch>,
+}
+
+/// Scenariusz demo: trzyma bieżącą fazę, sesję i gotowe mecze oraz ogłasza zmiany fazy.
+pub struct Demo {
+    state: Mutex<DemoState>,
+    events: broadcast::Sender<LcuEvent>,
+    running: Arc<AtomicBool>,
+}
+
+static ACTIVE: OnceLock<Arc<Demo>> = OnceLock::new();
+
+impl Demo {
+    pub fn new() -> Arc<Self> {
+        let (events, _) = broadcast::channel(64);
+        Arc::new(Self {
+            state: Mutex::new(DemoState {
+                phase: "Lobby".into(),
+                ..DemoState::default()
+            }),
+            events,
+            running: Arc::new(AtomicBool::new(true)),
+        })
+    }
+
+    /// Tworzy scenariusz i ustawia go jako źródło danych aplikacji.
+    pub fn launch() -> Arc<Self> {
+        ACTIVE.get_or_init(Self::new).clone()
+    }
+
+    pub fn source(self: &Arc<Self>) -> DemoSource {
+        DemoSource { demo: self.clone() }
+    }
+
+    /// Flagę czyta źródło poświadczeń supervisora: `false` = klient nie działa.
+    pub fn running_flag(&self) -> Arc<AtomicBool> {
+        self.running.clone()
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<LcuEvent> {
+        self.events.subscribe()
+    }
+
+    pub fn set_running(&self, running: bool) {
+        self.running.store(running, Ordering::Relaxed);
+    }
+
+    /// Zmienia fazę i ogłasza ją, jak klient League przez WebSocket.
+    pub fn set_phase(&self, phase: &str) {
+        self.lock().phase = phase.to_string();
+        let _ = self.events.send(LcuEvent::PhaseChanged(phase.to_string()));
+    }
+
+    /// Nowy mecz w wyborze postaci: jeszcze nic nie wiadomo o postaciach.
+    pub fn start_game(&self, plan: &GamePlan) {
+        {
+            let mut state = self.lock();
+            state.plan = Some(plan.clone());
+            state.picks_known = 0;
+            state.matches.remove(&plan.game_id);
+        }
+        self.set_phase("ChampSelect");
+    }
+
+    /// Gracz na miejscu `seat` wybrał postać.
+    pub fn pick(&self, plan: &GamePlan, seat: usize) {
+        let mut state = self.lock();
+        if state
+            .plan
+            .as_ref()
+            .is_some_and(|current| current.game_id == plan.game_id)
+        {
+            state.picks_known = (seat + 1).max(state.picks_known).min(plan.seats.len());
+        }
+    }
+
+    /// Mecz jest już dostępny w historii klienta (statystyki do pobrania).
+    pub fn publish_full_match(&self, plan: &GamePlan) {
+        self.lock()
+            .matches
+            .insert(plan.game_id, plan.full_match(now_ms()));
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, DemoState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// Odgrywa `games` meczów (0 = bez końca) w tempie `base` (jeden „tyk” scenariusza).
+pub async fn play(demo: Arc<Demo>, base: Duration, games: usize, seed: u64) {
+    let mut rng = Rng::new(seed);
+    let pause = |ticks: u64| tokio::time::sleep(base * ticks as u32);
+
+    demo.set_running(true);
+    demo.set_phase("Lobby");
+    let mut index = 0;
+    while games == 0 || index < games {
+        index += 1;
+        // Co trzeci mecz klient znika na chwilę i wraca.
+        if index % 3 == 0 {
+            demo.set_running(false);
+            pause(4).await;
+            demo.set_running(true);
+        }
+        pause(4).await;
+        let plan = plan_game(&mut rng, 1000 + index);
+
+        demo.start_game(&plan);
+        for seat in 0..plan.seats.len() {
+            pause(1).await;
+            demo.pick(&plan, seat);
+        }
+        pause(3).await;
+
+        demo.set_phase("GameStart");
+        pause(1).await;
+        demo.set_phase("InProgress");
+        pause(10).await;
+        demo.set_phase("WaitingForStats");
+        pause(2).await;
+        demo.set_phase("EndOfGame");
+        pause(4).await;
+        demo.publish_full_match(&plan);
+
+        // „Koniec gry” zostaje do następnego meczu [D20].
+        pause(16).await;
+        demo.set_phase("Lobby");
+        pause(4).await;
+    }
+}
+
+/// Źródło danych dla supervisora w trybie demo.
+#[derive(Clone)]
+pub struct DemoSource {
+    demo: Arc<Demo>,
+}
+
+struct DemoFeed {
+    receiver: broadcast::Receiver<LcuEvent>,
+}
+
+impl EventFeed for DemoFeed {
+    fn next_event(&mut self) -> Pin<Box<dyn Future<Output = Option<LcuEvent>> + Send + '_>> {
+        Box::pin(async move { self.receiver.recv().await.ok() })
+    }
+}
+
+impl Source for DemoSource {
+    async fn open(
+        _creds: &Credentials,
+        _reconnect: ReconnectPolicy,
+        want_events: bool,
+    ) -> AppResult<(Self, Option<Box<dyn EventFeed>>)> {
+        let demo = ACTIVE
+            .get()
+            .map(Arc::clone)
+            .ok_or_else(|| AppError::InvalidData("tryb demo nie został uruchomiony".into()))?;
+        let feed = want_events.then(|| {
+            Box::new(DemoFeed {
+                receiver: demo.subscribe(),
+            }) as Box<dyn EventFeed>
+        });
+        Ok((Self { demo }, feed))
+    }
+
+    fn for_background(&self) -> AppResult<Self> {
+        Ok(self.clone())
+    }
+
+    async fn phase(&self) -> AppResult<String> {
+        Ok(self.demo.lock().phase.clone())
+    }
+
+    /// Jak u klienta: bez gry (faza `None`) nie ma sesji.
+    async fn session(&self) -> AppResult<GameflowSession> {
+        let state = self.demo.lock();
+        let plan = state
+            .plan
+            .as_ref()
+            .filter(|_| state.phase != "None")
+            .ok_or(LcuError::NotFound)?;
+        let mut session = plan.session(state.picks_known);
+        session.phase = state.phase.clone();
+        Ok(session)
+    }
+
+    async fn current_summoner(&self) -> AppResult<CurrentSummoner> {
+        Ok(owner())
+    }
+
+    async fn summoner(&self, summoner_id: u64) -> AppResult<Summoner> {
+        std::iter::once(&OWNER)
+            .chain(pool())
+            .find(|player| player.summoner_id == summoner_id)
+            .map(DemoPlayer::summoner)
+            .ok_or(LcuError::NotFound.into())
+    }
+
+    /// Mecz jest dostępny dopiero po zakończeniu gry.
+    async fn full_match(&self, game_id: i64) -> AppResult<FullMatch> {
+        self.demo
+            .lock()
+            .matches
+            .get(&game_id)
+            .cloned()
+            .ok_or_else(|| LcuError::NotFound.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::matches::{merge_full_match, skeleton_from_session};
+
+    fn names() -> HashMap<String, Summoner> {
+        pool()
+            .iter()
+            .map(|player| (player.puuid(), player.summoner()))
+            .collect()
+    }
+
+    #[test]
+    fn planned_game_is_a_recorded_match_with_ten_humans() {
+        let mut rng = Rng::new(7);
+        let plan = plan_game(&mut rng, 1);
+
+        let session = plan.session(10);
+        let mut record =
+            skeleton_from_session(&session, &owner(), &names()).expect("mecz do zapisu");
+        assert_eq!(record.players.len(), 10);
+        assert!(!record.stats_fetched);
+
+        merge_full_match(&mut record, &plan.full_match(1_000)).unwrap();
+
+        assert!(record.stats_fetched);
+        assert_eq!(record.owner_win, Some(plan.owner_win));
+        assert_eq!(record.players.len(), 10);
+        assert!(record.players.iter().all(|player| player.kills.is_some()));
+        assert!(record.players.iter().any(|player| player.perks.is_some()));
+    }
+
+    #[test]
+    fn later_games_use_different_rosters() {
+        let mut rng = Rng::new(2);
+        let first = plan_game(&mut rng, 1);
+        let second = plan_game(&mut rng, 2);
+        assert_ne!(first.game_id, second.game_id);
+        let rosters = |plan: &GamePlan| {
+            let session = plan.session(10);
+            let mut puuids: Vec<String> = session
+                .game_data
+                .team_one
+                .iter()
+                .chain(&session.game_data.team_two)
+                .map(|member| member.puuid.clone())
+                .collect();
+            puuids.sort();
+            puuids
+        };
+        assert_ne!(rosters(&first), rosters(&second));
+    }
+
+    #[tokio::test]
+    async fn demo_source_answers_like_the_client() {
+        let demo = Demo::new();
+        let source = demo.source();
+
+        demo.set_phase("Lobby");
+        assert_eq!(source.phase().await.unwrap(), "Lobby");
+        // Przed pierwszą grą nie ma sesji ani meczów — jak w kliencie.
+        assert!(matches!(
+            source.session().await,
+            Err(AppError::Lcu(LcuError::NotFound))
+        ));
+        assert!(matches!(
+            source.full_match(5).await,
+            Err(AppError::Lcu(LcuError::NotFound))
+        ));
+        assert_eq!(
+            source.current_summoner().await.unwrap().puuid,
+            owner().puuid
+        );
+        let known = &pool()[0];
+        assert_eq!(
+            source.summoner(known.summoner_id).await.unwrap().game_name,
+            known.name
+        );
+        assert!(source.summoner(999_999).await.is_err());
+
+        let mut rng = Rng::new(3);
+        let plan = plan_game(&mut rng, 5);
+        demo.start_game(&plan);
+        assert_eq!(source.phase().await.unwrap(), "ChampSelect");
+        let session = source.session().await.unwrap();
+        assert_eq!(session.game_data.game_id, plan.game_id);
+        assert!(
+            session
+                .game_data
+                .team_one
+                .iter()
+                .chain(&session.game_data.team_two)
+                .all(|member| member.champion_id == 0)
+        );
+
+        demo.pick(&plan, 0);
+        let session = source.session().await.unwrap();
+        assert_ne!(session.game_data.team_one[0].champion_id, 0);
+        assert!(matches!(
+            source.full_match(plan.game_id).await,
+            Err(AppError::Lcu(LcuError::NotFound))
+        ));
+
+        demo.set_phase("EndOfGame");
+        demo.publish_full_match(&plan);
+        assert_eq!(
+            source.full_match(plan.game_id).await.unwrap().game_id,
+            plan.game_id
+        );
+    }
+
+    #[test]
+    fn seeded_history_gives_players_a_past() {
+        let db = crate::db::open_in_memory().unwrap();
+
+        let seeded = seed_history(&db, 11).unwrap();
+
+        assert!(seeded >= 20);
+        let conn = db.lock().unwrap();
+        let with_past = pool()
+            .iter()
+            .filter(|player| {
+                crate::db::summary::summary(&conn, &owner().puuid, &player.puuid())
+                    .unwrap()
+                    .matches
+                    > 0
+            })
+            .count();
+        assert!(with_past >= 15, "gracze z historią: {with_past}");
+        let notes: u32 = conn
+            .query_row("SELECT count(*) FROM note", [], |row| row.get(0))
+            .unwrap();
+        assert!(notes >= 5);
+    }
+
+    #[tokio::test]
+    async fn scenario_plays_whole_games_and_announces_phases() {
+        let demo = Demo::new();
+        let mut feed = demo.subscribe();
+        let player = demo.clone();
+        tokio::spawn(async move {
+            play(player, Duration::from_millis(2), 2, 42).await;
+        });
+
+        let mut phases = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while phases.iter().filter(|phase| *phase == "Lobby").count() < 2
+            && tokio::time::Instant::now() < deadline
+        {
+            if let Ok(LcuEvent::PhaseChanged(phase)) = feed.recv().await {
+                phases.push(phase);
+            }
+        }
+
+        for expected in [
+            "Lobby",
+            "ChampSelect",
+            "GameStart",
+            "InProgress",
+            "WaitingForStats",
+            "EndOfGame",
+        ] {
+            assert!(
+                phases.contains(&expected.to_string()),
+                "brak fazy {expected}: {phases:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn demo_data_lives_in_its_own_folder() {
+        assert!(data_dir(Path::new("C:/dq")).ends_with("dane-demo"));
+    }
+}
