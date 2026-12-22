@@ -68,7 +68,7 @@ CREATE INDEX IF NOT EXISTS idx_match_player_puuid
 CREATE TABLE IF NOT EXISTS note (
     id              INTEGER PRIMARY KEY,
     puuid           TEXT NOT NULL REFERENCES player(puuid),
-    game_id         INTEGER NOT NULL REFERENCES "match"(game_id),
+    game_id         INTEGER NOT NULL REFERENCES "match"(game_id) ON DELETE CASCADE,
     text            TEXT NOT NULL,
     created_at_ms   INTEGER NOT NULL,
     updated_at_ms   INTEGER NOT NULL,

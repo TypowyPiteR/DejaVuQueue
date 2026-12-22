@@ -174,6 +174,47 @@ pub fn player_page(conn: &Connection, account_puuid: &str, puuid: &str) -> AppRe
     })
 }
 
+/// Najnowszy mecz ze statystykami, w którym konto grało z graczem — inny niż `exclude_game_id`.
+pub fn last_shared_match(
+    conn: &Connection,
+    account_puuid: &str,
+    puuid: &str,
+    exclude_game_id: i64,
+) -> AppResult<Option<MatchLine>> {
+    let line = conn
+        .query_row(
+            r#"
+            SELECT m.game_id, m.created_at_ms, m.queue_name, mp.team = m.owner_team,
+                   coalesce(m.owner_win, 0), mp.champion_id,
+                   coalesce(mp.kills, 0), coalesce(mp.deaths, 0), coalesce(mp.assists, 0),
+                   m.stats_fetched
+            FROM match_player mp
+            JOIN "match" m ON m.game_id = mp.game_id
+            WHERE m.account_puuid = ?1 AND mp.puuid = ?2
+              AND m.game_id != ?3 AND m.stats_fetched = 1
+            ORDER BY m.created_at_ms DESC
+            LIMIT 1
+            "#,
+            params![account_puuid, puuid, exclude_game_id],
+            |row| {
+                Ok(MatchLine {
+                    game_id: row.get(0)?,
+                    created_at_ms: row.get(1)?,
+                    queue_name: row.get(2)?,
+                    is_ally: row.get(3)?,
+                    owner_win: row.get(4)?,
+                    champion_id: row.get(5)?,
+                    kills: row.get(6)?,
+                    deaths: row.get(7)?,
+                    assists: row.get(8)?,
+                    stats_fetched: row.get::<_, i64>(9)? == 1,
+                })
+            },
+        )
+        .optional()?;
+    Ok(line)
+}
+
 /// Małe litery i bez polskich znaków diakrytycznych — tak samo jak po stronie SQL.
 fn fold(text: &str) -> String {
     text.chars()

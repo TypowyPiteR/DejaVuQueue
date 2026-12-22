@@ -101,6 +101,12 @@ pub fn has_match(conn: &Connection, game_id: i64) -> AppResult<bool> {
     Ok(exists)
 }
 
+/// Usuwa mecz; jego występy i notatki znikają razem z nim (klucze obce).
+pub fn delete_match(conn: &Connection, game_id: i64) -> AppResult<()> {
+    conn.execute(r#"DELETE FROM "match" WHERE game_id = ?1"#, [game_id])?;
+    Ok(())
+}
+
 /// Mecz ze statystykami graczy; `game_name` i `tag_line` graczy pochodzą z tabeli `player`.
 pub fn get_match(conn: &Connection, game_id: i64) -> AppResult<Option<MatchRecord>> {
     let record = conn
@@ -388,5 +394,39 @@ mod tests {
         let saved = get_match(&conn, 1).unwrap().expect("pełny mecz");
         assert_eq!(saved.players.len(), 3);
         assert!(saved.players.iter().all(|player| player.puuid != "gone"));
+    }
+
+    #[test]
+    fn delete_removes_the_match_with_its_players_and_notes() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        upsert_full(&conn, &record(1, 1000, Some(true), &five_vs_five())).unwrap();
+        conn.execute(
+            "INSERT INTO note (puuid, game_id, text, created_at_ms, updated_at_ms)
+             VALUES ('p1', 1, 'nota', 1, 1)",
+            [],
+        )
+        .unwrap();
+
+        delete_match(&conn, 1).unwrap();
+
+        assert!(!has_match(&conn, 1).unwrap());
+        let left: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM match_player WHERE game_id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+        let notes: i64 = conn
+            .query_row("SELECT count(*) FROM note", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(notes, 0);
+        // Sami gracze zostają — grają w innych meczach.
+        let players: i64 = conn
+            .query_row("SELECT count(*) FROM player", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(players, 10);
     }
 }

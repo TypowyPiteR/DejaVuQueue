@@ -24,11 +24,15 @@ use tokio_tungstenite::tungstenite::Message;
 
 type WsSink = Arc<AsyncMutex<SplitSink<WebSocketStream<Prefixed>, Message>>>;
 
+/// Trasy zmienne w trakcie testu: ścieżka → bajty odpowiedzi.
+type Routes = Arc<AsyncMutex<HashMap<String, Vec<u8>>>>;
+
 pub struct MockLcu {
     pub port: u16,
     pub token: String,
     /// Pełne cele żądań (ścieżka z zapytaniem) w kolejności nadejścia.
     pub hits: Arc<Mutex<Vec<String>>>,
+    routes: Routes,
     sockets: Arc<Mutex<Vec<WsSink>>>,
     stop: watch::Sender<bool>,
 }
@@ -45,7 +49,7 @@ impl MockLcu {
         let listener = bind_with_retry(port).await;
         let tls = TlsAcceptor::from(Arc::new(self_signed_tls()));
         let token = "mock-token".to_string();
-        let routes: HashMap<String, Vec<u8>> = routes.into_iter().collect();
+        let routes: Routes = Arc::new(AsyncMutex::new(routes.into_iter().collect()));
         let hits = Arc::new(Mutex::new(Vec::new()));
         let sockets = Arc::new(Mutex::new(Vec::new()));
         let (stop, stopped) = watch::channel(false);
@@ -54,7 +58,7 @@ impl MockLcu {
             listener,
             tls,
             token.clone(),
-            Arc::new(routes),
+            routes.clone(),
             hits.clone(),
             sockets.clone(),
             stopped,
@@ -64,9 +68,44 @@ impl MockLcu {
             port,
             token,
             hits,
+            routes,
             sockets,
             stop,
         }
+    }
+
+    /// Ustawia (lub podmienia) odpowiedź ścieżki.
+    pub async fn set(&self, path: &str, body: impl Into<Vec<u8>>) {
+        self.routes
+            .lock()
+            .await
+            .insert(path.to_string(), body.into());
+    }
+
+    /// Usuwa ścieżkę — klient odpowiada wtedy 404.
+    pub async fn remove(&self, path: &str) {
+        self.routes.lock().await.remove(path);
+    }
+
+    /// Zmienia fazę gry: podmienia odpowiedź `/lol-gameflow/v1/gameflow-phase`
+    /// i — jak prawdziwy klient — ogłasza zmianę przez WebSocket.
+    pub async fn set_phase(&self, phase: &str) {
+        self.set("/lol-gameflow/v1/gameflow-phase", format!("\"{phase}\""))
+            .await;
+        self.send(&format!(
+            r#"{{"uri":"/lol-gameflow/v1/gameflow-phase","eventType":"Update","data":"{phase}"}}"#
+        ))
+        .await;
+    }
+
+    /// Liczba żądań, których cel zaczyna się od `prefix`.
+    pub fn hit_count(&self, prefix: &str) -> usize {
+        self.hits
+            .lock()
+            .expect("lista żądań")
+            .iter()
+            .filter(|target| target.starts_with(prefix))
+            .count()
     }
 
     /// Czeka, aż jakiś klient połączy się przez WebSocket.
@@ -141,7 +180,7 @@ async fn serve(
     listener: TcpListener,
     tls: TlsAcceptor,
     token: String,
-    routes: Arc<HashMap<String, Vec<u8>>>,
+    routes: Routes,
     hits: Arc<Mutex<Vec<String>>>,
     sockets: Arc<Mutex<Vec<WsSink>>>,
     mut stopped: watch::Receiver<bool>,
@@ -173,7 +212,7 @@ async fn serve(
 async fn handle(
     mut stream: TlsStream<TcpStream>,
     token: &str,
-    routes: &HashMap<String, Vec<u8>>,
+    routes: &Routes,
     hits: &Mutex<Vec<String>>,
     sockets: &Mutex<Vec<WsSink>>,
     stopped: &mut watch::Receiver<bool>,
@@ -210,6 +249,7 @@ async fn handle(
         };
     }
 
+    let routes = routes.lock().await;
     match routes.get(&path) {
         _ if !authorized => respond(&mut stream, "401 Unauthorized", br#""Unauthorized""#).await,
         Some(body) => respond(&mut stream, "200 OK", body).await,

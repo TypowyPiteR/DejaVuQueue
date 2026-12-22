@@ -3,8 +3,24 @@
 
 use crate::lcu::raw::GameflowSession;
 use crate::matches::is_recorded_game;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Fazy, w których sesja opisuje mecz, który naprawdę trwa lub się odbył.
+const IN_GAME_PHASES: [&str; 5] = [
+    "ChampSelect",
+    "GameStart",
+    "InProgress",
+    "WaitingForStats",
+    "EndOfGame",
+];
+
+/// Czy w tej fazie sesja opisuje mecz, który naprawdę trwa lub się odbył.
+pub fn is_in_game_phase(phase: &str) -> bool {
+    IN_GAME_PHASES.contains(&phase)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum View {
     Setup,
     Now,
@@ -207,7 +223,8 @@ impl Machine {
     }
 
     fn on_session(&mut self, session: GameflowSession) -> Vec<Effect> {
-        if !is_recorded_game(&session) {
+        // Sesja spoza gry (stare lobby z identyfikatorem poprzedniego meczu) nie rozpoczyna meczu.
+        if !is_recorded_game(&session) || !is_in_game_phase(&session.phase) {
             return Vec::new();
         }
         let game_id = session.game_data.game_id;
