@@ -210,6 +210,19 @@
   padding-bottom: 1px;
 }
 
+/* Nazwa trybu przy portrecie: długa nazwa (zależy od klienta) ucina się wielokropkiem w polu,
+   zamiast wychodzić poza kartę */
+:is(.now, .post) .val {
+  min-width: 0;
+}
+
+:is(.now, .post) .qname {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 :is(.now, .post) .b {
   color: var(--blue);
 }
