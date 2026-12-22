@@ -3,6 +3,7 @@
 //! Wszystkie żądania do klienta są tylko do odczytu.
 
 use std::collections::{HashMap, HashSet};
+use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,13 +16,13 @@ use crate::db::Db;
 use crate::db::matches::{delete_match, get_match, upsert_full, upsert_skeleton};
 use crate::error::{AppError, AppResult, LcuError};
 use crate::lcu::finder::Credentials;
-use crate::lcu::http::LcuClient;
 use crate::lcu::raw::{CurrentSummoner, FullMatch, Summoner};
-use crate::lcu::ws::{EventStream, LcuEvent, ReconnectPolicy, WS_PHASE_EVENTS};
+use crate::lcu::ws::{LcuEvent, ReconnectPolicy};
 use crate::matches::{merge_full_match, skeleton_from_session};
 use crate::model::{AppState, MatchRecord};
 
 use super::now::build_now;
+use super::source::{EventFeed, LiveSource, Source};
 use super::state::{Effect, Input, Machine, View, is_in_game_phase};
 
 /// Wysyła zdarzenie do interfejsu; `payload` to JSON.
@@ -61,8 +62,11 @@ impl Default for Timing {
 /// Kanał, którym komendy interfejsu podają automatu wejścia (np. otwarcie „Historia”).
 pub type InputSender = UnboundedSender<Input>;
 
-pub struct Supervisor {
+pub struct Supervisor<S: Source = LiveSource> {
     db: Arc<Db>,
+    source: PhantomData<fn() -> S>,
+    /// Tryb demo: stan aplikacji niesie znacznik dla interfejsu.
+    demo: bool,
     emitter: Arc<dyn Emitter + Send + Sync>,
     timing: Timing,
     websocket: bool,
@@ -72,11 +76,11 @@ pub struct Supervisor {
 }
 
 /// Stan żyjący między krokami automatu (poza samym automatem).
-struct Live {
+struct Live<S> {
     machine: Machine,
     connected: bool,
     creds: Option<Credentials>,
-    lcu: Option<Arc<LcuClient>>,
+    lcu: Option<Arc<S>>,
     account: Option<CurrentSummoner>,
     /// Poznane nazwy graczy bieżącego meczu (klucz: `puuid`) i gracze, których nie udało się pobrać.
     names: HashMap<String, Summoner>,
@@ -94,7 +98,7 @@ struct StatsTask {
     handle: JoinHandle<()>,
 }
 
-impl Live {
+impl<S> Live<S> {
     fn new(setup_done: bool) -> Self {
         Self {
             machine: Machine::new(setup_done),
@@ -113,14 +117,24 @@ impl Live {
     }
 }
 
-impl Supervisor {
+impl Supervisor<LiveSource> {
+    /// Supervisor nad prawdziwym klientem League.
     pub fn new(db: Arc<Db>, emitter: Arc<dyn Emitter + Send + Sync>) -> Self {
+        Self::with_source(db, emitter)
+    }
+}
+
+impl<S: Source> Supervisor<S> {
+    /// Supervisor nad dowolnym źródłem danych (np. symulatorem trybu demo).
+    pub fn with_source(db: Arc<Db>, emitter: Arc<dyn Emitter + Send + Sync>) -> Self {
         let (input, receiver) = unbounded_channel();
         Self {
+            source: PhantomData,
+            demo: false,
             db,
             emitter,
             timing: Timing::default(),
-            websocket: WS_PHASE_EVENTS,
+            websocket: true,
             setup_done: true,
             input,
             receiver,
@@ -140,6 +154,12 @@ impl Supervisor {
 
     pub fn with_setup_done(mut self, done: bool) -> Self {
         self.setup_done = done;
+        self
+    }
+
+    /// Oznacza stan aplikacji jako demo (znacznik w pasku okna).
+    pub fn in_demo(mut self, demo: bool) -> Self {
+        self.demo = demo;
         self
     }
 
@@ -166,25 +186,22 @@ impl Supervisor {
                 self.idle(&mut receiver, &mut live, tick.tick()).await;
                 continue;
             };
-            let Ok(lcu) = LcuClient::new(&creds).map(Arc::new) else {
+            let Ok((source, mut events)) =
+                S::open(&creds, self.timing.reconnect, self.websocket).await
+            else {
                 self.idle(&mut receiver, &mut live, tick.tick()).await;
                 continue;
             };
-            let mut stream = match self.websocket {
-                true => EventStream::connect_with_policy(&creds, self.timing.reconnect)
-                    .await
-                    .ok(),
-                false => None,
-            };
-            let polling = stream.is_none();
+            let polling = events.is_none();
+            let source = Arc::new(source);
 
             live.connected = true;
             live.creds = Some(creds);
-            live.lcu = Some(lcu.clone());
+            live.lcu = Some(source.clone());
             live.account = None;
             self.apply(&mut live, Input::Connected).await;
             // Faza może nie wywołać żadnego efektu (np. „Lobby”), a interfejs ma ją znać od razu.
-            if let Ok(phase) = lcu.phase().await {
+            if let Ok(phase) = source.phase().await {
                 self.apply(&mut live, Input::Phase(phase)).await;
                 self.emit_state(&live);
             }
@@ -195,7 +212,7 @@ impl Supervisor {
                         let Some(input) = input else { return };
                         self.apply(&mut live, input).await;
                     }
-                    event = next_event(stream.as_mut()), if stream.is_some() => {
+                    event = next_event(events.as_mut()), if events.is_some() => {
                         match event {
                             Some(LcuEvent::PhaseChanged(phase)) => {
                                 self.apply(&mut live, Input::Phase(phase)).await;
@@ -208,7 +225,7 @@ impl Supervisor {
                             break;
                         }
                         if polling {
-                            match lcu.phase().await {
+                            match source.phase().await {
                                 Ok(phase) => {
                                     let before = live.machine.phase().map(str::to_string);
                                     self.apply(&mut live, Input::Phase(phase)).await;
@@ -242,7 +259,7 @@ impl Supervisor {
     async fn idle(
         &self,
         receiver: &mut UnboundedReceiver<Input>,
-        live: &mut Live,
+        live: &mut Live<S>,
         duration: impl std::future::Future,
     ) {
         tokio::select! {
@@ -256,13 +273,13 @@ impl Supervisor {
     }
 
     /// Podaje wejście automatu i wykonuje jego efekty po kolei.
-    async fn apply(&self, live: &mut Live, input: Input) {
+    async fn apply(&self, live: &mut Live<S>, input: Input) {
         for effect in live.machine.step(input) {
             self.perform(live, effect).await;
         }
     }
 
-    async fn perform(&self, live: &mut Live, effect: Effect) {
+    async fn perform(&self, live: &mut Live<S>, effect: Effect) {
         match effect {
             Effect::ShowView(view) => {
                 self.emit_state(live);
@@ -316,7 +333,7 @@ impl Supervisor {
     }
 
     /// Czyta sesję, poznaje nazwy graczy i podaje sesję automatu.
-    async fn load_session(&self, live: &mut Live) {
+    async fn load_session(&self, live: &mut Live<S>) {
         let Some(lcu) = live.lcu.clone() else {
             return;
         };
@@ -380,13 +397,13 @@ impl Supervisor {
     }
 
     /// Uruchamia odpytywanie o pełny mecz; poprzednie pytania o ten mecz są zapominane.
-    fn start_stats(&self, live: &mut Live, game_id: i64) {
+    fn start_stats(&self, live: &mut Live<S>, game_id: i64) {
         live.stats_tasks
             .retain(|task| task.game_id != game_id && !task.handle.is_finished());
         let Some(lcu) = live
-            .creds
+            .lcu
             .as_ref()
-            .and_then(|creds| LcuClient::new(creds).ok())
+            .and_then(|source| source.for_background().ok())
         else {
             return;
         };
@@ -406,17 +423,18 @@ impl Supervisor {
         live.stats_tasks.push(StatsTask { game_id, handle });
     }
 
-    fn emit_state(&self, live: &Live) {
+    fn emit_state(&self, live: &Live<S>) {
         let state = AppState {
             client_connected: live.connected,
             phase: live.machine.phase().map(str::to_string),
             view: live.machine.view(),
             setup_done: self.setup_done || live.machine.view() != View::Setup,
+            demo: self.demo,
         };
         self.emitter.emit("app-state", &json(&state));
     }
 
-    fn emit_now(&self, live: &Live) {
+    fn emit_now(&self, live: &Live<S>) {
         let Some(game_id) = live.machine.current_game() else {
             return;
         };
@@ -435,8 +453,8 @@ impl Supervisor {
 
 /// Pyta o pełny mecz z odstępami `delays`; `true`, gdy mecz zapisany.
 /// Mecz, w którym oprócz użytkownika nie było nikogo, jest usuwany (potwierdzenie [D17]).
-pub async fn wait_for_stats_with(
-    lcu: &LcuClient,
+pub async fn wait_for_stats_with<S: Source>(
+    lcu: &S,
     db: &Db,
     game_id: i64,
     emitter: &(dyn Emitter + Send + Sync),
@@ -464,8 +482,8 @@ pub async fn wait_for_stats_with(
 }
 
 /// Jak [`wait_for_stats_with`] z odstępami produkcyjnymi: 5, 10, 20, 40, 60, 60, … s do 10 minut.
-pub async fn wait_for_stats(
-    lcu: &LcuClient,
+pub async fn wait_for_stats<S: Source>(
+    lcu: &S,
     db: &Db,
     game_id: i64,
     emitter: &(dyn Emitter + Send + Sync),
@@ -506,9 +524,9 @@ fn save_full_match(
     Ok(true)
 }
 
-async fn next_event(stream: Option<&mut EventStream>) -> Option<LcuEvent> {
-    match stream {
-        Some(stream) => stream.next().await,
+async fn next_event(feed: Option<&mut Box<dyn EventFeed>>) -> Option<LcuEvent> {
+    match feed {
+        Some(feed) => feed.next_event().await,
         None => None,
     }
 }

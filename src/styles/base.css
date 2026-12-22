@@ -111,6 +111,20 @@ button {
   box-shadow: 0 0 6px rgba(78, 203, 113, 0.55);
 }
 
+/* Znacznik trybu demo przy nazwie — nikt nie pomyli danych przykładowych z prawdziwymi. */
+.dqdemo {
+  flex: none;
+  margin-left: 4px;
+  padding: 0 7px 1px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #0b1119;
+  background: var(--gold);
+  border-radius: 4px;
+}
+
 .dqright {
   margin-left: auto;
   display: flex;

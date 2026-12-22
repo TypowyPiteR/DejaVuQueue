@@ -1,0 +1,104 @@
+//! Źródło danych o kliencie League dla supervisora: prawdziwy klient (`LiveSource`)
+//! albo symulator trybu demo. Wszystkie operacje są tylko do odczytu.
+
+use std::future::Future;
+use std::pin::Pin;
+
+use crate::error::AppResult;
+use crate::lcu::finder::Credentials;
+use crate::lcu::http::LcuClient;
+use crate::lcu::raw::{CurrentSummoner, FullMatch, GameflowSession, Summoner};
+use crate::lcu::ws::{EventStream, LcuEvent, ReconnectPolicy, WS_PHASE_EVENTS};
+
+/// Strumień zmian fazy gry; `None`, gdy strumień się skończył.
+pub trait EventFeed: Send {
+    fn next_event(&mut self) -> Pin<Box<dyn Future<Output = Option<LcuEvent>> + Send + '_>>;
+}
+
+impl EventFeed for EventStream {
+    fn next_event(&mut self) -> Pin<Box<dyn Future<Output = Option<LcuEvent>> + Send + '_>> {
+        Box::pin(EventStream::next(self))
+    }
+}
+
+/// To, czego supervisor potrzebuje od klienta League.
+pub trait Source: Send + Sync + Sized + 'static {
+    /// Łączy się z klientem; `want_events = false` rezygnuje z gniazda zdarzeń (tryb odpytywania).
+    /// Drugi element to strumień zdarzeń — `None`, gdy gniazdo jest nieosiągalne.
+    fn open(
+        creds: &Credentials,
+        reconnect: ReconnectPolicy,
+        want_events: bool,
+    ) -> impl Future<Output = AppResult<(Self, Option<Box<dyn EventFeed>>)>> + Send;
+
+    /// Kopia bez gniazda zdarzeń do zadań w tle (odpytywanie statystyk).
+    fn for_background(&self) -> AppResult<Self>;
+
+    fn phase(&self) -> impl Future<Output = AppResult<String>> + Send;
+
+    fn session(&self) -> impl Future<Output = AppResult<GameflowSession>> + Send;
+
+    fn current_summoner(&self) -> impl Future<Output = AppResult<CurrentSummoner>> + Send;
+
+    fn summoner(&self, summoner_id: u64) -> impl Future<Output = AppResult<Summoner>> + Send;
+
+    fn full_match(&self, game_id: i64) -> impl Future<Output = AppResult<FullMatch>> + Send;
+}
+
+/// Prawdziwy klient League: HTTP pod `127.0.0.1` i jego gniazdo zdarzeń.
+pub struct LiveSource {
+    http: LcuClient,
+    creds: Credentials,
+}
+
+impl Source for LiveSource {
+    async fn open(
+        creds: &Credentials,
+        reconnect: ReconnectPolicy,
+        want_events: bool,
+    ) -> AppResult<(Self, Option<Box<dyn EventFeed>>)> {
+        let http = LcuClient::new(creds)?;
+        let events = if want_events && WS_PHASE_EVENTS {
+            EventStream::connect_with_policy(creds, reconnect)
+                .await
+                .ok()
+        } else {
+            None
+        };
+        let events = events.map(|stream| Box::new(stream) as Box<dyn EventFeed>);
+        Ok((
+            Self {
+                http,
+                creds: creds.clone(),
+            },
+            events,
+        ))
+    }
+
+    fn for_background(&self) -> AppResult<Self> {
+        Ok(Self {
+            http: LcuClient::new(&self.creds)?,
+            creds: self.creds.clone(),
+        })
+    }
+
+    async fn phase(&self) -> AppResult<String> {
+        self.http.phase().await
+    }
+
+    async fn session(&self) -> AppResult<GameflowSession> {
+        self.http.session().await
+    }
+
+    async fn current_summoner(&self) -> AppResult<CurrentSummoner> {
+        self.http.current_summoner().await
+    }
+
+    async fn summoner(&self, summoner_id: u64) -> AppResult<Summoner> {
+        self.http.summoner(summoner_id).await
+    }
+
+    async fn full_match(&self, game_id: i64) -> AppResult<FullMatch> {
+        self.http.full_match(game_id).await
+    }
+}

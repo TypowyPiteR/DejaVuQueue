@@ -6,6 +6,7 @@ import { IconClose, IconHistory, IconMax, IconMin } from "./ui/Icons";
 export function TopBar({
   view,
   clientConnected,
+  demo = false,
   onToggleHistory,
   onMinimize,
   onToggleMaximize,
@@ -13,6 +14,7 @@ export function TopBar({
 }: {
   view: View;
   clientConnected: boolean;
+  demo?: boolean;
   onToggleHistory: () => void;
   onMinimize: () => void;
   onToggleMaximize: () => void;
@@ -29,6 +31,11 @@ export function TopBar({
           data-connected={clientConnected}
           title={clientConnected ? "Klient League: połączony" : "Klient League nie jest uruchomiony"}
         />
+        {demo && (
+          <span className="dqdemo" title="Tryb demo — dane przykładowe, nie z prawdziwego klienta League">
+            Demo
+          </span>
+        )}
       </div>
       <div className="dqright">
         <button

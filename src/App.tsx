@@ -39,6 +39,7 @@ export default function App() {
       <TopBar
         view={view}
         clientConnected={appState?.clientConnected ?? false}
+        demo={appState?.demo ?? false}
         onToggleHistory={() => (view === "history" ? api.closeHistory() : api.openHistory())}
         onMinimize={api.minimize}
         onToggleMaximize={api.toggleMaximize}

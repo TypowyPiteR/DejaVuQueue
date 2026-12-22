@@ -3,6 +3,7 @@
 pub mod commands;
 pub mod config;
 pub mod db;
+pub mod demo;
 pub mod error;
 pub mod events;
 pub mod flow;
@@ -11,14 +12,17 @@ pub mod matches;
 pub mod model;
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use tauri::{Listener, Manager};
 
 use commands::{Latest, ToMachine};
-use config::Config;
+use demo::{Demo, DemoSource};
 use events::AppEmitter;
+use flow::source::{LiveSource, Source};
 use flow::supervisor::Supervisor;
-use lcu::finder::find_client;
+use lcu::finder::{Credentials, find_client};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -26,22 +30,56 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
 
-            let data_dir = config::data_dir()?;
+            // Tryb demo ma własny katalog danych, czyszczony przy każdym starcie.
+            let demo = demo::enabled();
+            let exe_dir = std::env::current_exe()?
+                .parent()
+                .ok_or("program nie ma katalogu")?
+                .to_path_buf();
+            let data_dir = if demo {
+                demo::data_dir(&exe_dir)
+            } else {
+                config::data_dir()?
+            };
+            if demo {
+                demo::reset(&data_dir)?;
+            }
+
             // Ekran pierwszego uruchomienia powstaje w zadaniu 17; do tego czasu
             // aplikacja zachowuje się, jakby konfiguracja była już dokonana.
-            let setup_done = true;
-            let _ = Config::load(&data_dir)?.setup_done;
+            let _ = config::Config::load(&data_dir)?.setup_done;
             let db = Arc::new(db::open(&data_dir)?);
             let latest = Arc::new(Latest::default());
             app.manage(latest.clone());
             app.manage(db.clone());
-
             let emitter = Arc::new(AppEmitter {
                 app: handle.clone(),
                 latest,
             });
-            let supervisor = Supervisor::new(db, emitter).with_setup_done(setup_done);
-            app.manage(ToMachine(supervisor.input()));
+
+            let input = if demo {
+                demo::seed_history(&db, 7)?;
+                let scenario = Demo::launch();
+                let running = scenario.running_flag();
+                let player = scenario.clone();
+                tauri::async_runtime::spawn(async move {
+                    demo::play(player, Duration::from_secs(1), 0, 7).await;
+                });
+                start::<DemoSource>(
+                    db,
+                    emitter,
+                    Arc::new(move || {
+                        running.load(Ordering::Relaxed).then(|| Credentials {
+                            port: 0,
+                            token: "demo".into(),
+                        })
+                    }),
+                    true,
+                )
+            } else {
+                start::<LiveSource>(db, emitter, Arc::new(find_client), false)
+            };
+            app.manage(input);
 
             // Okno pokazuje się samo przy meczu, który będzie zapisany [D10] [D21].
             let show = handle.clone();
@@ -51,10 +89,6 @@ pub fn run() {
                     let _ = window.unminimize();
                     let _ = window.set_focus();
                 }
-            });
-
-            tauri::async_runtime::spawn(async move {
-                supervisor.run(Arc::new(find_client)).await;
             });
             Ok(())
         })
@@ -68,4 +102,21 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+/// Uruchamia supervisor nad danym źródłem danych i zwraca kanał wejść automatu.
+fn start<S: Source>(
+    db: Arc<db::Db>,
+    emitter: Arc<AppEmitter>,
+    creds_source: Arc<dyn Fn() -> Option<Credentials> + Send + Sync>,
+    demo: bool,
+) -> ToMachine {
+    let supervisor = Supervisor::<S>::with_source(db, emitter)
+        .with_setup_done(true)
+        .in_demo(demo);
+    let input = ToMachine(supervisor.input());
+    tauri::async_runtime::spawn(async move {
+        supervisor.run(creds_source).await;
+    });
+    input
 }
