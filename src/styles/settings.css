@@ -222,6 +222,17 @@
 .settings > .settings-body {
   width: min(640px, 100%);
   margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Każda grupa ustawień jest kartą jak karty w „Historia” [zgłoszenie 5, pkt 12] */
+.settings section {
+  background: #0f1823;
+  border: 1px solid #1f2d40;
+  border-radius: 10px;
+  padding: 12px 16px 14px;
 }
 
 .settings section > .status {
@@ -229,9 +240,9 @@
 }
 
 .settings h3 {
-  margin: 18px 0 8px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--line);
+  margin: 0 0 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #1f2d40;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.12em;
