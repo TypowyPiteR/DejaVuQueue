@@ -90,11 +90,12 @@ impl Machine {
             Input::Connected => {
                 self.connected = true;
                 let mut effects = vec![Effect::StartBackfill, Effect::EmitState];
-                if self.view == View::Postgame && !self.stats_done {
-                    if let Some(game_id) = self.current_game {
-                        self.stats_running = Some(game_id);
-                        effects.push(Effect::StartStats(game_id));
-                    }
+                if self.view == View::Postgame
+                    && !self.stats_done
+                    && let Some(game_id) = self.current_game
+                {
+                    self.stats_running = Some(game_id);
+                    effects.push(Effect::StartStats(game_id));
                 }
                 effects
             }
