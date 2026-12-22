@@ -4,3 +4,4 @@ pub mod api;
 pub mod finder;
 pub mod http;
 pub mod raw;
+pub mod ws;
