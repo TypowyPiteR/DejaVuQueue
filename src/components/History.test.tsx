@@ -351,7 +351,7 @@ describe("History", () => {
     await waitFor(() => expect(screen.queryByText("Wyposażenie")).toBeNull());
   });
 
-  it("mecz bez statystyk pokazuje myślniki i nie rozwija się", async () => {
+  it("mecz bez statystyk rozwija się do krótkiej informacji w miejscu szczegółów", async () => {
     const skeleton: PlayerMatch = {
       line: line(10, { statsFetched: false, ownerWin: false, kills: 0, deaths: 0, assists: 0 }),
       note: null,
@@ -364,11 +364,22 @@ describe("History", () => {
     const block = await screen.findByTestId("match-10");
     expect(within(block).getAllByText("—")).toHaveLength(2);
     expect(within(block).getByText("Sojusznik")).toBeInTheDocument();
-    expect(within(block).queryByRole("button", { name: /K\/D\/A/ })).toBeNull();
 
-    fireEvent.click(block.querySelector(".m-row") as HTMLElement);
+    const row = within(block).getByRole("button", { name: /Sojusznik/ });
+    expect(row).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(row);
 
+    expect(
+      await within(block).findByText("Statystyki tego meczu nie są jeszcze pobrane"),
+    ).toBeInTheDocument();
+    expect(row).toHaveAttribute("aria-expanded", "true");
+    // Bez statystyk nie ma czego czytać szczegółami.
     expect(matchPlayerDetail).not.toHaveBeenCalled();
+
+    fireEvent.click(row);
+    expect(
+      within(block).queryByText("Statystyki tego meczu nie są jeszcze pobrane"),
+    ).toBeNull();
   });
 
   it("ołówek otwiera edycję zapisanej notatki, a Enter zapisuje nowy tekst", async () => {

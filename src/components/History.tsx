@@ -341,7 +341,6 @@ function PlayerPanel({
 
   const matchBlock = (match: PlayerMatch) => {
     const { line } = match;
-    const expandable = line.statsFetched;
     const isOpen = open.has(line.gameId);
     const relation = relationChip(line.isAlly);
     const result = line.statsFetched ? resultChip(line.ownerWin) : null;
@@ -378,16 +377,19 @@ function PlayerPanel({
     );
     return (
       <div key={line.gameId} className={isOpen ? "match open" : "match"} data-testid={`match-${line.gameId}`}>
-        {expandable ? (
-          <button type="button" className="m-row" aria-expanded={isOpen} onClick={() => toggle(line.gameId)}>
-            {row}
-          </button>
-        ) : (
-          <div className="m-row" title={t("history.statsPending")}>
-            {row}
-          </div>
-        )}
-        {expandable && isOpen && <MatchDetail gameId={line.gameId} puuid={puuid} />}
+        {/* Każdy wiersz się rozwija [zgłoszenie 5, pkt 9]; mecz bez statystyk ma w miejscu
+            szczegółów jedną krótką informację. */}
+        <button type="button" className="m-row" aria-expanded={isOpen} onClick={() => toggle(line.gameId)}>
+          {row}
+        </button>
+        {isOpen &&
+          (line.statsFetched ? (
+            <MatchDetail gameId={line.gameId} puuid={puuid} />
+          ) : (
+            <div className="mx">
+              <span className="mx-t">{t("history.statsPending")}</span>
+            </div>
+          ))}
         {noteArea(match)}
       </div>
     );
