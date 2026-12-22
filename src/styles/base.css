@@ -76,23 +76,10 @@ button {
 }
 
 .dqmark {
-  position: relative;
   flex: none;
-  width: 15px;
-  height: 15px;
-  border: 2px solid var(--gold);
-  border-radius: 50%;
-}
-
-.dqmark::after {
-  content: "";
-  position: absolute;
-  right: -4px;
-  bottom: -3px;
-  width: 8px;
-  height: 2px;
-  background: var(--gold);
-  transform: rotate(-45deg);
+  width: 18px;
+  height: 18px;
+  color: var(--gold);
 }
 
 /* Stan połączenia z klientem League: zielona kropka — połączony, szara — klient nie działa [D13] */
@@ -131,33 +118,22 @@ button {
   align-items: stretch;
 }
 
-.dqhist {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 18px;
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  border-bottom: 2px solid transparent;
-  transition:
-    color 0.15s ease,
-    border-color 0.15s ease;
-}
-
-.dqhist svg {
+.dqctl.dqtab svg,
+.dqctl.dqgear svg {
   width: 15px;
   height: 15px;
 }
 
-.dqhist:hover {
-  color: var(--text);
+/* Aktywny przycisk: otwarta „Historia” albo otwarte ustawienia */
+.dqctl.dqtab.on,
+.dqctl.dqgear.on {
+  color: #e6c57a;
+  border-bottom: 2px solid var(--gold);
 }
 
-.dqhist.on {
-  color: #e6c57a;
-  border-bottom-color: var(--gold);
+.dqdot[data-problem="unreachable"] {
+  background: var(--red);
+  box-shadow: 0 0 6px rgba(227, 85, 106, 0.55);
 }
 
 .dqctl {

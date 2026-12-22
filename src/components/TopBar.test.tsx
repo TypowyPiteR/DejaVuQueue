@@ -65,6 +65,39 @@ describe("TopBar", () => {
     expect(actions.onOpenSettings).toHaveBeenCalledTimes(1);
   });
 
+  it("znak w pasku to SVG o geometrii ikony aplikacji", () => {
+    render(<TopBar view="now" clientConnected {...noActions} />);
+
+    const mark = document.querySelector(".dqmark");
+    expect(mark?.tagName.toLowerCase()).toBe("svg");
+    expect(mark).toHaveAttribute("viewBox", "0 0 1024 1024");
+    expect(mark?.querySelector("circle")).toHaveAttribute("r", "300");
+    expect(mark?.querySelector("path")).toHaveAttribute("d", "M668 668L812 812");
+  });
+
+  it("„Historia” to sama ikona z etykietą dostępną", () => {
+    renderBar("now", true);
+
+    const button = screen.getByRole("button", { name: "Historia" });
+    expect(button).toHaveTextContent("");
+    expect(button).toHaveClass("dqctl");
+    expect(button.querySelector("svg")).not.toBeNull();
+  });
+
+  it("zębatka jest podświetlona, gdy ustawienia są otwarte", () => {
+    render(<TopBar view="now" clientConnected settingsOpen {...noActions} />);
+
+    expect(screen.getByRole("button", { name: "Ustawienia" })).toHaveClass("on");
+  });
+
+  it("kropka stanu ma stan klienta niedostępnego", () => {
+    render(
+      <TopBar view="now" clientConnected={false} problem={{ kind: "unreachable", text: "x" }} {...noActions} />,
+    );
+
+    expect(screen.getByRole("status")).toHaveAttribute("data-problem", "unreachable");
+  });
+
   it("gdy jest nowa wersja, zębatka ma znacznik", () => {
     const { rerender } = render(<TopBar view="now" clientConnected updateVersion="0.1.1" {...noActions} />);
     expect(screen.getByRole("button", { name: "Ustawienia" })).toHaveAttribute("data-update", "true");

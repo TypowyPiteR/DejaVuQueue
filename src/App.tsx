@@ -104,6 +104,8 @@ export default function App() {
         view={shownView}
         clientConnected={appState?.clientConnected ?? false}
         demo={appState?.demo ?? false}
+        settingsOpen={settingsOpen}
+        problem={appState?.problem ?? null}
         onToggleHistory={() => (view === "history" ? api.closeHistory() : api.openHistory())}
         onOpenSettings={() => setSettingsOpen(true)}
         updateVersion={updateVersion}
