@@ -1,5 +1,5 @@
-// Panel ustawień [D11] nad bieżącym ekranem — okno z paskiem jak okno aplikacji: uruchamianie,
-// dane (folder, kopia zapasowa w pliku ZIP, usuwanie) i aktualizacje.
+// Ustawienia [D11] — zakładka obok „Gra” i „Historia”: cały ekran; uruchamianie, dane (folder,
+// kopia zapasowa w pliku ZIP, usuwanie) i aktualizacje.
 
 import { useEffect, useRef, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
@@ -7,8 +7,6 @@ import { api } from "../api";
 import { message } from "../lib/errors";
 import { formatRestore } from "../lib/format";
 import type { SettingsView } from "../types";
-import { IconClose } from "./ui/Icons";
-import { Mark } from "./ui/Mark";
 
 /** Foldery synchronizowane w chmurze: dwa komputery naraz mogą uszkodzić bazę. */
 const SYNCED = /onedrive|dropbox|google drive/i;
@@ -18,6 +16,7 @@ export function Settings({
   updateVersion = null,
   onUpdateAvailable,
 }: {
+  /** Powrót do zakładki „Gra” (Esc, usunięcie danych). */
   onClose: () => void;
   /** Wersja znaleziona przez sprawdzanie w tle, jeśli jest nowsza. */
   updateVersion?: string | null;
@@ -164,7 +163,7 @@ export function Settings({
     onClose();
   };
 
-  // Esc zamyka okno niezależnie od tego, gdzie jest fokus; listener ma zawsze bieżące `onClose`.
+  // Esc wraca do zakładki „Gra” niezależnie od tego, gdzie jest fokus.
   const latestClose = useRef(close);
   latestClose.current = close;
   useEffect(() => {
@@ -176,144 +175,124 @@ export function Settings({
   }, []);
 
   return (
-    // Kliknięcie w tło (nie w okno) zamyka ustawienia.
-    <div
-      className="dqoverlay"
-      onClick={(event) => {
-        if (event.target === event.currentTarget) close();
-      }}
-    >
-      <div className="settings" role="dialog" aria-modal="true" aria-label="Ustawienia">
-        <div className="dqtopbar">
-          <div className="dqbrand">
-            <Mark className="dqmark" />
-            <span>Déjà Queue</span>
+    <div className="app settings" role="region" aria-label="Ustawienia">
+      <div className="settings-body">
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
+
+        <section>
+          <h3>Uruchamianie</h3>
+          <div className="row">
+            <span>Uruchamiaj przy starcie systemu</span>
+            <span className="switch">
+              <input
+                type="checkbox"
+                role="switch"
+                aria-label="Uruchamiaj przy starcie systemu"
+                checked={settings?.autostart ?? false}
+                disabled={!settings}
+                onChange={(event) => void change({ autostart: event.target.checked })}
+              />
+              <span />
+            </span>
           </div>
-          <div className="dqright">
-            <button type="button" className="dqctl dqclose" aria-label="Zamknij ustawienia" onClick={close}>
-              <IconClose />
+          <div className="row">
+            <span>Automatyczne sprawdzanie aktualizacji</span>
+            <span className="switch">
+              <input
+                type="checkbox"
+                role="switch"
+                aria-label="Automatyczne sprawdzanie aktualizacji"
+                checked={settings?.checkUpdates ?? false}
+                disabled={!settings}
+                onChange={(event) => void change({ checkUpdates: event.target.checked })}
+              />
+              <span />
+            </span>
+          </div>
+        </section>
+
+        <section>
+          <h3>Dane</h3>
+          <div className="dir">
+            <code dir="ltr">{settings?.dataDir ?? "…"}</code>
+          </div>
+          <div className="actions">
+            <button type="button" className="btn" disabled={!settings || moving} onClick={() => void changeFolder()}>
+              {moving ? "Przenoszenie…" : "Zmień…"}
+            </button>
+            <button type="button" className="btn" disabled={!settings} onClick={() => void api.openDataDir()}>
+              Otwórz folder
             </button>
           </div>
-        </div>
+          {settings && SYNCED.test(settings.dataDir) && (
+            <p className="hint">Folder synchronizowany w chmurze — nie uruchamiaj aplikacji na dwóch komputerach naraz.</p>
+          )}
+          <div className="actions">
+            <button type="button" className="btn" disabled={copying} onClick={() => void exportBackup()}>
+              Eksportuj do pliku ZIP
+            </button>
+            <button type="button" className="btn" disabled={copying} onClick={() => void importBackup()}>
+              Importuj z pliku ZIP
+            </button>
+            <span className="status" aria-live="polite">
+              {backupNote}
+            </span>
+          </div>
+          {confirmDelete ? (
+            <div className="actions">
+              <span>Usunąć wszystkie mecze, graczy i notatki?</span>
+              <button
+                type="button"
+                className="btn danger confirm"
+                onClick={() => {
+                  void api.deleteAllData().then(close, (problem: unknown) => setError(message(problem)));
+                }}
+              >
+                Tak, usuń wszystko
+              </button>
+              <button type="button" className="btn" onClick={() => setConfirmDelete(false)}>
+                Anuluj
+              </button>
+            </div>
+          ) : (
+            <div className="actions">
+              <button type="button" className="btn danger" onClick={() => setConfirmDelete(true)}>
+                Usuń wszystkie dane
+              </button>
+            </div>
+          )}
+        </section>
 
-        <div className="settings-body">
-          {error && (
-            <p className="error" role="alert">
-              {error}
+        <section>
+          <h3>Aktualizacje</h3>
+          <div className="row">
+            <span>Wersja {settings?.version ?? "…"}</span>
+            {available ? (
+              <>
+                <span className="status">Dostępna wersja {available}</span>
+                <button type="button" className="btn" disabled={updating} onClick={() => void install()}>
+                  Pobierz i zainstaluj
+                </button>
+              </>
+            ) : (
+              <>
+                {checked && <span className="status">Masz najnowszą wersję</span>}
+                <button type="button" className="btn" disabled={checking} onClick={() => void check()}>
+                  {checking ? "Sprawdzanie…" : "Sprawdź teraz"}
+                </button>
+              </>
+            )}
+          </div>
+          {updateStatus && (
+            <p className="status" aria-live="polite">
+              {updateStatus}
             </p>
           )}
-
-          <section>
-            <h3>Uruchamianie</h3>
-            <div className="row">
-              <span>Uruchamiaj przy starcie systemu</span>
-              <span className="switch">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  aria-label="Uruchamiaj przy starcie systemu"
-                  checked={settings?.autostart ?? false}
-                  disabled={!settings}
-                  onChange={(event) => void change({ autostart: event.target.checked })}
-                />
-                <span />
-              </span>
-            </div>
-            <div className="row">
-              <span>Automatyczne sprawdzanie aktualizacji</span>
-              <span className="switch">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  aria-label="Automatyczne sprawdzanie aktualizacji"
-                  checked={settings?.checkUpdates ?? false}
-                  disabled={!settings}
-                  onChange={(event) => void change({ checkUpdates: event.target.checked })}
-                />
-                <span />
-              </span>
-            </div>
-          </section>
-
-          <section>
-            <h3>Dane</h3>
-            <div className="dir">
-              <code dir="ltr">{settings?.dataDir ?? "…"}</code>
-            </div>
-            <div className="actions">
-              <button type="button" className="btn" disabled={!settings || moving} onClick={() => void changeFolder()}>
-                {moving ? "Przenoszenie…" : "Zmień…"}
-              </button>
-              <button type="button" className="btn" disabled={!settings} onClick={() => void api.openDataDir()}>
-                Otwórz folder
-              </button>
-            </div>
-            {settings && SYNCED.test(settings.dataDir) && (
-              <p className="hint">Folder synchronizowany w chmurze — nie uruchamiaj aplikacji na dwóch komputerach naraz.</p>
-            )}
-            <div className="actions">
-              <button type="button" className="btn" disabled={copying} onClick={() => void exportBackup()}>
-                Eksportuj do pliku ZIP
-              </button>
-              <button type="button" className="btn" disabled={copying} onClick={() => void importBackup()}>
-                Importuj z pliku ZIP
-              </button>
-              <span className="status" aria-live="polite">
-                {backupNote}
-              </span>
-            </div>
-            {confirmDelete ? (
-              <div className="actions">
-                <span>Usunąć wszystkie mecze, graczy i notatki?</span>
-                <button
-                  type="button"
-                  className="btn danger confirm"
-                  onClick={() => {
-                    void api.deleteAllData().then(close, (problem: unknown) => setError(message(problem)));
-                  }}
-                >
-                  Tak, usuń wszystko
-                </button>
-                <button type="button" className="btn" onClick={() => setConfirmDelete(false)}>
-                  Anuluj
-                </button>
-              </div>
-            ) : (
-              <div className="actions">
-                <button type="button" className="btn danger" onClick={() => setConfirmDelete(true)}>
-                  Usuń wszystkie dane
-                </button>
-              </div>
-            )}
-          </section>
-
-          <section>
-            <h3>Aktualizacje</h3>
-            <div className="row">
-              <span>Wersja {settings?.version ?? "…"}</span>
-              {available ? (
-                <>
-                  <span className="status">Dostępna wersja {available}</span>
-                  <button type="button" className="btn" disabled={updating} onClick={() => void install()}>
-                    Pobierz i zainstaluj
-                  </button>
-                </>
-              ) : (
-                <>
-                  {checked && <span className="status">Masz najnowszą wersję</span>}
-                  <button type="button" className="btn" disabled={checking} onClick={() => void check()}>
-                    {checking ? "Sprawdzanie…" : "Sprawdź teraz"}
-                  </button>
-                </>
-              )}
-            </div>
-            {updateStatus && (
-              <p className="status" aria-live="polite">
-                {updateStatus}
-              </p>
-            )}
-          </section>
-        </div>
+        </section>
       </div>
     </div>
   );
