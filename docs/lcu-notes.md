@@ -44,3 +44,11 @@ Stan na 2026-12-22: klient League 16.24 (EUNE), Windows 11. Wszystko poniżej sp
   Ponowne uruchomienie przykładu nadpisuje próbki nowymi danymi — po nim sprawdzić `git diff`.
 - `session.json` jest na razie napisany ręcznie ze struktury poznanej w rozpoznaniu (w fazie `None` endpoint
   daje 404). Zastąpić go próbką pobraną w lobby lub w wyborze postaci, gdy będzie taka okazja.
+
+## Widziane identyfikatory (użytkownik, 2026-12-22)
+
+- Mapy: `11` Summoner's Rift, `12` ARAM (Most Howling), `30` Arena, `22` TFT (pomijane [D17]).
+- Kolejki: `420` Rankingowa solo/duet, `440` Rankingowa elastyczna, `430` Wybór w ciemno,
+  `450` ARAM, `2400` ARAM: Chaos (`gameMode` `KIWI`, mapa 12), `1700` Arena (mapa 30), `900` URF.
+- `queue.description` przychodzi w języku klienta (tu po polsku) — opis kolejki zapisujemy z sesji,
+  bo pełny mecz go nie zawiera.
