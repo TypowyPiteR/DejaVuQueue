@@ -55,6 +55,28 @@ export function withMissing(object, keys, value) {
   return copy;
 }
 
+/**
+ * Polskie teksty zapisane na stałe w pliku Rust, poza komentarzami, modułem testów, danymi demo
+ * i komunikatami diagnostycznymi (wyjście błędów, asercje) — tak jak w interfejsie, tekst, który
+ * może trafić do użytkownika, ma pochodzić z plików tłumaczeń.
+ */
+export function hardcodedPolishRust(path, text) {
+  if (path.replaceAll("\\", "/").endsWith("/demo/mod.rs")) return [];
+  // Moduł testów jest ostatnim elementem pliku.
+  const tests = text.indexOf("#[cfg(test)]");
+  const code = withoutComments(tests === -1 ? text : text.slice(0, tests));
+  const found = [];
+  let number = 0;
+  for (const line of code.split("\n")) {
+    number += 1;
+    if (/eprintln!|println!|dbg!|panic!|assert|\.expect\(|expect_err\(/.test(line)) continue;
+    for (const match of line.matchAll(/"([^"]*)"/g)) {
+      if (POLISH.test(match[1])) found.push({ line: number, text: match[1] });
+    }
+  }
+  return found;
+}
+
 /** Klucze użyte w źródłach: `t("a.b")` w TypeScripcie, `text("core.a.b")` w Ruście. */
 export function usedKeys(sources) {
   const used = new Set();
@@ -199,9 +221,14 @@ export function analyse({ pl, en, sources, pending }) {
       return REQUIRED_FORMS.pl.some((form) => !forms("pl", key).has(form)) || REQUIRED_FORMS.en.some((form) => !forms("en", key).has(form));
     })
     .sort();
-  const hardcoded = sources
-    .filter(({ kind, path }) => kind === "ts" && !pending.has(path))
-    .flatMap(({ path, text }) => hardcodedPolish(path, text).map((hit) => ({ file: path, ...hit })));
+  const hardcoded = [
+    ...sources
+      .filter(({ kind, path }) => kind === "ts" && !pending.has(path))
+      .flatMap(({ path, text }) => hardcodedPolish(path, text).map((hit) => ({ file: path, ...hit }))),
+    ...sources
+      .filter(({ kind }) => kind === "rs")
+      .flatMap(({ path, text }) => hardcodedPolishRust(path, text).map((hit) => ({ file: path, ...hit }))),
+  ];
   return { missing, unused, todo, pluralGaps, hardcoded };
 }
 

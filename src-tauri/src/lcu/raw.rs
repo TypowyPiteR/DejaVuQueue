@@ -15,7 +15,7 @@ fn lenient_i64<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Err
         type Value = i64;
 
         fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("liczbą")
+            formatter.write_str("an integer")
         }
 
         fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<i64, E> {
