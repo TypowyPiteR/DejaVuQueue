@@ -12,6 +12,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::config::{self, Config};
 use crate::db::Db;
+use crate::db::matches::count_matches;
 use crate::error::{AppError, AppResult, LcuError};
 use crate::flow::source::{LiveSource, Source};
 use crate::flow::state::Input;
@@ -23,7 +24,7 @@ use crate::lcu::http::LcuClient;
 use crate::lcu::ws::ReconnectPolicy;
 use crate::model::{
     AppState, MatchPlayerDetail, NoteRecord, NowView, PlayerListRow, PlayerPage, PostgameView,
-    SettingsView,
+    RestoreReport, SettingsView,
 };
 use crate::sync::{self, ImportReport, account_of};
 use crate::tray;
@@ -145,6 +146,124 @@ pub fn delete_all_data(db: State<'_, Arc<Db>>, to_machine: State<'_, ToMachine>)
     Config::default().save(&dir)?;
     let _ = to_machine.0.send(Input::SetupReset);
     Ok(())
+}
+
+/// Zapisuje kopię danych do pliku ZIP wybranego w oknie zapisu; `None`, gdy użytkownik je zamknął.
+#[tauri::command]
+pub async fn export_zip(app: AppHandle) -> AppResult<Option<String>> {
+    let data_dir = config::active_data_dir()?;
+    let chosen = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("Zapisz kopię danych Déjà Queue")
+            .set_file_name("deja-queue-dane.zip")
+            .add_filter("Kopia danych", &["zip"])
+            .blocking_save_file()
+    })
+    .await
+    .ok()
+    .flatten()
+    .and_then(|path| path.into_path().ok());
+    let Some(dest) = chosen else {
+        return Ok(None);
+    };
+    crate::backup::export_zip(
+        &crate::db::db_path(&data_dir),
+        &data_dir.join("config.json"),
+        &dest,
+    )?;
+    Ok(Some(dest.to_string_lossy().into_owned()))
+}
+
+/// Wczytuje dane z pliku ZIP wybranego w oknie; `None`, gdy użytkownik je zamknął. Poprzednia
+/// baza zostaje pod nazwą `backup-….sqlite`.
+#[tauri::command]
+pub async fn import_zip(
+    db: State<'_, Arc<Db>>,
+    app: AppHandle,
+    to_machine: State<'_, ToMachine>,
+) -> AppResult<Option<RestoreReport>> {
+    if crate::demo::enabled() {
+        return Err(AppError::InvalidData(
+            "w trybie demo nie wczytuje się kopii danych".into(),
+        ));
+    }
+    let chosen = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("Wybierz kopię danych Déjà Queue")
+            .add_filter("Kopia danych", &["zip"])
+            .blocking_pick_file()
+    })
+    .await
+    .ok()
+    .flatten()
+    .and_then(|path| path.into_path().ok());
+    let Some(zip) = chosen else {
+        return Ok(None);
+    };
+    let report = restore(&db, &zip)?;
+    // Baza jest teraz inna: ekrany trzeba pokazać od nowa.
+    let _ = to_machine.0.send(Input::BackfillDone);
+    Ok(Some(report))
+}
+
+/// Podmienia bazę na tę z kopii: zamyka bieżącą (zapisuje dziennik i zwalnia plik), wczytuje
+/// kopię i otwiera nową bazę. Przy błędzie stara baza wraca do użycia. Blokada bazy trzyma się
+/// przez cały czas, więc nikt nie pisze w trakcie.
+fn restore(db: &Db, zip: &Path) -> AppResult<RestoreReport> {
+    let data_dir = config::active_data_dir()?;
+    let mut conn = db.lock()?;
+    let old = std::mem::replace(&mut *conn, rusqlite::Connection::open_in_memory()?);
+    drop(old);
+    let backup_file = match crate::backup::import_zip(zip, &data_dir) {
+        Ok(backup_file) => backup_file,
+        Err(error) => {
+            *conn = reopen(&data_dir)?;
+            return Err(error);
+        }
+    };
+    match crate::db::open(&data_dir) {
+        Ok(fresh) => {
+            let matches = fresh
+                .lock()
+                .and_then(|guard| count_matches(&guard))
+                .unwrap_or(0);
+            *conn = connection(fresh);
+            Ok(RestoreReport {
+                matches,
+                backup_file,
+            })
+        }
+        Err(error) => {
+            // Nowa baza się nie otworzyła: wraca poprzednia spod nazwy kopii.
+            if let Some(name) = &backup_file {
+                undo_restore(&data_dir, name);
+            }
+            *conn = reopen(&data_dir)?;
+            Err(error)
+        }
+    }
+}
+
+fn connection(db: crate::db::Db) -> rusqlite::Connection {
+    db.0.into_inner().expect("świeżo otwarta baza bez blokady")
+}
+
+fn reopen(data_dir: &Path) -> AppResult<rusqlite::Connection> {
+    Ok(connection(crate::db::open(data_dir)?))
+}
+
+/// Cofnięcie nieudanego wczytania: baza z kopii znika, poprzednia wraca na swoje miejsce.
+fn undo_restore(data_dir: &Path, backup_file: &str) {
+    const SIDES: [&str; 3] = ["", "-wal", "-shm"];
+    for suffix in SIDES {
+        let _ = config::remove(&data_dir.join(format!("{}{suffix}", crate::db::DB_FILE)));
+        let _ = std::fs::rename(
+            data_dir.join(format!("{backup_file}{suffix}")),
+            data_dir.join(format!("{}{suffix}", crate::db::DB_FILE)),
+        );
+    }
 }
 
 fn settings_view() -> AppResult<SettingsView> {

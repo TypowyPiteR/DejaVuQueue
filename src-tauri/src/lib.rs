@@ -1,5 +1,6 @@
 //! Déjà Queue — rdzeń aplikacji i jej start.
 
+pub mod backup;
 pub mod commands;
 pub mod config;
 pub mod db;
@@ -160,6 +161,8 @@ pub fn run() {
             commands::open_data_dir,
             commands::complete_setup,
             commands::delete_all_data,
+            commands::export_zip,
+            commands::import_zip,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

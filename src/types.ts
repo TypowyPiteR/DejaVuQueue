@@ -224,3 +224,10 @@ export interface ImportReport {
   /** Mecze, których klient jeszcze nie ma. */
   failed: number;
 }
+
+/** Wynik wczytania kopii danych z pliku ZIP. */
+export interface RestoreReport {
+  matches: number;
+  /** Nazwa pliku, pod jaką została poprzednia baza, albo `null`. */
+  backupFile: string | null;
+}

@@ -11,6 +11,8 @@ const chooseDataDir = vi.mocked(api.chooseDataDir);
 const moveDataDir = vi.mocked(api.moveDataDir);
 const runImport = vi.mocked(api.runImport);
 const deleteAllData = vi.mocked(api.deleteAllData);
+const exportZip = vi.mocked(api.exportZip);
+const importZip = vi.mocked(api.importZip);
 
 const settings: SettingsView = {
   autostart: true,
@@ -42,6 +44,41 @@ describe("Settings", () => {
     moveDataDir.mockReset().mockImplementation(async (dataDir) => ({ ...settings, dataDir }));
     runImport.mockReset().mockResolvedValue(report);
     deleteAllData.mockReset().mockResolvedValue(undefined);
+    exportZip.mockReset().mockResolvedValue(null);
+    importZip.mockReset().mockResolvedValue(null);
+  });
+
+  it("eksport zapisuje kopię danych i pokazuje, gdzie", async () => {
+    exportZip.mockResolvedValue("D:\\kopie\\deja-queue-dane.zip");
+    render(<Settings onClose={onClose} />);
+    await screen.findByRole("switch", { name: "Uruchamiaj z Windows" });
+
+    await userEvent.click(screen.getByRole("button", { name: "Eksportuj dane do pliku ZIP" }));
+
+    expect(await screen.findByText(/Kopię zapisano/)).toHaveTextContent("deja-queue-dane.zip");
+  });
+
+  it("zamknięte okno eksportu nic nie zmienia", async () => {
+    render(<Settings onClose={onClose} />);
+    await screen.findByRole("switch", { name: "Uruchamiaj z Windows" });
+
+    await userEvent.click(screen.getByRole("button", { name: "Eksportuj dane do pliku ZIP" }));
+    await waitFor(() => expect(exportZip).toHaveBeenCalledTimes(1));
+
+    expect(screen.queryByText(/Kopię zapisano/)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("import wczytuje kopię i pokazuje wynik oraz kopię poprzedniej bazy", async () => {
+    importZip.mockResolvedValue({ matches: 20, backupFile: "backup-20261222-161548.sqlite" });
+    render(<Settings onClose={onClose} />);
+    await screen.findByRole("switch", { name: "Uruchamiaj z Windows" });
+
+    await userEvent.click(screen.getByRole("button", { name: "Importuj dane z pliku ZIP" }));
+
+    expect(await screen.findByText(/Wczytano 20 meczów/)).toHaveTextContent(
+      "Poprzednia baza: backup-20261222-161548.sqlite",
+    );
   });
 
   it("pokazuje ustawienia, a przełącznik autostartu zapisuje zmianę", async () => {

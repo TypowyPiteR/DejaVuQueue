@@ -175,6 +175,16 @@ pub struct SettingsView {
     pub github_token_set: bool,
 }
 
+/// Wynik wczytania kopii danych z pliku ZIP.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreReport {
+    /// Mecze w bazie po wczytaniu.
+    pub matches: u32,
+    /// Nazwa pliku, pod jaką została poprzednia baza; `None`, gdy wcześniej nie było bazy.
+    pub backup_file: Option<String>,
+}
+
 /// Ekran „Teraz”: bieżący mecz i wspólne historie z każdym graczem (bez bieżącego meczu).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

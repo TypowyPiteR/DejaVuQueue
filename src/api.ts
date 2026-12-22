@@ -16,6 +16,7 @@ import type {
   PlayerListRow,
   PlayerPage,
   PostgameView,
+  RestoreReport,
   SettingsView,
 } from "./types";
 
@@ -50,6 +51,10 @@ export const api = {
   deleteAllData: () => invoke<void>("delete_all_data"),
   /** Import najnowszych meczów; postęp przychodzi zdarzeniem `import-progress`. */
   runImport: (count: ImportCount) => invoke<ImportReport>("run_import", { count }),
+  /** Zapisuje kopię danych do pliku wybranego w oknie; `null`, gdy okno zamknięto. */
+  exportZip: () => invoke<string | null>("export_zip"),
+  /** Wczytuje dane z pliku wybranego w oknie; `null`, gdy okno zamknięto. */
+  importZip: () => invoke<RestoreReport | null>("import_zip"),
 
   // Ikona jako adres `data:image/png;base64,…`; `NotFound`, gdy nie ma klienta League ani ikony w pamięci.
   assetUrl: (kind: "champion" | "item" | "spell", id: number) =>
