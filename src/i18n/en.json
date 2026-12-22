@@ -112,6 +112,8 @@
     },
     "notes": {
       "placeholder": "Add a note for this game",
+      "add": "Add a note",
+      "addForPlayer": "Add a note: {{name}}",
       "forPlayer": "Note for {{name}}"
     },
     "now": {

@@ -24,6 +24,36 @@
   display: contents;
 }
 
+/* Ramka „Dodaj notatkę”: to samo miejsce co edytor, zanim zostanie otwarty */
+.post .addnote {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 32px;
+  margin-top: 8px;
+  padding: 0;
+  background: transparent;
+  border: 1px dashed #2a3b52;
+  border-radius: 7px;
+  color: #5f7088;
+  font: inherit;
+  font-size: 14px;
+  font-style: italic;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.post .addnote:hover,
+.post .addnote:focus-visible {
+  border-color: #34507a;
+  color: var(--text);
+  outline: none;
+}
+
 /* Pole notatki */
 .post .field {
   flex: none;

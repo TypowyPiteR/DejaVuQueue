@@ -120,6 +120,8 @@
     },
     "notes": {
       "placeholder": "Dodaj notatkę do tego meczu",
+      "add": "Dodaj notatkę",
+      "addForPlayer": "Dodaj notatkę: {{name}}",
       "forPlayer": "Notatka do {{name}}"
     },
     "now": {

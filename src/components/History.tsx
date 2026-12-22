@@ -20,7 +20,7 @@ import { decimal } from "../lib/stats";
 import type { NoteRecord, PlayerListRow, PlayerMatch, PlayerPage } from "../types";
 import { MatchDetail } from "./MatchDetail";
 import { Chip, relationChip, resultChip } from "./ui/Chip";
-import { IconCheck, IconChevron, IconEdit, IconPlus, IconSearch, IconTrash } from "./ui/Icons";
+import { IconCheck, IconChevron, IconEdit, IconSearch, IconTrash } from "./ui/Icons";
 import { IconButton } from "./ui/IconButton";
 import { Portrait } from "./ui/Portrait";
 
@@ -326,10 +326,16 @@ function PlayerPanel({
         </div>,
       );
     }
+    // Bez notatki: przerywana ramka na całym miejscu edytora, nie przycisk „+” [zgłoszenie 5, pkt 9].
     return area(
-      <IconButton label={t("notes.placeholder")} kind="iconbtn add" onClick={() => openField(gameId, "")}>
-        <IconPlus />
-      </IconButton>,
+      <button
+        type="button"
+        className="addnote"
+        aria-label={t("notes.placeholder")}
+        onClick={() => openField(gameId, "")}
+      >
+        {t("notes.add")}
+      </button>,
     );
   };
 
