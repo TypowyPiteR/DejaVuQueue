@@ -619,6 +619,91 @@ async fn picks_arriving_in_champ_select_reach_the_now_view() {
     harness.task.abort();
 }
 
+/// Sesja nowego meczu bez drugiej drużyny — tak klient ukrywa przeciwników.
+fn hidden_enemies_session(phase: &str) -> Vec<u8> {
+    let mut session: Value = serde_json::from_slice(&new_game_session(phase)).unwrap();
+    session["gameData"]["teamTwo"] = json!([]);
+    serde_json::to_vec(&session).unwrap()
+}
+
+#[tokio::test]
+async fn opponents_hidden_in_champ_select_are_read_again_on_the_loading_screen() {
+    let harness = start(true).await;
+    harness
+        .mock
+        .set(SESSION_PATH, hidden_enemies_session("ChampSelect"))
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+    let now = harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+    assert!(now["enemies"].as_array().unwrap().is_empty());
+
+    // Ekran ładowania: klient przez chwilę nadal ukrywa przeciwników…
+    harness
+        .mock
+        .set(SESSION_PATH, hidden_enemies_session("GameStart"))
+        .await;
+    harness.mock.set_phase("GameStart").await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    // …a potem ich podaje. Bez ponownych odczytów aplikacja nie dowiedziałaby się o nich
+    // do końca gry.
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("GameStart"))
+        .await;
+    let now = harness
+        .events
+        .first("now", |now| {
+            now["enemies"]
+                .as_array()
+                .is_some_and(|enemies| enemies.len() == 5)
+        })
+        .await;
+    assert_eq!(now["gameId"], json!(NEW_GAME));
+    harness.task.abort();
+}
+
+#[tokio::test]
+async fn roster_re_reads_stop_at_the_cap() {
+    let harness = start(true).await;
+    harness
+        .mock
+        .set(SESSION_PATH, hidden_enemies_session("ChampSelect"))
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+    harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+    harness
+        .mock
+        .set(SESSION_PATH, hidden_enemies_session("InProgress"))
+        .await;
+    harness.mock.set_phase("InProgress").await;
+    let before = harness.mock.hit_count(SESSION_PATH);
+
+    // Przeciwnicy nie pojawiają się nigdy: odczyty sesji ustają po limicie.
+    let (mut last, mut stable) = (0usize, 0usize);
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let seen = harness.mock.hit_count(SESSION_PATH) - before;
+        if seen == last {
+            stable += 1;
+            if stable >= 5 {
+                break;
+            }
+        } else {
+            stable = 0;
+            last = seen;
+        }
+    }
+    assert!(last >= 2, "brak ponownych odczytów: {last}");
+    assert!(last <= 31, "odczytów sesji ponad limit: {last}");
+    harness.task.abort();
+}
+
 #[tokio::test]
 async fn demo_scenario_drives_the_real_supervisor() {
     use dejavu_queue_lib::demo::{Demo, DemoSource, play, seed_history};

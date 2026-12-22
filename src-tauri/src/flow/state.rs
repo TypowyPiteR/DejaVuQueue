@@ -14,6 +14,19 @@ const IN_GAME_PHASES: [&str; 5] = [
     "EndOfGame",
 ];
 
+/// Ile razy po końcu wyboru postaci sesja jest czytana ponownie, zanim aplikacja uzna,
+/// że składu drugiej drużyny nie ma (każdy odczyt co najmniej 2 s od poprzedniego).
+pub const ROSTER_RELOAD_CAP: u8 = 30;
+
+/// Czy obie drużyny mają już któregoś gracza — po końcu wyboru postaci klient bywa ujawnia
+/// przeciwników z opóźnieniem.
+fn roster_known(session: &GameflowSession) -> bool {
+    let game = &session.game_data;
+    let someone =
+        |team: &[crate::lcu::raw::TeamPlayer]| team.iter().any(|player| !player.puuid.is_empty());
+    someone(&game.team_one) && someone(&game.team_two)
+}
+
 /// Czy w tej fazie sesja opisuje mecz, który naprawdę trwa lub się odbył.
 pub fn is_in_game_phase(phase: &str) -> bool {
     IN_GAME_PHASES.contains(&phase)
@@ -76,6 +89,8 @@ pub struct Machine {
     last_game: Option<i64>,
     /// Czy bieżący mecz naprawdę się rozpoczął (a nie był unikiem w wyborze postaci).
     game_started: bool,
+    /// Ponowne odczyty składu po końcu wyboru postaci (patrz ROSTER_RELOAD_CAP).
+    roster_reloads: u8,
     stats_running: Option<i64>,
     stats_done: bool,
 }
@@ -90,6 +105,7 @@ impl Machine {
             current_game: None,
             last_game: None,
             game_started: false,
+            roster_reloads: 0,
             stats_running: None,
             stats_done: false,
         }
@@ -209,15 +225,12 @@ impl Machine {
                 }
             }
 
-            // „Teraz” bez zmian; sesję ładujemy tylko, gdy jeszcze nie znamy meczu.
+            // „Teraz” bez zmian; sesję czytamy od nowa — także dla znanego meczu, bo klient może
+            // właśnie teraz ujawnić drużynę przeciwną.
             "GameStart" | "InProgress" => {
                 self.phase = Some(phase);
                 self.game_started = true;
-                if self.current_game.is_none() || self.view != View::Now {
-                    vec![Effect::LoadSession]
-                } else {
-                    Vec::new()
-                }
+                vec![Effect::LoadSession]
             }
 
             "WaitingForStats" | "EndOfGame" => {
@@ -264,6 +277,14 @@ impl Machine {
             if self.current_game == Some(game_id) {
                 if session.phase == "ChampSelect" {
                     effects.push(Effect::LoadSession);
+                } else if is_in_game_phase(&session.phase)
+                    && !roster_known(&session)
+                    && self.roster_reloads < ROSTER_RELOAD_CAP
+                {
+                    // Po końcu wyboru postaci skład bywa niepełny: czytamy dalej, aż obie drużyny
+                    // się pojawią albo skończy się limit odczytów.
+                    self.roster_reloads += 1;
+                    effects.push(Effect::LoadSession);
                 }
                 effects.push(Effect::EmitState);
             }
@@ -272,6 +293,7 @@ impl Machine {
 
         self.last_game = Some(game_id);
         self.current_game = Some(game_id);
+        self.roster_reloads = 0;
         self.stats_running = None;
         self.stats_done = false;
         self.game_started = !matches!(
@@ -506,10 +528,44 @@ mod tests {
     fn in_progress_game_is_shown_without_changes() {
         let mut machine = in_game();
 
-        assert!(machine.step(Input::Phase("GameStart".into())).is_empty());
-        assert!(machine.step(Input::Phase("InProgress".into())).is_empty());
+        // Każde wejście fazy gry czyta sesję od nowa (klient może właśnie ujawnić przeciwników),
+        // ale nie zmienia ekranu.
+        assert_eq!(
+            machine.step(Input::Phase("GameStart".into())),
+            [Effect::LoadSession]
+        );
+        assert_eq!(
+            machine.step(Input::Phase("InProgress".into())),
+            [Effect::LoadSession]
+        );
+        assert!(show_views(&machine.step(session("InProgress", 1))).is_empty());
 
         assert_eq!(machine.view(), View::Now);
+    }
+
+    #[test]
+    fn incomplete_roster_is_read_again_until_known_or_capped() {
+        let mut machine = in_game();
+        let Input::Session(mut hidden) = session("GameStart", 1) else {
+            unreachable!()
+        };
+        hidden.game_data.team_two.clear();
+
+        // Pełny skład: żadnego ponownego odczytu.
+        assert!(
+            !machine
+                .step(session("GameStart", 1))
+                .contains(&Effect::LoadSession)
+        );
+
+        // Niepełny skład: odczyty aż do limitu, potem nic.
+        let mut reloads = 0;
+        for _ in 0..ROSTER_RELOAD_CAP + 5 {
+            let effects = machine.step(Input::Session(hidden.clone()));
+            assert!(effects.contains(&Effect::EmitState));
+            reloads += usize::from(effects.contains(&Effect::LoadSession));
+        }
+        assert_eq!(reloads, usize::from(ROSTER_RELOAD_CAP));
     }
 
     #[test]
