@@ -1,0 +1,414 @@
+{
+  "5001": {
+    "pl": "Skalowanie zdrowia",
+    "en": "Health Scaling"
+  },
+  "5002": {
+    "pl": "Pancerz",
+    "en": "Armor"
+  },
+  "5003": {
+    "pl": "Odporność na magię",
+    "en": "Magic Resist"
+  },
+  "5005": {
+    "pl": "Prędkość ataku",
+    "en": "Attack Speed"
+  },
+  "5007": {
+    "pl": "Przyspieszenie umiejętności",
+    "en": "Ability Haste"
+  },
+  "5008": {
+    "pl": "Siła Adaptacyjna",
+    "en": "Adaptive Force"
+  },
+  "5010": {
+    "pl": "Prędkość ruchu",
+    "en": "Move Speed"
+  },
+  "5011": {
+    "pl": "Zdrowie",
+    "en": "Health"
+  },
+  "5012": {
+    "pl": "Skalowanie pancerza i odporności na magię",
+    "en": "Resist Scaling"
+  },
+  "5013": {
+    "pl": "Nieustępliwość i odporność na spowolnienia",
+    "en": "Tenacity and Slow Resist"
+  },
+  "7000": {
+    "pl": "Template",
+    "en": "Template"
+  },
+  "8004": {
+    "pl": "Perfekcyjne Męstwo",
+    "en": "The Brazen Perfect"
+  },
+  "8005": {
+    "pl": "Do Ataku",
+    "en": "Press the Attack"
+  },
+  "8006": {
+    "pl": "Wieczny Bohater",
+    "en": "The Eternal Champion"
+  },
+  "8007": {
+    "pl": "Uczony",
+    "en": "The Savant"
+  },
+  "8008": {
+    "pl": "Zabójcze Tempo",
+    "en": "Lethal Tempo"
+  },
+  "8009": {
+    "pl": "Rozwój Myśli",
+    "en": "Presence of Mind"
+  },
+  "8010": {
+    "pl": "Zdobywca",
+    "en": "Conqueror"
+  },
+  "8014": {
+    "pl": "Ostateczny Cios",
+    "en": "Coup de Grace"
+  },
+  "8016": {
+    "pl": "Bezlitosna Elita",
+    "en": "The Merciless Elite"
+  },
+  "8017": {
+    "pl": "Odcięcie",
+    "en": "Cut Down"
+  },
+  "8021": {
+    "pl": "Zwinne Nogi",
+    "en": "Fleet Footwork"
+  },
+  "8105": {
+    "pl": "Bezwzględny Łowca",
+    "en": "Relentless Hunter"
+  },
+  "8106": {
+    "pl": "Superłowca",
+    "en": "Ultimate Hunter"
+  },
+  "8109": {
+    "pl": "Nikczemny Maestro ",
+    "en": "The Wicked Maestro "
+  },
+  "8112": {
+    "pl": "Elektryzacja",
+    "en": "Electrocute"
+  },
+  "8114": {
+    "pl": "Nieśmiertelny Rzeźnik",
+    "en": "The Immortal Butcher"
+  },
+  "8115": {
+    "pl": "Eteryczne Ostrze",
+    "en": "The Aether Blade"
+  },
+  "8120": {
+    "pl": "Duch Poro",
+    "en": "Ghost Poro"
+  },
+  "8124": {
+    "pl": "Drapieżnik",
+    "en": "Predator"
+  },
+  "8126": {
+    "pl": "Cios Poniżej Pasa",
+    "en": "Cheap Shot"
+  },
+  "8127": {
+    "pl": "Spaczony Chirurg",
+    "en": "The Twisted Surgeon"
+  },
+  "8128": {
+    "pl": "Mroczne Żniwa",
+    "en": "Dark Harvest"
+  },
+  "8134": {
+    "pl": "Pomysłowy Łowca",
+    "en": "Ingenious Hunter"
+  },
+  "8135": {
+    "pl": "Łowca Skarbów",
+    "en": "Treasure Hunter"
+  },
+  "8136": {
+    "pl": "Zombi Totem",
+    "en": "Zombie Ward"
+  },
+  "8137": {
+    "pl": "Szósty Zmysł",
+    "en": "Sixth Sense"
+  },
+  "8138": {
+    "pl": "Kolekcja Oczu",
+    "en": "Eyeball Collection"
+  },
+  "8139": {
+    "pl": "Smak Krwi",
+    "en": "Taste of Blood"
+  },
+  "8140": {
+    "pl": "Makabryczne Pamiątki",
+    "en": "Grisly Mementos"
+  },
+  "8141": {
+    "pl": "Głęboki Totem",
+    "en": "Deep Ward"
+  },
+  "8143": {
+    "pl": "Niespodziewane Uderzenie",
+    "en": "Sudden Impact"
+  },
+  "8205": {
+    "pl": "Niezrównany Miotacz Zaklęć",
+    "en": "The Incontestable Spellslinger"
+  },
+  "8207": {
+    "pl": "Enigmatyczny",
+    "en": "The Cryptic"
+  },
+  "8208": {
+    "pl": "Starożytny",
+    "en": "The Ancient One"
+  },
+  "8210": {
+    "pl": "Transcendencja",
+    "en": "Transcendence"
+  },
+  "8214": {
+    "pl": "Przywołanie Aery",
+    "en": "Summon Aery"
+  },
+  "8220": {
+    "pl": "Kataklizm",
+    "en": "The Calamity"
+  },
+  "8224": {
+    "pl": "Aksjomatyczny Adept Arkanów",
+    "en": "Axiom Arcanist"
+  },
+  "8226": {
+    "pl": "Opaska Przepływu Many",
+    "en": "Manaflow Band"
+  },
+  "8229": {
+    "pl": "Ezoteryczna Kometa",
+    "en": "Arcane Comet"
+  },
+  "8230": {
+    "pl": "Przypływ Jeźdźca Fal",
+    "en": "Stormraider's Surge"
+  },
+  "8232": {
+    "pl": "Kroczący po Wodzie",
+    "en": "Waterwalking"
+  },
+  "8233": {
+    "pl": "Całkowite Skupienie",
+    "en": "Absolute Focus"
+  },
+  "8234": {
+    "pl": "Chyżość",
+    "en": "Celerity"
+  },
+  "8236": {
+    "pl": "Nadchodząca Burza",
+    "en": "Gathering Storm"
+  },
+  "8237": {
+    "pl": "Poparzenie",
+    "en": "Scorch"
+  },
+  "8242": {
+    "pl": "Niezachwiany",
+    "en": "Unflinching"
+  },
+  "8275": {
+    "pl": "Płaszcz Nimbu",
+    "en": "Nimbus Cloak"
+  },
+  "8299": {
+    "pl": "Ostatni Bastion",
+    "en": "Last Stand"
+  },
+  "8304": {
+    "pl": "Magiczne Obuwie",
+    "en": "Magical Footwear"
+  },
+  "8306": {
+    "pl": "Hextechowy Błyskalazek",
+    "en": "Hextech Flashtraption"
+  },
+  "8313": {
+    "pl": "Potrójny Tonik",
+    "en": "Triple Tonic"
+  },
+  "8316": {
+    "pl": "Spec od Wszystkiego",
+    "en": "Jack Of All Trades"
+  },
+  "8318": {
+    "pl": "Bezwzględny Wizjoner",
+    "en": "The Ruthless Visionary"
+  },
+  "8319": {
+    "pl": "Astronom",
+    "en": "The Stargazer"
+  },
+  "8320": {
+    "pl": "Ponadczasowy",
+    "en": "The Timeless"
+  },
+  "8321": {
+    "pl": "Zwrot Gotówki",
+    "en": "Cash Back"
+  },
+  "8339": {
+    "pl": "Ciało Astralne",
+    "en": "Celestial Body"
+  },
+  "8344": {
+    "pl": "Pełen Gracji Pojedynkowicz ",
+    "en": "The Elegant Duelist "
+  },
+  "8345": {
+    "pl": "Dostawa Ciastek",
+    "en": "Biscuit Delivery"
+  },
+  "8347": {
+    "pl": "Kosmiczna Przenikliwość",
+    "en": "Cosmic Insight"
+  },
+  "8351": {
+    "pl": "Lodowcowe Ulepszenie",
+    "en": "Glacial Augment"
+  },
+  "8352": {
+    "pl": "Zaginający Czas Tonik",
+    "en": "Time Warp Tonic"
+  },
+  "8359": {
+    "pl": "Kleptomancja",
+    "en": "Kleptomancy"
+  },
+  "8360": {
+    "pl": "Rozpieczętowana Księga Czarów",
+    "en": "Unsealed Spellbook"
+  },
+  "8369": {
+    "pl": "Pierwsze Uderzenie",
+    "en": "First Strike"
+  },
+  "8401": {
+    "pl": "Grzmotnięcie Tarczą",
+    "en": "Shield Bash"
+  },
+  "8410": {
+    "pl": "Prędkość Zbliżeniowa",
+    "en": "Approach Velocity"
+  },
+  "8414": {
+    "pl": "Behemot",
+    "en": "The Behemoth"
+  },
+  "8415": {
+    "pl": "Magiczny Kolos",
+    "en": "The Arcane Colossus"
+  },
+  "8416": {
+    "pl": "Oświecony Tytan",
+    "en": "The Enlightened Titan"
+  },
+  "8429": {
+    "pl": "Szkolenie Sprawnościowe",
+    "en": "Conditioning"
+  },
+  "8430": {
+    "pl": "Żelazna Skóra",
+    "en": "Iron Skin"
+  },
+  "8435": {
+    "pl": "Lustrzana Skorupa",
+    "en": "Mirror Shell"
+  },
+  "8437": {
+    "pl": "Uścisk Nieumarłego",
+    "en": "Grasp of the Undying"
+  },
+  "8439": {
+    "pl": "Reperkusje",
+    "en": "Aftershock"
+  },
+  "8444": {
+    "pl": "Drugi Oddech",
+    "en": "Second Wind"
+  },
+  "8446": {
+    "pl": "Demolka",
+    "en": "Demolish"
+  },
+  "8451": {
+    "pl": "Przerost",
+    "en": "Overgrowth"
+  },
+  "8453": {
+    "pl": "Rewitalizacja",
+    "en": "Revitalize"
+  },
+  "8454": {
+    "pl": "Lewiatan",
+    "en": "The Leviathan"
+  },
+  "8463": {
+    "pl": "Przypływ Życia",
+    "en": "Font of Life"
+  },
+  "8465": {
+    "pl": "Opiekun",
+    "en": "Guardian"
+  },
+  "8472": {
+    "pl": "Poczwarka",
+    "en": "Chrysalis"
+  },
+  "8473": {
+    "pl": "Kościana Zbroja",
+    "en": "Bone Plating"
+  },
+  "8992": {
+    "pl": "Ognisty Dotyk",
+    "en": "Deathfire Touch"
+  },
+  "9101": {
+    "pl": "Pochłonięcie Życia",
+    "en": "Absorb Life"
+  },
+  "9103": {
+    "pl": "Legenda: Rodowód",
+    "en": "Legend: Bloodline"
+  },
+  "9104": {
+    "pl": "Legenda: Żwawość",
+    "en": "Legend: Alacrity"
+  },
+  "9105": {
+    "pl": "Legenda: Przyspieszenie",
+    "en": "Legend: Haste"
+  },
+  "9111": {
+    "pl": "Triumf",
+    "en": "Triumph"
+  },
+  "9923": {
+    "pl": "Nawałnica Mieczy",
+    "en": "Hail of Blades"
+  }
+}

@@ -106,6 +106,23 @@ const POOL: [DemoPlayer; 36] = [
     player(136, "Zoomer", "123"),
 ];
 
+/// Kamienie szczytowe z danych gry — nazwy bierze wbudowana tabela run (`runes.rs`).
+const KEYSTONES: [i64; 26] = [
+    8005, 8007, 8008, 8009, 8010, 8017, 8021, 8105, 8106, 8112, 8115, 8120, 8124, 8128, 8134, 8135,
+    8136, 8137, 8138, 8139, 8140, 8141, 8143, 8369, 8437, 8463,
+];
+
+/// Runy z wierszy (podrzędne) z danych gry.
+const ROW_RUNES: [i64; 64] = [
+    8004, 8006, 8014, 8016, 8109, 8114, 8126, 8127, 8205, 8207, 8208, 8210, 8214, 8220, 8224, 8226,
+    8229, 8230, 8232, 8233, 8234, 8236, 8237, 8242, 8275, 8299, 8304, 8306, 8313, 8316, 8318, 8319,
+    8320, 8321, 8339, 8344, 8345, 8347, 8351, 8352, 8359, 8360, 8401, 8410, 8414, 8415, 8416, 8429,
+    8430, 8435, 8439, 8444, 8446, 8451, 8453, 8454, 8465, 8472, 8473, 9101, 9103, 9104, 9105, 9111,
+];
+
+/// Ścieżki run: Precyzja, Dominacja, Magia, Wytrzymałość, Inspiracja.
+const STYLES: [i64; 5] = [8000, 8100, 8200, 8300, 8400];
+
 const CHAMPIONS: [i64; 48] = [
     1, 22, 32, 34, 42, 51, 53, 63, 64, 67, 74, 81, 84, 89, 99, 103, 105, 106, 110, 112, 114, 119,
     120, 122, 131, 136, 141, 143, 145, 147, 157, 161, 163, 164, 202, 203, 236, 238, 245, 266, 427,
@@ -344,12 +361,19 @@ fn plan_game(rng: &mut Rng, index: usize) -> GamePlan {
             perks: if aram {
                 [0; 6]
             } else {
-                std::array::from_fn(|_| rng.between(8000, 8400))
+                std::array::from_fn(|slot| {
+                    *rng.pick(if slot == 0 { &KEYSTONES } else { &ROW_RUNES })
+                })
             },
             styles: if aram {
                 (0, 0)
             } else {
-                (rng.between(8000, 8200), rng.between(8200, 8400))
+                let primary = rng.below(STYLES.len());
+                let secondary = rng.below(STYLES.len() - 1);
+                (
+                    STYLES[primary],
+                    STYLES[secondary + usize::from(secondary >= primary)],
+                )
             },
         })
         .collect();
@@ -901,6 +925,18 @@ mod tests {
         assert_eq!(record.players.len(), 10);
         assert!(record.players.iter().all(|player| player.kills.is_some()));
         assert!(record.players.iter().any(|player| player.perks.is_some()));
+    }
+
+    #[test]
+    fn demo_runes_and_styles_are_the_real_ones() {
+        for id in KEYSTONES.into_iter().chain(ROW_RUNES) {
+            assert!(
+                crate::runes::bundled_name(crate::texts::Lang::Pl, id).is_some()
+                    && crate::runes::bundled_name(crate::texts::Lang::En, id).is_some(),
+                "runa {id} nie ma nazwy"
+            );
+        }
+        assert_eq!(STYLES, [8000, 8100, 8200, 8300, 8400]);
     }
 
     #[test]

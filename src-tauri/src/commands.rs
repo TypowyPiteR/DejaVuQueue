@@ -603,7 +603,9 @@ pub async fn perk_names(db: State<'_, Arc<Db>>) -> AppResult<BTreeMap<i64, Strin
     let perks = crate::lcu::assets::perks(&db, &client)
         .await
         .unwrap_or_default();
-    Ok(perks.into_iter().map(|perk| (perk.id, perk.name)).collect())
+    let names = perks.into_iter().map(|perk| (perk.id, perk.name)).collect();
+    // Znane runy nazywa wbudowana tabela w języku interfejsu; resztę klient [zgłoszenie 5, pkt 10].
+    Ok(crate::runes::merged(crate::texts::lang(), names))
 }
 
 /// Klient League do jednorazowych odczytów; `NotFound`, gdy klient nie działa.
