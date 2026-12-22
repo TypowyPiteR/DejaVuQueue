@@ -1,0 +1,529 @@
+//! Automat stanów gry: czysta logika przejść między ekranami, bez wejścia/wyjścia.
+//! Supervisor (zadanie 9) podaje wejścia i wykonuje efekty.
+
+use crate::lcu::raw::GameflowSession;
+use crate::matches::is_recorded_game;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    Setup,
+    Now,
+    Postgame,
+    History,
+}
+
+#[derive(Debug)]
+pub enum Input {
+    ClientGone,
+    Connected,
+    Phase(String),
+    Session(Box<GameflowSession>),
+    SkeletonSaved(i64),
+    FullMatchSaved(i64),
+    StatsFailed(i64),
+    OpenHistory,
+    CloseHistory,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    ShowView(View),
+    ShowWindow,
+    SaveSkeleton(i64),
+    LoadSession,
+    StartStats(i64),
+    StopStats,
+    StartBackfill,
+    EmitState,
+}
+
+/// Stan aplikacji między ekranami. Jedna instancja, używana przez supervisor.
+#[derive(Debug)]
+pub struct Machine {
+    view: View,
+    connected: bool,
+    phase: Option<String>,
+    /// Mecz, którego dotyczy bieżący ekran.
+    current_game: Option<i64>,
+    /// Ostatnio widziany mecz — ten sam identyfikator nie zapisuje się drugi raz.
+    last_game: Option<i64>,
+    /// Czy bieżący mecz naprawdę się rozpoczął (a nie był unikiem w wyborze postaci).
+    game_started: bool,
+    stats_running: Option<i64>,
+    stats_done: bool,
+}
+
+impl Machine {
+    /// `setup_done = false` trzyma aplikację na ekranie pierwszego uruchomienia.
+    pub fn new(setup_done: bool) -> Self {
+        Self {
+            view: if setup_done { View::Now } else { View::Setup },
+            connected: false,
+            phase: None,
+            current_game: None,
+            last_game: None,
+            game_started: false,
+            stats_running: None,
+            stats_done: false,
+        }
+    }
+
+    pub fn view(&self) -> View {
+        self.view
+    }
+
+    pub fn current_game(&self) -> Option<i64> {
+        self.current_game
+    }
+
+    pub fn client_connected(&self) -> bool {
+        self.connected
+    }
+
+    pub fn phase(&self) -> Option<&str> {
+        self.phase.as_deref()
+    }
+
+    /// Podaje wejście i zwraca efekty do wykonania; sam nie dotyka plików ani sieci.
+    pub fn step(&mut self, input: Input) -> Vec<Effect> {
+        match input {
+            Input::Connected => {
+                self.connected = true;
+                let mut effects = vec![Effect::StartBackfill, Effect::EmitState];
+                if self.view == View::Postgame && !self.stats_done {
+                    if let Some(game_id) = self.current_game {
+                        self.stats_running = Some(game_id);
+                        effects.push(Effect::StartStats(game_id));
+                    }
+                }
+                effects
+            }
+            Input::ClientGone => {
+                self.connected = false;
+                self.phase = None;
+                let mut effects = Vec::new();
+                if self.stats_running.take().is_some() {
+                    effects.push(Effect::StopStats);
+                }
+                effects.push(Effect::EmitState);
+                effects
+            }
+            Input::Phase(phase) => self.on_phase(phase),
+            Input::Session(session) => self.on_session(*session),
+            Input::SkeletonSaved(game_id) => {
+                if self.current_game == Some(game_id) {
+                    vec![Effect::EmitState]
+                } else {
+                    Vec::new()
+                }
+            }
+            Input::FullMatchSaved(game_id) => {
+                if self.current_game == Some(game_id) {
+                    self.stats_done = true;
+                    self.stats_running = None;
+                    vec![Effect::EmitState]
+                } else {
+                    Vec::new()
+                }
+            }
+            // Po dziesięciu minutach mecz zostaje szkieletem; dokończy go uzupełnianie braków [D15].
+            Input::StatsFailed(game_id) => {
+                if self.current_game == Some(game_id) {
+                    self.stats_done = true;
+                    self.stats_running = None;
+                    vec![Effect::StartBackfill, Effect::EmitState]
+                } else {
+                    Vec::new()
+                }
+            }
+            Input::OpenHistory => self.show(View::History),
+            Input::CloseHistory => self.show(View::Now),
+        }
+    }
+
+    fn show(&mut self, view: View) -> Vec<Effect> {
+        if self.view == view {
+            return Vec::new();
+        }
+        self.view = view;
+        vec![Effect::ShowView(view)]
+    }
+
+    fn on_phase(&mut self, phase: String) -> Vec<Effect> {
+        match phase.as_str() {
+            // Powtórka i oglądanie nie zmieniają ekranu i niczego nie zapisują.
+            "Replay" | "Watching" => Vec::new(),
+
+            "ChampSelect" => {
+                let changed = self.phase.as_deref() != Some(phase.as_str());
+                self.phase = Some(phase);
+                if changed || self.view != View::Now || self.current_game.is_none() {
+                    vec![Effect::LoadSession]
+                } else {
+                    Vec::new()
+                }
+            }
+
+            // „Teraz” bez zmian; sesję ładujemy tylko, gdy jeszcze nie znamy meczu.
+            "GameStart" | "InProgress" => {
+                self.phase = Some(phase);
+                self.game_started = true;
+                if self.current_game.is_none() || self.view != View::Now {
+                    vec![Effect::LoadSession]
+                } else {
+                    Vec::new()
+                }
+            }
+
+            "WaitingForStats" | "EndOfGame" => {
+                self.phase = Some(phase);
+                self.game_started = true;
+                match self.current_game {
+                    Some(game_id) if self.stats_running != Some(game_id) && !self.stats_done => {
+                        self.stats_running = Some(game_id);
+                        self.view = View::Postgame;
+                        vec![
+                            Effect::ShowView(View::Postgame),
+                            Effect::StartStats(game_id),
+                        ]
+                    }
+                    _ => Vec::new(),
+                }
+            }
+
+            // Lobby, Matchmaking, ReadyCheck, None — spoczynek [D19].
+            _ => {
+                self.phase = Some(phase);
+                if self.view == View::Now && self.current_game.is_some() && !self.game_started {
+                    // Unik w wyborze postaci: ten mecz się nie odbył.
+                    self.current_game = None;
+                    vec![Effect::EmitState]
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+    }
+
+    fn on_session(&mut self, session: GameflowSession) -> Vec<Effect> {
+        if !is_recorded_game(&session) {
+            return Vec::new();
+        }
+        let game_id = session.game_data.game_id;
+
+        if self.last_game == Some(game_id) {
+            // Ten sam mecz: odśwież dane (postacie), ale nie zapisuj drugi raz.
+            let mut effects = Vec::new();
+            if self.current_game == Some(game_id) {
+                if session.phase == "ChampSelect" {
+                    effects.push(Effect::LoadSession);
+                }
+                effects.push(Effect::EmitState);
+            }
+            return effects;
+        }
+
+        self.last_game = Some(game_id);
+        self.current_game = Some(game_id);
+        self.stats_running = None;
+        self.stats_done = false;
+        self.game_started = !matches!(
+            session.phase.as_str(),
+            "ChampSelect" | "None" | "Lobby" | "Matchmaking" | "ReadyCheck"
+        );
+        self.phase = Some(session.phase.clone());
+        self.view = View::Now;
+
+        let mut effects = vec![
+            Effect::SaveSkeleton(game_id),
+            Effect::ShowView(View::Now),
+            Effect::ShowWindow,
+        ];
+        // W wyborze postaci dane się zmieniają — supervisor dociąga sesję ponownie.
+        if session.phase == "ChampSelect" {
+            effects.push(Effect::LoadSession);
+        }
+        effects
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lcu::raw::{GameflowGameData, QueueInfo, TeamPlayer};
+
+    fn member(puuid: &str) -> TeamPlayer {
+        TeamPlayer {
+            puuid: puuid.into(),
+            summoner_id: 1,
+            champion_id: 4,
+        }
+    }
+
+    fn session(phase: &str, game_id: i64) -> Input {
+        Input::Session(Box::new(GameflowSession {
+            phase: phase.into(),
+            game_data: GameflowGameData {
+                game_id,
+                queue: QueueInfo {
+                    id: 450,
+                    description: "ARAM".into(),
+                    map_id: 11,
+                },
+                team_one: vec![member("ja"), member("a")],
+                team_two: vec![member("b"), member("c")],
+            },
+        }))
+    }
+
+    /// Automat, w którym mecz 1 trwa: zapisany szkielet, ekran „Teraz”.
+    fn in_game() -> Machine {
+        let mut machine = Machine::new(true);
+        assert_eq!(
+            machine.step(Input::Phase("ChampSelect".into())),
+            [Effect::LoadSession]
+        );
+        machine.step(session("ChampSelect", 1));
+        assert_eq!(machine.step(Input::SkeletonSaved(1)), [Effect::EmitState]);
+        machine
+    }
+
+    fn finished_game() -> Machine {
+        let mut machine = in_game();
+        machine.step(Input::Phase("GameStart".into()));
+        machine.step(Input::Phase("InProgress".into()));
+        assert_eq!(
+            machine.step(Input::Phase("EndOfGame".into())),
+            [Effect::ShowView(View::Postgame), Effect::StartStats(1)]
+        );
+        machine
+    }
+
+    fn show_views(effects: &[Effect]) -> Vec<View> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::ShowView(view) => Some(*view),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn session_in_lobby_with_old_game_id_saves_nothing() {
+        let mut machine = finished_game();
+
+        let effects = machine.step(session("Lobby", 1));
+
+        assert!(!effects.contains(&Effect::SaveSkeleton(1)));
+        assert!(show_views(&effects).is_empty());
+        assert_eq!(machine.view(), View::Postgame);
+    }
+
+    #[test]
+    fn new_game_in_champ_select_shows_now_and_saves_skeleton() {
+        let mut machine = finished_game();
+
+        let effects = machine.step(session("ChampSelect", 2));
+
+        assert!(effects.contains(&Effect::ShowView(View::Now)));
+        assert!(effects.contains(&Effect::ShowWindow));
+        assert!(effects.contains(&Effect::SaveSkeleton(2)));
+        assert!(effects.contains(&Effect::LoadSession));
+        assert_eq!(machine.view(), View::Now);
+    }
+
+    #[test]
+    fn game_detected_while_history_is_open_switches_to_now() {
+        let mut machine = in_game();
+        assert_eq!(
+            machine.step(Input::OpenHistory),
+            [Effect::ShowView(View::History)]
+        );
+
+        let effects = machine.step(session("ChampSelect", 2));
+
+        assert!(effects.contains(&Effect::ShowView(View::Now)));
+        assert_eq!(machine.view(), View::Now);
+    }
+
+    #[test]
+    fn end_of_game_shows_postgame_and_starts_stats() {
+        let mut machine = in_game();
+        machine.step(Input::Phase("GameStart".into()));
+
+        let effects = machine.step(Input::Phase("EndOfGame".into()));
+
+        assert!(effects.contains(&Effect::ShowView(View::Postgame)));
+        assert!(effects.contains(&Effect::StartStats(1)));
+        assert_eq!(machine.view(), View::Postgame);
+        // Powtórzone powiadomienie o tej samej fazie nie uruchamia pytań drugi raz.
+        assert!(
+            !machine
+                .step(Input::Phase("EndOfGame".into()))
+                .contains(&Effect::StartStats(1))
+        );
+    }
+
+    #[test]
+    fn stats_success_keeps_postgame_and_refreshes_it() {
+        let mut machine = finished_game();
+
+        let effects = machine.step(Input::FullMatchSaved(1));
+
+        assert!(show_views(&effects).is_empty());
+        assert!(effects.contains(&Effect::EmitState));
+        assert_eq!(machine.view(), View::Postgame);
+        // Po sukcesie powrót klienta nie wznawia pytań.
+        machine.step(Input::ClientGone);
+        assert!(
+            !machine
+                .step(Input::Connected)
+                .contains(&Effect::StartStats(1))
+        );
+    }
+
+    #[test]
+    fn stats_failure_keeps_postgame_and_schedules_backfill() {
+        let mut machine = finished_game();
+
+        let effects = machine.step(Input::StatsFailed(1));
+
+        assert!(show_views(&effects).is_empty());
+        assert!(effects.contains(&Effect::StartBackfill));
+        assert_eq!(machine.view(), View::Postgame);
+    }
+
+    #[test]
+    fn postgame_stays_until_next_game_or_history() {
+        let mut machine = finished_game();
+
+        assert!(show_views(&machine.step(Input::Phase("Lobby".into()))).is_empty());
+        assert_eq!(machine.view(), View::Postgame);
+        assert_eq!(
+            machine.step(Input::OpenHistory),
+            [Effect::ShowView(View::History)]
+        );
+        assert_eq!(
+            machine.step(Input::CloseHistory),
+            [Effect::ShowView(View::Now)]
+        );
+    }
+
+    #[test]
+    fn replay_and_watching_phases_change_nothing() {
+        let mut machine = in_game();
+
+        assert!(machine.step(Input::Phase("Replay".into())).is_empty());
+        assert!(machine.step(Input::Phase("Watching".into())).is_empty());
+
+        assert_eq!(machine.view(), View::Now);
+        assert_eq!(machine.current_game(), Some(1));
+    }
+
+    #[test]
+    fn client_gone_stops_stats_and_emits_state() {
+        let mut machine = finished_game();
+
+        let effects = machine.step(Input::ClientGone);
+
+        assert!(effects.contains(&Effect::StopStats));
+        assert!(effects.contains(&Effect::EmitState));
+        assert_eq!(machine.view(), View::Postgame);
+        assert!(!machine.client_connected());
+    }
+
+    #[test]
+    fn connect_runs_backfill_and_resumes_stats() {
+        let mut machine = finished_game();
+        machine.step(Input::ClientGone);
+
+        let effects = machine.step(Input::Connected);
+
+        assert!(effects.contains(&Effect::StartBackfill));
+        assert!(effects.contains(&Effect::EmitState));
+        assert!(effects.contains(&Effect::StartStats(1)));
+        assert!(machine.client_connected());
+    }
+
+    #[test]
+    fn in_progress_game_is_shown_without_changes() {
+        let mut machine = in_game();
+
+        assert!(machine.step(Input::Phase("GameStart".into())).is_empty());
+        assert!(machine.step(Input::Phase("InProgress".into())).is_empty());
+
+        assert_eq!(machine.view(), View::Now);
+    }
+
+    #[test]
+    fn app_started_mid_game_loads_session_and_shows_it() {
+        let mut machine = Machine::new(true);
+
+        assert_eq!(
+            machine.step(Input::Phase("InProgress".into())),
+            [Effect::LoadSession]
+        );
+        let effects = machine.step(session("InProgress", 7));
+
+        assert!(effects.contains(&Effect::SaveSkeleton(7)));
+        assert!(effects.contains(&Effect::ShowView(View::Now)));
+        assert!(effects.contains(&Effect::ShowWindow));
+        assert!(!effects.contains(&Effect::LoadSession));
+        // Po meczu ekran „Koniec gry” dotyczy tego właśnie meczu.
+        assert!(
+            machine
+                .step(Input::Phase("EndOfGame".into()))
+                .contains(&Effect::StartStats(7))
+        );
+    }
+
+    #[test]
+    fn dodged_champ_select_returns_to_idle() {
+        let mut machine = in_game();
+
+        let effects = machine.step(Input::Phase("Lobby".into()));
+
+        assert!(show_views(&effects).is_empty());
+        assert!(effects.contains(&Effect::EmitState));
+        assert_eq!(machine.current_game(), None);
+        assert_eq!(machine.view(), View::Now);
+        // Nowy wybór postaci pyta o sesję od nowa.
+        assert_eq!(
+            machine.step(Input::Phase("ChampSelect".into())),
+            [Effect::LoadSession]
+        );
+    }
+
+    #[test]
+    fn same_session_refreshes_data_without_saving_twice() {
+        let mut machine = in_game();
+
+        let effects = machine.step(session("ChampSelect", 1));
+
+        assert!(!effects.contains(&Effect::SaveSkeleton(1)));
+        assert!(show_views(&effects).is_empty());
+        assert!(effects.contains(&Effect::EmitState));
+    }
+
+    #[test]
+    fn session_of_unrecorded_game_changes_nothing() {
+        let mut machine = Machine::new(true);
+        let Input::Session(mut tft) = session("ChampSelect", 5) else {
+            unreachable!()
+        };
+        tft.game_data.queue.map_id = crate::matches::TFT_MAP_ID;
+        assert!(!is_recorded_game(&tft));
+
+        assert!(machine.step(Input::Session(tft)).is_empty());
+
+        assert_eq!(machine.view(), View::Now);
+        assert_eq!(machine.current_game(), None);
+    }
+
+    #[test]
+    fn initial_view_follows_setup() {
+        assert_eq!(Machine::new(false).view(), View::Setup);
+        assert_eq!(Machine::new(true).view(), View::Now);
+    }
+}
