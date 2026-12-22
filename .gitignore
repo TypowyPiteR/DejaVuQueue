@@ -9,12 +9,33 @@ Development API Key.txt
 # Zależności i wyniki budowy
 node_modules/
 dist/
+dist-ssr/
 target/
-
-# Śmieci systemowe
-Thumbs.db
-.DS_Store
 
 # Klucze podpisu aktualizacji i folder CI z sekretami lokalnymi
 *.key
 ci/
+
+# Edytor
+.vscode/*
+!.vscode/extensions.json
+.idea
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Logi
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+*.local
+
+# Śmieci systemowe
+Thumbs.db
+.DS_Store
