@@ -1,5 +1,6 @@
 // Karta gracza na ekranie „Teraz”: portret i nick, notatka, dwa rzędy pól z historią.
 
+import { useTranslation } from "react-i18next";
 import { formatAgo, formatKda, formatMatches } from "../lib/format";
 import { isFirstMeeting, playerName } from "../lib/players";
 import type { NowPlayer } from "../types";
@@ -51,11 +52,12 @@ export function PlayerCard({
   isMe?: boolean;
   tip?: Tip;
 }) {
+  const { t } = useTranslation();
   const head = (
     <div className="head">
       <Portrait championId={player.championId} />
       <span className="name">{playerName(player)}</span>
-      {isMe && <span className="me">Ty</span>}
+      {isMe && <span className="me">{t("common.me")}</span>}
       {!isMe && player.latestNote && <span className="note">📝 „{player.latestNote}”</span>}
     </div>
   );
@@ -72,50 +74,50 @@ export function PlayerCard({
       {head}
       <div className="rows">
         <div className="row">
-          <RowTag tip="Ogółem">
+          <RowTag tip={t("common.tip.total")}>
             <IconChart />
           </RowTag>
           <div className="cells">
-            <Cell tip="Liczba wspólnych meczów" edge="left">
+            <Cell tip={t("common.tip.matches")} edge="left">
               <div className="val">{formatMatches(summary.matches)}</div>
             </Cell>
-            <Cell tip="Mecze jako sojusznik / przeciwnik">
+            <Cell tip={t("common.tip.relation")}>
               <div className="val duo">
                 <span className="b">{summary.allies}</span> / <span className="r">{summary.enemies}</span>
               </div>
             </Cell>
-            <Cell tip="Twój bilans zwycięstw i porażek">
+            <Cell tip={t("common.tip.balance")}>
               <div className="val">
                 <span className="g">{summary.wins}</span> – <span className="r">{summary.losses}</span>
               </div>
             </Cell>
-            <Cell tip="Czas od ostatniego meczu" edge="right">
+            <Cell tip={t("common.tip.lastGame")} edge="right">
               <div className="val">{summary.lastAtMs === null ? "—" : formatAgo(summary.lastAtMs)}</div>
             </Cell>
           </div>
         </div>
         <div className="row last">
-          <RowTag tip="Ostatni mecz" last>
+          <RowTag tip={t("common.tip.lastGame")} last>
             <IconClock />
           </RowTag>
           <div className="cells">
-            <Cell tip="Relacja w ostatnim meczu" edge="left">
+            <Cell tip={t("common.tip.lastRelation")} edge="left">
               <div className="val small">
                 <Chip kind={relation.kind}>{relation.label}</Chip>
               </div>
             </Cell>
-            <Cell tip="Twój wynik w ostatnim meczu">
+            <Cell tip={t("common.tip.lastResult")}>
               <div className="val small">
                 <Chip kind={result.kind}>{result.label}</Chip>
               </div>
             </Cell>
-            <Cell tip="Statystyki gracza w ostatnim meczu">
+            <Cell tip={t("common.tip.lastKda")}>
               <div className="val small kda">
                 <span className="tag">K/D/A</span>
                 {last.statsFetched ? formatKda(last) : "—"}
               </div>
             </Cell>
-            <Cell tip="Postać i tryb w ostatnim meczu" edge="right">
+            <Cell tip={t("common.tip.lastChampion")} edge="right">
               <div className="val small">
                 <Portrait championId={last.championId} size="mini" />
                 {last.queueName}

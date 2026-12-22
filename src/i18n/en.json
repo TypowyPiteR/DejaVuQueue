@@ -1,5 +1,65 @@
 {
   "ui": {
+    "common": {
+      "ally": "Ally",
+      "opponent": "Opponent",
+      "victory": "Victory",
+      "defeat": "Defeat",
+      "me": "You",
+      "edit": "Edit",
+      "save": "Save",
+      "delete": "Delete",
+      "sharedGames": "Games together",
+      "allies": "Allies",
+      "enemies": "Enemies",
+      "unknownError": "Unknown error",
+      "matches_one": "{{count}} match",
+      "matches_other": "{{count}} matches",
+      "players_one": "{{count}} player",
+      "players_other": "{{count}} players",
+      "notes_one": "{{count}} note",
+      "notes_other": "{{count}} notes",
+      "olderNotes_one": "{{count}} earlier",
+      "olderNotes_other": "{{count}} earlier",
+      "tip": {
+        "total": "Overall",
+        "matches": "Games played together",
+        "relation": "Games as ally / opponent",
+        "balance": "Your wins and losses",
+        "lastGame": "Time since the last game",
+        "lastRelation": "Relation in the last game",
+        "lastResult": "Your result in the last game",
+        "lastKda": "Player's K/D/A in the last game",
+        "lastChampion": "Champion and mode in the last game"
+      }
+    },
+    "notes": {
+      "placeholder": "Add a note for this game",
+      "forPlayer": "Note for {{name}}"
+    },
+    "now": {
+      "status": {
+        "waiting": "Waiting for a game to start",
+        "off": "League of Legends client is not running",
+        "unreachable": "Cannot connect to the League of Legends client",
+        "failure": "Something went wrong"
+      }
+    },
+    "ago": {
+      "today": "today",
+      "yesterday": "yesterday",
+      "days_one": "{{count}} day ago",
+      "days_other": "{{count}} days ago",
+      "months_one": "{{count}} month ago",
+      "months_other": "{{count}} months ago",
+      "years_one": "{{count}} year ago",
+      "years_other": "{{count}} years ago"
+    },
+    "settings": {
+      "restore_one": "Loaded {{count}} match",
+      "restore_other": "Loaded {{count}} matches",
+      "restoreBackup": "Previous database: {{backup}}"
+    },
     "topbar": {
       "game": "Game",
       "history": "History",

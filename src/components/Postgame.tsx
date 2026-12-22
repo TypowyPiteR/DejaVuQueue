@@ -3,6 +3,7 @@
 // haczyk zapisuje, kosz czyści nowy wpis albo usuwa zapisaną notatkę, ołówek edytuje.
 
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { formatDuration, formatKda, formatMatches, formatOlderNotes } from "../lib/format";
 import { nextFieldIndex } from "../lib/notes";
 import { playerName } from "../lib/players";
@@ -13,8 +14,6 @@ import { IconButton } from "./ui/IconButton";
 import { Portrait } from "./ui/Portrait";
 
 type Drafts = Map<string, string>;
-
-const PLACEHOLDER = "Dodaj notatkę do tego meczu";
 
 export function Postgame({
   view,
@@ -28,6 +27,7 @@ export function Postgame({
   /** Zgłasza bieżące teksty w polach — nadrzędny widok zapisuje je, zanim ekran zniknie [D20]. */
   onDraftsChange?: (drafts: Drafts) => void;
 }) {
+  const { t } = useTranslation();
   const players = view.players;
   // Notatki znane ekranowi: z widoku, potem aktualizowane po zapisie i usunięciu.
   const [notes, setNotes] = useState<Map<string, NoteRecord>>(
@@ -146,7 +146,7 @@ export function Postgame({
     <div className="head">
       <Portrait championId={player.championId} />
       <span className="name">{playerName(player)}</span>
-      {isMe && <span className="me">Ty</span>}
+      {isMe && <span className="me">{t("common.me")}</span>}
       {!isMe && player.olderNotesCount > 0 && <span className="prev">📝 {formatOlderNotes(player.olderNotesCount)}</span>}
     </div>
   );
@@ -175,7 +175,7 @@ export function Postgame({
         <div className="saved">
           <span className="txt">📝 „{saved.text}”</span>
           <IconButton
-            label="Edytuj"
+            label={t("common.edit")}
             onClick={() => {
               setDraft(player.puuid, saved.text);
               focusAfterRender.current = player.puuid;
@@ -197,22 +197,26 @@ export function Postgame({
             else inputs.current.delete(player.puuid);
           }}
           value={value}
-          placeholder={PLACEHOLDER}
-          aria-label={`Notatka do ${playerName(player)}`}
+          placeholder={t("notes.placeholder")}
+          aria-label={t("notes.forPlayer", { name: playerName(player) })}
           // Kursor od razu w pierwszym polu.
           autoFocus={index === present[0]}
           onChange={(event) => setDraft(player.puuid, event.target.value)}
           onKeyDown={handleKeys(player, index)}
         />
         <IconButton
-          label="Zapisz"
+          label={t("common.save")}
           kind="btn"
           disabled={value.trim() === ""}
           onClick={() => void commit(player.puuid, value)}
         >
           <IconCheck />
         </IconButton>
-        <IconButton label="Usuń" kind="btn danger" onClick={() => void trash(player)}>
+        <IconButton
+          label={t("common.delete")}
+          kind="btn danger"
+          onClick={() => void trash(player)}
+        >
           <IconTrash />
         </IconButton>
       </div>,
@@ -231,7 +235,7 @@ export function Postgame({
     <div className="app post">
       <div className="cols">
         <div className="col with">
-          <div className="coltitle">Sojusznicy</div>
+          <div className="coltitle">{t("common.allies")}</div>
           <div className="pcard" data-testid="note-field-ja">
             {head(view.me, true)}
             {cells(view.me, <span className="val">{view.durationS === null ? "—" : formatDuration(view.durationS)}</span>)}
@@ -239,7 +243,7 @@ export function Postgame({
           {players.filter((player) => player.isAlly).map(playerCard)}
         </div>
         <div className="col vs">
-          <div className="coltitle">Przeciwnicy</div>
+          <div className="coltitle">{t("common.enemies")}</div>
           {players.filter((player) => !player.isAlly).map(playerCard)}
         </div>
       </div>

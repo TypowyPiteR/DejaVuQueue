@@ -174,6 +174,14 @@ export function analyse({ pl, en, sources, pending }) {
   };
   const defined = { pl: new Set([...flat.pl.keys()].map(baseKey)), en: new Set([...flat.en.keys()].map(baseKey)) };
   const used = usedKeys(sources);
+  // Klucz może trafić do `t()` przez literał (np. tabela `CAPTION` w ekranie stanu) — literał
+  // równy zdefiniowanemu kluczowi w kodzie interfejsu też liczy się jako użycie.
+  for (const key of defined.pl) {
+    const quoted = sources.some(
+      ({ kind, text }) => kind === "ts" && (text.includes(`"${key}"`) || text.includes(`'${key}'`)),
+    );
+    if (quoted) used.add(key);
+  }
   const every = new Set([...used, ...defined.pl, ...defined.en]);
   const missing = [...every].filter((key) => !defined.pl.has(key) || !defined.en.has(key)).sort();
   const unused = [...defined.pl].filter((key) => !used.has(key)).sort();

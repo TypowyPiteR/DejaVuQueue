@@ -7,23 +7,10 @@ import {
   formatNumber,
   formatPlayers,
   fullName,
-  plural,
 } from "./format";
 
 const hour = 3_600_000;
 const day = 24 * hour;
-
-describe("plural", () => {
-  it("wybiera formę według polskich liczb", () => {
-    expect(plural(1, ["mecz", "mecze", "meczów"])).toBe("1 mecz");
-    expect(plural(2, ["mecz", "mecze", "meczów"])).toBe("2 mecze");
-    expect(plural(4, ["mecz", "mecze", "meczów"])).toBe("4 mecze");
-    expect(plural(5, ["mecz", "mecze", "meczów"])).toBe("5 meczów");
-    expect(plural(12, ["mecz", "mecze", "meczów"])).toBe("12 meczów");
-    expect(plural(22, ["mecz", "mecze", "meczów"])).toBe("22 mecze");
-    expect(plural(0, ["mecz", "mecze", "meczów"])).toBe("0 meczów");
-  });
-});
 
 describe("formatMatches", () => {
   it("odmienia liczbę meczów: 1 mecz, 2 mecze, 5 meczów", () => {
@@ -56,6 +43,18 @@ describe("formatNotes", () => {
     expect(formatNotes(1)).toBe("1 notatka");
     expect(formatNotes(2)).toBe("2 notatki");
     expect(formatNotes(5)).toBe("5 notatek");
+  });
+});
+
+describe("decimal", () => {
+  it("liczba dziesiętna ma przecinek po polsku i kropkę po angielsku", async () => {
+    const { decimal } = await import("./stats");
+    const i18n = (await import("../i18n")).default;
+    expect(decimal(9)).toBe("9,0");
+    await i18n.changeLanguage("en");
+    expect(decimal(9)).toBe("9.0");
+    await i18n.changeLanguage("pl");
+    expect(decimal(12.34)).toBe("12,3");
   });
 });
 
