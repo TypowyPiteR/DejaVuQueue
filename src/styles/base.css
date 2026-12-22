@@ -124,9 +124,8 @@ button {
   height: 15px;
 }
 
-/* Aktywny przycisk: otwarta „Historia” albo otwarte ustawienia */
-.dqctl.dqtab.on,
-.dqctl.dqgear.on {
+/* Aktywna zakładka: złota ikona i złota linia u dołu */
+.dqctl.dqtab.on {
   color: #e6c57a;
   border-bottom: 2px solid var(--gold);
 }

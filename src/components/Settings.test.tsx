@@ -25,7 +25,7 @@ const settings: SettingsView = {
   version: "0.1.0",
 };
 function panel() {
-  return screen.getByRole("dialog", { name: "Ustawienia" });
+  return screen.getByRole("region", { name: "Ustawienia" });
 }
 
 describe("Settings", () => {
@@ -184,26 +184,6 @@ describe("Settings", () => {
     expect(await screen.findByText("D:\\Dane DejaVuQueue")).toBeInTheDocument();
   });
 
-  it("pasek okna ustawień jest stały, przewija się tylko treść", async () => {
-    render(<Settings onClose={onClose} />);
-    await screen.findByRole("switch", { name: "Uruchamiaj przy starcie systemu" });
-
-    const bar = panel().querySelector(":scope > .dqtopbar");
-    expect(bar).not.toBeNull();
-    expect(within(bar as HTMLElement).getByRole("button", { name: "Zamknij ustawienia" })).toHaveClass("dqclose");
-    expect(panel().querySelector(":scope > .settings-body")).not.toBeNull();
-  });
-
-  it("kliknięcie w tło zamyka, kliknięcie w okno nie", async () => {
-    render(<Settings onClose={onClose} />);
-    await screen.findByRole("switch", { name: "Uruchamiaj przy starcie systemu" });
-
-    await userEvent.click(panel());
-    expect(onClose).not.toHaveBeenCalled();
-    await userEvent.click(document.querySelector(".dqoverlay") as HTMLElement);
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
   it("Esc zamyka ustawienia", async () => {
     render(<Settings onClose={onClose} />);
     await screen.findByRole("switch", { name: "Uruchamiaj przy starcie systemu" });
@@ -224,14 +204,5 @@ describe("Settings", () => {
     expect(within(data as HTMLElement).getByRole("button", { name: "Usuń wszystkie dane" })).toBeInTheDocument();
     expect(panel()).not.toHaveTextContent("Jednym plikiem");
     expect(panel()).not.toHaveTextContent("Sprawdzanie przy starcie i co 6 godzin");
-  });
-
-  it("zamknięcie panelu woła podaną akcję", async () => {
-    render(<Settings onClose={onClose} />);
-    await screen.findByRole("switch", { name: "Uruchamiaj przy starcie systemu" });
-
-    await userEvent.click(screen.getByRole("button", { name: "Zamknij ustawienia" }));
-
-    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

@@ -2,6 +2,9 @@
 
 export type View = "setup" | "now" | "postgame" | "history";
 
+/** Zakładki w pasku okna: ekran gry („Teraz” / „Koniec gry”), historia i ustawienia. */
+export type Tab = "game" | "history" | "settings";
+
 export interface AppState {
   clientConnected: boolean;
   phase: string | null;

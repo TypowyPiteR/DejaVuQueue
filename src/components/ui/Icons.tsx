@@ -68,6 +68,17 @@ export function IconAlert({ className }: IconProps) {
   );
 }
 
+/** Skrzyżowane miecze — zakładka „Gra”. */
+export function IconSwords({ className }: IconProps) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 4h4l11 11-3 3L4 6V4z" />
+      <path d="M20 4h-4l-3.2 3.2M14.5 12.5L4 20" />
+      <path d="M4 20l2.5-.5.5-2.5" />
+    </svg>
+  );
+}
+
 /** Strzałka rozwijania wiersza meczu. */
 export function IconChevron({ className }: IconProps) {
   return (

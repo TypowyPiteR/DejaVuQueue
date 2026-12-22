@@ -1,72 +1,39 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import type { View } from "../types";
+import type { Tab } from "../types";
 import { TopBar } from "./TopBar";
 
-function renderBar(view: View, clientConnected: boolean, onToggleHistory = vi.fn()) {
+function renderBar(tab: Tab) {
   const actions = {
     onMinimize: vi.fn(),
     onToggleMaximize: vi.fn(),
     onClose: vi.fn(),
-    onOpenSettings: vi.fn(),
   };
-  render(<TopBar view={view} clientConnected={clientConnected} onToggleHistory={onToggleHistory} {...actions} />);
-  return { actions, onToggleHistory };
+  const onTab = vi.fn();
+  render(<TopBar tab={tab} clientConnected onTab={onTab} {...actions} />);
+  return { actions, onTab };
 }
 
 const noActions = {
-  onToggleHistory: vi.fn(),
+  onTab: vi.fn(),
   onMinimize: vi.fn(),
   onToggleMaximize: vi.fn(),
   onClose: vi.fn(),
-  onOpenSettings: vi.fn(),
 };
 
 describe("TopBar", () => {
   it("pokazuje stan połączenia z klientem", () => {
-    const { rerender } = render(<TopBar view="now" clientConnected {...noActions} />);
+    const { rerender } = render(<TopBar tab="game" clientConnected {...noActions} />);
     expect(screen.getByRole("status")).toHaveAttribute("data-connected", "true");
 
-    rerender(<TopBar view="now" clientConnected={false} {...noActions} />);
+    rerender(<TopBar tab="game" clientConnected={false} {...noActions} />);
     expect(screen.getByRole("status")).toHaveAttribute("data-connected", "false");
     expect(screen.getByRole("status")).toHaveAttribute("title", "Klient League nie jest uruchomiony");
   });
 
-  it("przycisk „Historia” przełącza widok", async () => {
-    const { onToggleHistory } = renderBar("now", true);
-    await userEvent.click(screen.getByRole("button", { name: "Historia" }));
-    expect(onToggleHistory).toHaveBeenCalledTimes(1);
-  });
-
-  it("podświetla przycisk, gdy „Historia” jest otwarta", () => {
-    renderBar("history", true);
-    expect(screen.getByRole("button", { name: "Historia" })).toHaveClass("on");
-  });
-
-  it("w trybie demo pokazuje znacznik przy nazwie", () => {
-    render(<TopBar view="now" clientConnected demo {...noActions} />);
-    expect(screen.getByText("Demo")).toBeInTheDocument();
-  });
-
-  it("ikony okna wołają podane akcje", async () => {
-    const { actions } = renderBar("now", true);
-    await userEvent.click(screen.getByRole("button", { name: "Minimalizuj" }));
-    await userEvent.click(screen.getByRole("button", { name: "Maksymalizuj" }));
-    await userEvent.click(screen.getByRole("button", { name: "Zamknij" }));
-    expect(actions.onMinimize).toHaveBeenCalledTimes(1);
-    expect(actions.onToggleMaximize).toHaveBeenCalledTimes(1);
-    expect(actions.onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it("zębatka otwiera ustawienia", async () => {
-    const { actions } = renderBar("now", true);
-    await userEvent.click(screen.getByRole("button", { name: "Ustawienia" }));
-    expect(actions.onOpenSettings).toHaveBeenCalledTimes(1);
-  });
-
   it("znak w pasku to SVG o geometrii ikony aplikacji", () => {
-    render(<TopBar view="now" clientConnected {...noActions} />);
+    render(<TopBar tab="game" clientConnected {...noActions} />);
 
     const mark = document.querySelector(".dqmark");
     expect(mark?.tagName.toLowerCase()).toBe("svg");
@@ -75,38 +42,69 @@ describe("TopBar", () => {
     expect(mark?.querySelector("path")).toHaveAttribute("d", "M668 668L812 812");
   });
 
-  it("„Historia” to sama ikona z etykietą dostępną", () => {
-    renderBar("now", true);
+  it("trzy zakładki z samymi ikonami i etykietami dostępnymi", async () => {
+    const { onTab } = renderBar("game");
+    const game = screen.getByRole("button", { name: "Gra" });
+    const history = screen.getByRole("button", { name: "Historia" });
+    const settings = screen.getByRole("button", { name: "Ustawienia" });
+    for (const button of [game, history, settings]) {
+      expect(button).toHaveTextContent("");
+      expect(button.querySelector("svg")).not.toBeNull();
+      expect(button).toHaveClass("dqtab");
+    }
 
-    const button = screen.getByRole("button", { name: "Historia" });
-    expect(button).toHaveTextContent("");
-    expect(button).toHaveClass("dqctl");
-    expect(button.querySelector("svg")).not.toBeNull();
+    await userEvent.click(history);
+    await userEvent.click(settings);
+    await userEvent.click(game);
+
+    expect(onTab.mock.calls).toEqual([["history"], ["settings"], ["game"]]);
   });
 
-  it("zębatka jest podświetlona, gdy ustawienia są otwarte", () => {
-    render(<TopBar view="now" clientConnected settingsOpen {...noActions} />);
+  it("aktywna jest dokładnie jedna zakładka", () => {
+    const { rerender } = render(<TopBar tab="history" clientConnected {...noActions} />);
+    expect(screen.getByRole("button", { name: "Historia" })).toHaveClass("on");
+    expect(screen.getByRole("button", { name: "Historia" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Gra" })).not.toHaveClass("on");
 
+    rerender(<TopBar tab="settings" clientConnected {...noActions} />);
     expect(screen.getByRole("button", { name: "Ustawienia" })).toHaveClass("on");
+    expect(screen.getByRole("button", { name: "Historia" })).not.toHaveClass("on");
+  });
+
+  it("w trybie demo pokazuje znacznik przy nazwie", () => {
+    render(<TopBar tab="game" clientConnected demo {...noActions} />);
+    expect(screen.getByText("Demo")).toBeInTheDocument();
+  });
+
+  it("ikony okna wołają podane akcje", async () => {
+    const { actions } = renderBar("game");
+    await userEvent.click(screen.getByRole("button", { name: "Minimalizuj" }));
+    await userEvent.click(screen.getByRole("button", { name: "Maksymalizuj" }));
+    await userEvent.click(screen.getByRole("button", { name: "Zamknij" }));
+    expect(actions.onMinimize).toHaveBeenCalledTimes(1);
+    expect(actions.onToggleMaximize).toHaveBeenCalledTimes(1);
+    expect(actions.onClose).toHaveBeenCalledTimes(1);
   });
 
   it("kropka stanu ma stan klienta niedostępnego", () => {
     render(
-      <TopBar view="now" clientConnected={false} problem={{ kind: "unreachable", text: "x" }} {...noActions} />,
+      <TopBar tab="game" clientConnected={false} problem={{ kind: "unreachable", text: "x" }} {...noActions} />,
     );
 
     expect(screen.getByRole("status")).toHaveAttribute("data-problem", "unreachable");
   });
 
   it("gdy jest nowa wersja, zębatka ma znacznik", () => {
-    const { rerender } = render(<TopBar view="now" clientConnected updateVersion="0.1.1" {...noActions} />);
+    const { rerender } = render(
+      <TopBar tab="game" clientConnected updateVersion="0.1.1" {...noActions} />,
+    );
     expect(screen.getByRole("button", { name: "Ustawienia" })).toHaveAttribute("data-update", "true");
     expect(screen.getByRole("button", { name: "Ustawienia" })).toHaveAttribute(
       "title",
       "Ustawienia — dostępna wersja 0.1.1",
     );
 
-    rerender(<TopBar view="now" clientConnected {...noActions} />);
+    rerender(<TopBar tab="game" clientConnected {...noActions} />);
     expect(screen.getByRole("button", { name: "Ustawienia" })).toHaveAttribute("data-update", "false");
   });
 });

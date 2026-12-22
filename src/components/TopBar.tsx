@@ -1,33 +1,29 @@
-// Własny pasek górny okna: znak i nazwa | „Historia” (ikona) | zębatka i przyciski okna.
+// Własny pasek górny okna: znak i nazwa | zakładki „Gra”, „Historia”, „Ustawienia” (same ikony)
+// | przyciski okna. Zakładki są rozłączne — aktywna jest dokładnie jedna.
 
-import type { Problem, View } from "../types";
-import { IconClose, IconGear, IconHistory, IconMax, IconMin } from "./ui/Icons";
+import type { Problem, Tab } from "../types";
+import { IconClose, IconGear, IconHistory, IconMax, IconMin, IconSwords } from "./ui/Icons";
 import { Mark } from "./ui/Mark";
 
 export function TopBar({
-  view,
+  tab,
   clientConnected,
   demo = false,
   updateVersion = null,
-  settingsOpen = false,
   problem = null,
-  onToggleHistory,
-  onOpenSettings,
+  onTab,
   onMinimize,
   onToggleMaximize,
   onClose,
 }: {
-  view: View;
+  tab: Tab;
   clientConnected: boolean;
   demo?: boolean;
   /** Numer nowej wersji, gdy jest do pobrania. */
   updateVersion?: string | null;
-  /** Okno ustawień jest otwarte — zębatka jest wtedy podświetlona jak aktywny przycisk. */
-  settingsOpen?: boolean;
   /** Problem zgłoszony przez rdzeń; klient niedostępny zmienia kolor kropki stanu. */
   problem?: Problem | null;
-  onToggleHistory: () => void;
-  onOpenSettings: () => void;
+  onTab: (tab: Tab) => void;
   onMinimize: () => void;
   onToggleMaximize: () => void;
   onClose: () => void;
@@ -38,6 +34,7 @@ export function TopBar({
     : problem?.kind === "unreachable"
       ? "Nie można połączyć się z klientem League"
       : "Klient League nie jest uruchomiony";
+  const tabClass = (name: Tab, extra = "") => `dqctl dqtab ${extra}${tab === name ? "on" : ""}`;
   return (
     <div className="dqtopbar" data-tauri-drag-region>
       <div className="dqbrand" data-tauri-drag-region>
@@ -59,20 +56,32 @@ export function TopBar({
       <div className="dqright">
         <button
           type="button"
-          className={`dqctl dqtab${view === "history" ? " on" : ""}`}
+          className={tabClass("game")}
+          aria-label="Gra"
+          aria-pressed={tab === "game"}
+          title="Gra"
+          onClick={() => onTab("game")}
+        >
+          <IconSwords />
+        </button>
+        <button
+          type="button"
+          className={tabClass("history")}
           aria-label="Historia"
+          aria-pressed={tab === "history"}
           title="Historia"
-          onClick={onToggleHistory}
+          onClick={() => onTab("history")}
         >
           <IconHistory />
         </button>
         <button
           type="button"
-          className={`dqctl dqgear${settingsOpen ? " on" : ""}`}
+          className={tabClass("settings", "dqgear ")}
           aria-label="Ustawienia"
+          aria-pressed={tab === "settings"}
           title={updateVersion ? `Ustawienia — dostępna wersja ${updateVersion}` : "Ustawienia"}
           data-update={updateVersion ? "true" : "false"}
-          onClick={onOpenSettings}
+          onClick={() => onTab("settings")}
         >
           <IconGear />
         </button>

@@ -9,7 +9,7 @@ import { Setup } from "./components/Setup";
 import { TopBar } from "./components/TopBar";
 import { dirtyNotes } from "./lib/notes";
 import type { MatchDraft } from "./lib/notes";
-import type { AppState, NoteRecord, NowView, PostgameView, View } from "./types";
+import type { AppState, NoteRecord, NowView, PostgameView, Tab, View } from "./types";
 import "./styles/base.css";
 import "./styles/cards.css";
 import "./styles/now.css";
@@ -17,13 +17,17 @@ import "./styles/postgame.css";
 import "./styles/history.css";
 import "./styles/settings.css";
 
+/** Ekran pokazywany w danym momencie: widok z rdzenia albo zakładka ustawień. */
+type Screen = View | "settings";
+
 export default function App() {
   const [appState, setAppState] = useState<AppState | null>(null);
   const [now, setNow] = useState<NowView | null>(null);
   const [postgame, setPostgame] = useState<PostgameView | null>(null);
   // Ekran pokazywany z opóźnieniem względem stanu, gdy trzeba najpierw zapisać notatki [D20].
-  const [shownView, setShownView] = useState<View>("now");
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [shown, setShown] = useState<Screen>("now");
+  // Zakładka ustawień istnieje tylko w interfejsie; pozostałe ekrany wyznacza rdzeń.
+  const [settingsTab, setSettingsTab] = useState(false);
   const [updateVersion, setUpdateVersion] = useState<string | null>(null);
   const drafts = useRef<Map<string, string>>(new Map());
   const historyDrafts = useRef<MatchDraft[]>([]);
@@ -44,8 +48,13 @@ export default function App() {
     api.onAppState(setAppState).then(keep);
     api.onNow(setNow).then(keep);
     api.onPostgame(setPostgame).then(keep);
-    // „Ustawienia” z menu zasobnika otwierają panel nad bieżącym ekranem.
-    api.onOpenSettings(() => setSettingsOpen(true)).then(keep);
+    // „Ustawienia” z menu zasobnika otwierają zakładkę ustawień.
+    api
+      .onOpenSettings(() => {
+        api.closeHistory();
+        setSettingsTab(true);
+      })
+      .then(keep);
     // Sprawdzanie w tle znalazło nową wersję: zębatka dostaje znacznik.
     api.onUpdateAvailable(setUpdateVersion).then(keep);
     api.getPendingUpdate().then((version) => setUpdateVersion((current) => current ?? version));
@@ -60,10 +69,32 @@ export default function App() {
   }, []);
 
   const view: View = appState?.view ?? "now";
+  // Aktywna zakładka: ustawienia, gdy są otwarte; inaczej ta, którą pokazuje rdzeń.
+  const tab: Tab = settingsTab && view !== "setup" ? "settings" : view === "history" ? "history" : "game";
+  const screen: Screen = tab === "settings" ? "settings" : view;
 
-  // Zanim „Koniec gry” zniknie, niezapisany tekst w polach jest zapisywany [D20].
+  // Nowy mecz albo właśnie zakończony mecz wraca do zakładki „Gra” — także z ustawień [D2].
+  const seen = useRef<{ now: number | null; postgame: number | null }>({ now: null, postgame: null });
   useEffect(() => {
-    if (view === shownView) return;
+    const current = { now: now?.gameId ?? null, postgame: postgame?.gameId ?? null };
+    const gameStarted = current.now !== null && current.now !== seen.current.now;
+    const gameEnded = current.postgame !== null && current.postgame !== seen.current.postgame;
+    seen.current = current;
+    if (gameStarted || gameEnded) setSettingsTab(false);
+  }, [now, postgame]);
+
+  const selectTab = (picked: Tab) => {
+    // Aktywna zakładka nie przełącza się sama sobą.
+    if (picked === tab) return;
+    // Pod ustawieniami i grą nie ma historii: „Gra” i „Ustawienia” zostawiają ją zamkniętą.
+    if (picked === "history") void api.openHistory();
+    else void api.closeHistory();
+    setSettingsTab(picked === "settings");
+  };
+
+  // Zanim ekran zniknie, niezapisany tekst w polach notatek jest zapisywany [D20].
+  useEffect(() => {
+    if (screen === shown) return;
     let cancelled = false;
     (async () => {
       const game = latestPostgame.current;
@@ -81,12 +112,12 @@ export default function App() {
       );
       drafts.current = new Map();
       historyDrafts.current = [];
-      if (!cancelled) setShownView(view);
+      if (!cancelled) setShown(screen);
     })();
     return () => {
       cancelled = true;
     };
-  }, [view, shownView]);
+  }, [screen, shown]);
 
   const gameId = postgame?.gameId;
   const saveNote = useCallback(
@@ -101,23 +132,21 @@ export default function App() {
   return (
     <div className="dqwin">
       <TopBar
-        view={shownView}
+        tab={tab}
         clientConnected={appState?.clientConnected ?? false}
         demo={appState?.demo ?? false}
-        settingsOpen={settingsOpen}
         problem={appState?.problem ?? null}
-        onToggleHistory={() => (view === "history" ? api.closeHistory() : api.openHistory())}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onTab={selectTab}
         updateVersion={updateVersion}
         onMinimize={api.minimize}
         onToggleMaximize={api.toggleMaximize}
         onClose={api.hideWindow}
       />
       <div className="dqcontent">
-        {shownView === "now" && (
+        {shown === "now" && (
           <Now view={now} clientConnected={appState?.clientConnected ?? false} problem={appState?.problem ?? null} />
         )}
-        {shownView === "postgame" &&
+        {shown === "postgame" &&
           (postgame ? (
             <Postgame
               key={postgame.gameId}
@@ -131,7 +160,7 @@ export default function App() {
           ) : (
             <Placeholder title="Koniec gry" />
           ))}
-        {shownView === "history" && (
+        {shown === "history" && (
           <History
             saveNote={api.saveNote}
             deleteNote={api.deleteNote}
@@ -140,15 +169,15 @@ export default function App() {
             }}
           />
         )}
-        {shownView === "setup" && <Setup onComplete={api.completeSetup} />}
+        {shown === "setup" && <Setup onComplete={api.completeSetup} />}
+        {shown === "settings" && (
+          <Settings
+            onClose={() => setSettingsTab(false)}
+            updateVersion={updateVersion}
+            onUpdateAvailable={setUpdateVersion}
+          />
+        )}
       </div>
-      {settingsOpen && (
-        <Settings
-          onClose={() => setSettingsOpen(false)}
-          updateVersion={updateVersion}
-          onUpdateAvailable={setUpdateVersion}
-        />
-      )}
     </div>
   );
 }

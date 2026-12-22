@@ -614,6 +614,8 @@ and a local `Status` component (`role="status"`, class `status ${state}`): `Icon
 
 ### Task 8: Okno ustawień z paskiem okna
 
+> Zastąpione koncepcyjnie przez zadanie 8b (ustawienia jako zakładka) — pozostaje w planie jako wykonany commit 50e115a.
+
 **Files:**
 - Modify: `src/components/Settings.tsx`, `src/styles/settings.css`
 - Test: `src/components/Settings.test.tsx`
@@ -950,6 +952,72 @@ Remove the `.history .it .ic.sm` rule.
 - [ ] **Step 4: [pełny zestaw]**
 
 - [ ] **Step 5: Commit** — `git add -A && git commit -m "feat: compact match details with the First Blood badge"`
+
+### Task 8b: Ustawienia jako zakładka (zmiana koncepcji — zgłoszenie 5)
+
+Zastępuje okno ustawień z zadania 8. Powód zgłoszony przez użytkownika: przy otwartych ustawieniach przycisk „Historia” przełączał ekran pod spodem, a zębatka nie zamykała ustawień. Zakładki są rozłączne, więc problem znika z konstrukcji.
+
+**Files:**
+- Modify: `src/components/TopBar.tsx`, `src/App.tsx`, `src/components/Settings.tsx`, `src/styles/settings.css`, `src/styles/base.css`, `src/components/ui/Icons.tsx`, `src/types.ts`, `src/test/setup.ts`, `src/components/TopBar.test.tsx`, `src/components/Settings.test.tsx`
+- Create: `src/App.test.tsx`
+
+**Interfaces:**
+- Produces: `export type Tab = "game" | "history" | "settings"` in `src/types.ts`; `TopBar` props `tab: Tab`, `onTab: (tab: Tab) => void` (instead of `view`, `settingsOpen`, `onToggleHistory`, `onOpenSettings`); `IconSwords`; `Settings` renders a full screen `.app.settings[role=region][aria-label="Ustawienia"] > .settings-body` (no overlay, no bar, no close button; `onClose` still used after "Usuń wszystkie dane" and by Esc).
+- Behaviour (rulings): the active tab is `settings` when the settings tab is open, else `history` when the core's view is history, else `game`; clicking the active tab does nothing; „Gra” calls `api.closeHistory()` and leaves the settings tab; „Historia” calls `api.openHistory()` and leaves the settings tab; a new game session or a just-ended game (the `now` payload appears or changes its `gameId`, the `postgame` payload gets a new `gameId`) switches to „Gra”; switching to settings saves unsaved note drafts like any other screen change [D20]; Esc in settings returns to „Gra”.
+
+- [ ] **Step 1: Testy**
+
+`src/test/setup.ts`: add to the mocked `api`: `getAppState`, `getNow`, `getPostgame`, `openHistory`, `closeHistory`, `hideWindow`, `quit` (async no-ops returning `null`/`undefined`), `onAppState`, `onNow`, `onPostgame`, `onOpenSettings` (async, returning an unlisten function).
+
+`src/components/TopBar.test.tsx` — render with `tab` and `onTab`; keep the tests for the mark, the connection dot, demo badge, window buttons and the update marker; replace the History/gear tests with:
+```tsx
+  it("trzy zakładki z samymi ikonami i etykietami dostępnymi", async () => {
+    const { onTab } = renderBar("game");
+    const game = screen.getByRole("button", { name: "Gra" });
+    const history = screen.getByRole("button", { name: "Historia" });
+    const settings = screen.getByRole("button", { name: "Ustawienia" });
+    for (const button of [game, history, settings]) {
+      expect(button).toHaveTextContent("");
+      expect(button.querySelector("svg")).not.toBeNull();
+    }
+    await userEvent.click(history);
+    await userEvent.click(settings);
+    await userEvent.click(game);
+    expect(onTab.mock.calls).toEqual([["history"], ["settings"], ["game"]]);
+  });
+
+  it("aktywna jest dokładnie jedna zakładka", () => {
+    const { rerender } = render(<TopBar tab="history" clientConnected {...noActions} />);
+    expect(screen.getByRole("button", { name: "Historia" })).toHaveClass("on");
+    expect(screen.getByRole("button", { name: "Gra" })).not.toHaveClass("on");
+    rerender(<TopBar tab="settings" clientConnected {...noActions} />);
+    expect(screen.getByRole("button", { name: "Ustawienia" })).toHaveClass("on");
+    expect(screen.getByRole("button", { name: "Historia" })).not.toHaveClass("on");
+  });
+```
+
+`src/components/Settings.test.tsx`: `panel()` is `screen.getByRole("region", { name: "Ustawienia" })`; delete the tests „pasek okna ustawień jest stały…”, „kliknięcie w tło zamyka…” and „zamknięcie panelu woła podaną akcję” (no bar, no backdrop, no X); keep „Esc zamyka ustawienia”.
+
+`src/App.test.tsx` (new): the handlers passed to `api.on*` are captured into an `emit` object; state fixture `idle = { clientConnected: true, phase: "Lobby", view: "now", setupDone: true, demo: true, problem: null }`; tests:
+```tsx
+  it("pasek okna przełącza ekran gry i ustawienia")            // Ustawienia → region visible, status gone; Gra → status back
+  it("zakładki są rozłączne: z ustawień „Historia” pokazuje historię, ponowne kliknięcie aktywnej nic nie robi")
+  // openHistory called once; settings region gone; state event view "history" → History tab has "on";
+  // clicking the active History tab: closeHistory not called, openHistory still once; „Gra” → closeHistory called
+  it("start gry przy otwartych ustawieniach wraca do ekranu gry")  // emit.state(view "now") + emit.now(view with gameId) → region gone
+  it("niezapisana notatka z „Koniec gry” jest zapisywana przy przejściu do ustawień")  // type in a note field, click Ustawienia → saveNote called with the text
+  it("„Ustawienia” z zasobnika otwierają zakładkę ustawień")       // emit.settings() → region visible
+```
+
+- [ ] **Step 2: Run: `npm test -- TopBar Settings App`** — Expected: FAIL (props, role, missing App tests).
+
+- [ ] **Step 3: Implementacja**
+
+`types.ts`: `export type Tab = "game" | "history" | "settings"`. `Icons.tsx`: `IconSwords` (two crossed blades, `viewBox="0 0 24 24"`, stroke 2.2). `TopBar.tsx`: three `button.dqctl.dqtab` („Gra” `IconSwords`, „Historia” `IconHistory`, „Ustawienia” `IconGear` with class `dqgear` and `data-update`), `aria-pressed={tab === …}` and class `on` on the active one, `onClick={() => onTab(…)}`. `App.tsx`: `const [tab, setTab] = useState<"game" | "settings">("game")`; `const active: Tab = tab === "settings" ? "settings" : view === "history" ? "history" : "game"`; `onTab`: `game` → `api.closeHistory()`, `setTab("game")`; `history` → if `active !== "history"` then `api.openHistory()`, `setTab("game")`; `settings` → `setTab("settings")`; the screen shown is `tab === "settings" && view !== "setup" ? "settings" : view` fed into the existing draft-saving `shownView` effect; an effect on `[now, postgame]` compares `gameId`s with the previous ones through a ref and calls `setTab("game")` when a game session appeared or a game just ended; `api.onOpenSettings(() => setTab("settings"))`; `<Settings onClose={() => setTab("game")} …/>` without the overlay. `Settings.tsx`: return `<div className="app settings" role="region" aria-label="Ustawienia"><div className="settings-body">…</div></div>` (no `.dqoverlay`, no `.dqtopbar`). `settings.css`: `.settings { overflow-y: auto; padding: 24px 20px; }`, `.settings > .settings-body { width: min(640px, 100%); margin: 0 auto; }`; remove `.dqoverlay`, `.settings > .dqtopbar…` rules and the window-like `.settings` box (border, shadow, radius).
+
+- [ ] **Step 4: [pełny zestaw]**
+
+- [ ] **Step 5: Commit** — `git add -A && git commit -m "feat: settings as a tab next to Game and History"`
 
 ### Task 11: Sprawdzenie interfejsu na żywo
 
