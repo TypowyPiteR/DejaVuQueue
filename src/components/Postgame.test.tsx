@@ -70,7 +70,7 @@ describe("Postgame", () => {
     expect(screen.getByText("Ty")).toBeInTheDocument();
     expect(screen.getByText("25:00")).toBeInTheDocument();
     expect(screen.getByText("7/4/22")).toBeInTheDocument();
-    expect(screen.getAllByText("Wygrana").length).toBeGreaterThanOrEqual(4);
+    expect(screen.getAllByText("Zwycięstwo").length).toBeGreaterThanOrEqual(4);
     expect(screen.getAllByText("2 mecze")).toHaveLength(2);
     expect(screen.getByText("1 mecz")).toBeInTheDocument();
     expect(screen.getAllByText("📝 1 wcześniejsza")).toHaveLength(2);
@@ -169,7 +169,7 @@ describe("Postgame", () => {
     setup(skeleton);
 
     expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(9);
-    expect(screen.queryByText("Wygrana")).toBeNull();
+    expect(screen.queryByText("Zwycięstwo")).toBeNull();
   });
 
   it("zmiany w polach są zgłaszane nadrzędnemu widokowi", async () => {

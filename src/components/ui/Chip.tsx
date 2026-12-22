@@ -1,4 +1,4 @@
-// Plakietka: SOJUSZNIK / PRZECIWNIK / WYGRANA / PRZEGRANA (wersaliki ustawia styl).
+// Plakietka: SOJUSZNIK / PRZECIWNIK / ZWYCIĘSTWO / PORAŻKA (wersaliki ustawia styl).
 
 export type ChipKind = "with" | "vs" | "win" | "loss";
 
@@ -11,5 +11,5 @@ export function relationChip(isAlly: boolean): { kind: ChipKind; label: string }
 }
 
 export function resultChip(ownerWin: boolean): { kind: ChipKind; label: string } {
-  return ownerWin ? { kind: "win", label: "Wygrana" } : { kind: "loss", label: "Przegrana" };
+  return ownerWin ? { kind: "win", label: "Zwycięstwo" } : { kind: "loss", label: "Porażka" };
 }
