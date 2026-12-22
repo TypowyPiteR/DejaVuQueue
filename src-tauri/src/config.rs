@@ -29,7 +29,8 @@ pub fn data_dir() -> AppResult<PathBuf> {
 
 /// Zapamiętuje katalog z danymi w `HKCU\Software\DejaVuQueue`.
 pub fn set_data_dir(path: &Path) -> AppResult<()> {
-    let (key, _) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).create_subkey(REG_PATH)?;
+    let (key, _) =
+        winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).create_subkey(REG_PATH)?;
     set_data_dir_in(&WinReg(key), path)
 }
 

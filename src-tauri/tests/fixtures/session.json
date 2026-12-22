@@ -1,0 +1,46 @@
+{
+  "phase": "Lobby",
+  "gameData": {
+    "gameId": 3000000006,
+    "gameName": "teambuilder-purchase",
+    "gamePassword": null,
+    "gameType": "MATCHED_GAME",
+    "gameMode": "KIWI",
+    "isCustomGame": false,
+    "mapId": 12,
+    "queue": {
+      "id": 2400,
+      "description": "ARAM: Chaos",
+      "mapId": 12
+    },
+    "playerChampionSelections": [
+      { "id": 1005, "championId": 0, "spell1Id": 0, "spell2Id": 0, "selectedPosition": "", "selectedRole": "" },
+      { "id": 1006, "championId": 0, "spell1Id": 0, "spell2Id": 0, "selectedPosition": "", "selectedRole": "" }
+    ],
+    "teamOne": [
+      { "puuid": "fixture-puuid-4", "summonerId": 1005, "championId": 0, "assignedPosition": "" },
+      { "puuid": "fixture-puuid-12", "summonerId": 1006, "championId": 0, "assignedPosition": "" },
+      { "puuid": "fixture-puuid-13", "summonerId": 1007, "championId": 0, "assignedPosition": "" },
+      { "puuid": "fixture-puuid-14", "summonerId": 1008, "championId": 0, "assignedPosition": "" },
+      { "puuid": "fixture-puuid-15", "summonerId": 1009, "championId": 0, "assignedPosition": "" }
+    ],
+    "teamTwo": [
+      { "puuid": "fixture-puuid-16", "summonerId": 1011, "championId": 0, "assignedPosition": "" },
+      { "puuid": "fixture-puuid-17", "summonerId": 1012, "championId": 0, "assignedPosition": "" },
+      { "puuid": "fixture-puuid-18", "summonerId": 1013, "championId": 0, "assignedPosition": "" },
+      { "puuid": "fixture-puuid-19", "summonerId": 1014, "championId": 0, "assignedPosition": "" },
+      { "puuid": "fixture-puuid-20", "summonerId": 1015, "championId": 0, "assignedPosition": "" }
+    ]
+  },
+  "map": {
+    "id": 12,
+    "gameMode": "KIWI",
+    "gameMutators": ["mapskin_map12_bloom"],
+    "isRGM": true
+  },
+  "queueTimerActive": false,
+  "readyForMatchmaking": false,
+  "readyCheck": null,
+  "relationshipProgressDelta": null,
+  "revertLegacyGame": null
+}

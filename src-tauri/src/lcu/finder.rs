@@ -33,7 +33,11 @@ impl fmt::Debug for Credentials {
 /// Czyta port i token z linii poleceń klienta; `None`, gdy czegoś brakuje.
 pub fn parse_credentials(cmdline: &str) -> Option<Credentials> {
     let port: u16 = APP_PORT.captures(cmdline)?.get(1)?.as_str().parse().ok()?;
-    let token = REMOTING_TOKEN.captures(cmdline)?.get(1)?.as_str().to_string();
+    let token = REMOTING_TOKEN
+        .captures(cmdline)?
+        .get(1)?
+        .as_str()
+        .to_string();
     (port != 0).then_some(Credentials { port, token })
 }
 
@@ -43,21 +47,18 @@ pub fn find_client() -> Option<Credentials> {
         .with_processes(ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always));
     let system = System::new_with_specifics(kinds).ok()?;
 
-    system
-        .processes()
-        .values()
-        .find_map(|process| {
-            if !process.name().eq_ignore_ascii_case(CLIENT_EXE) {
-                return None;
-            }
-            let cmdline = process
-                .cmd()
-                .iter()
-                .map(|arg| arg.to_string_lossy())
-                .collect::<Vec<_>>()
-                .join(" ");
-            parse_credentials(&cmdline)
-        })
+    system.processes().values().find_map(|process| {
+        if !process.name().eq_ignore_ascii_case(CLIENT_EXE) {
+            return None;
+        }
+        let cmdline = process
+            .cmd()
+            .iter()
+            .map(|arg| arg.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ");
+        parse_credentials(&cmdline)
+    })
 }
 
 #[cfg(test)]
