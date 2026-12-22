@@ -204,16 +204,17 @@ export function Postgame({
           onChange={(event) => setDraft(player.puuid, event.target.value)}
           onKeyDown={handleKeys(player, index)}
         />
-        {value.trim() !== "" && (
-          <>
-            <IconButton label="Zapisz" kind="btn" onClick={() => void commit(player.puuid, value)}>
-              <IconCheck />
-            </IconButton>
-            <IconButton label="Usuń" kind="btn danger" onClick={() => void trash(player)}>
-              <IconTrash />
-            </IconButton>
-          </>
-        )}
+        <IconButton
+          label="Zapisz"
+          kind="btn"
+          disabled={value.trim() === ""}
+          onClick={() => void commit(player.puuid, value)}
+        >
+          <IconCheck />
+        </IconButton>
+        <IconButton label="Usuń" kind="btn danger" onClick={() => void trash(player)}>
+          <IconTrash />
+        </IconButton>
       </div>,
     );
   };

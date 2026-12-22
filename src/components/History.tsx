@@ -5,14 +5,21 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import { api } from "../api";
-import { formatAgo, formatKda, formatMatches, formatNotes, formatPlayers } from "../lib/format";
+import {
+  formatAgo,
+  formatDuration,
+  formatKda,
+  formatMatches,
+  formatNotes,
+  formatPlayers,
+} from "../lib/format";
 import type { MatchDraft } from "../lib/notes";
 import { playerName } from "../lib/players";
 import { decimal } from "../lib/stats";
 import type { NoteRecord, PlayerListRow, PlayerMatch, PlayerPage } from "../types";
 import { MatchDetail } from "./MatchDetail";
 import { Chip, relationChip, resultChip } from "./ui/Chip";
-import { IconCheck, IconEdit, IconPlus, IconSearch, IconTrash } from "./ui/Icons";
+import { IconCheck, IconChevron, IconEdit, IconPlus, IconSearch, IconTrash } from "./ui/Icons";
 import { IconButton } from "./ui/IconButton";
 import { Portrait } from "./ui/Portrait";
 
@@ -293,16 +300,17 @@ function PlayerPanel({
             onChange={(event) => openField(gameId, event.target.value)}
             onKeyDown={handleKeys(gameId)}
           />
-          {draft.trim() !== "" && (
-            <>
-              <IconButton label="Zapisz" kind="btn" onClick={() => void commit(gameId, draft)}>
-                <IconCheck />
-              </IconButton>
-              <IconButton label="Usuń" kind="btn danger" onClick={() => void trash(gameId)}>
-                <IconTrash />
-              </IconButton>
-            </>
-          )}
+          <IconButton
+            label="Zapisz"
+            kind="btn"
+            disabled={draft.trim() === ""}
+            onClick={() => void commit(gameId, draft)}
+          >
+            <IconCheck />
+          </IconButton>
+          <IconButton label="Usuń" kind="btn danger" onClick={() => void trash(gameId)}>
+            <IconTrash />
+          </IconButton>
         </div>,
       );
     }
@@ -329,15 +337,24 @@ function PlayerPanel({
     const isOpen = open.has(line.gameId);
     const relation = relationChip(line.isAlly);
     const result = line.statsFetched ? resultChip(line.ownerWin) : null;
+    // Tryb z czasem meczu w jednym tekście: „ARAM: Chaos (20:00)”; szkielet nie ma czasu.
+    const queue =
+      line.durationS === null ? line.queueName : `${line.queueName} (${formatDuration(line.durationS)})`;
     const row = (
       <>
         <span className="chev" aria-hidden="true">
-          ›
+          <IconChevron />
         </span>
         <span className="m-when">{formatAgo(line.createdAtMs)}</span>
-        <span className="m-queue">{line.queueName}</span>
-        <Chip kind={relation.kind}>{relation.label}</Chip>
-        {result ? <Chip kind={result.kind}>{result.label}</Chip> : <span className="m-none">—</span>}
+        <span className="m-queue" title={queue}>
+          {queue}
+        </span>
+        <span className="m-rel">
+          <Chip kind={relation.kind}>{relation.label}</Chip>
+        </span>
+        <span className="m-res">
+          {result ? <Chip kind={result.kind}>{result.label}</Chip> : <span className="m-none">—</span>}
+        </span>
         <span className="m-kda">
           {line.statsFetched ? (
             <>
@@ -404,9 +421,6 @@ function PlayerPanel({
               ))}
             </span>
           )}
-          <span className="pfchip" data-tip="Czas od pierwszego wspólnego meczu">
-            Pierwszy mecz {formatAgo(page.player.firstSeenMs)}
-          </span>
           <span className="pfchip" data-tip="Liczba twoich notatek o tym graczu">
             📝 {formatNotes(notesCount)}
           </span>
