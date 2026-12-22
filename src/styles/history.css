@@ -344,8 +344,9 @@
   transition: background-color 0.15s ease;
 }
 
+/* Ledwo widoczny krok od tła pola (#13202f) [zgłoszenie 5, pkt 13] */
 .history .cell:hover {
-  background: #172534;
+  background: #152332;
 }
 
 .history .val {
