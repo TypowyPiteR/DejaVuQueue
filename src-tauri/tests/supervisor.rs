@@ -1,0 +1,441 @@
+//! Supervisor — pętla pracy aplikacji — na serwerze udającym klienta League i bazie w pamięci.
+
+#[path = "mock_lcu.rs"]
+mod mock_lcu;
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use dejavu_queue_lib::db::matches::{get_match, has_match};
+use dejavu_queue_lib::db::{Db, open_in_memory};
+use dejavu_queue_lib::flow::supervisor::{Emitter, Supervisor, Timing};
+use dejavu_queue_lib::lcu::finder::Credentials;
+use dejavu_queue_lib::lcu::ws::ReconnectPolicy;
+use dejavu_queue_lib::model::MatchRecord;
+use mock_lcu::MockLcu;
+use serde_json::{Value, json};
+
+const PHASE_PATH: &str = "/lol-gameflow/v1/gameflow-phase";
+const SESSION_PATH: &str = "/lol-gameflow/v1/session";
+const ME_PATH: &str = "/lol-summoner/v1/current-summoner";
+const FULL_MATCH_PATH: &str = "/lol-match-history/v1/games/2";
+
+/// Właściciel w próbkach testowych.
+const ME: &str = "fixture-puuid-4";
+/// Mecz z próbek — dla aplikacji „stary”.
+const OLD_GAME: i64 = 3_000_000_006;
+const NEW_GAME: i64 = 2;
+
+fn fixture(name: &str) -> Vec<u8> {
+    std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join(name),
+    )
+    .expect(name)
+}
+
+/// Sesja nowego meczu (nr 2) w danej fazie — te same drużyny co w próbce.
+fn new_game_session(phase: &str) -> Vec<u8> {
+    let mut session: Value = serde_json::from_slice(&fixture("session.json")).unwrap();
+    session["phase"] = json!(phase);
+    session["gameData"]["gameId"] = json!(NEW_GAME);
+    serde_json::to_vec(&session).unwrap()
+}
+
+/// Pełny mecz ze próbki podpisany jako mecz `game_id`.
+fn full_match_for(game_id: i64) -> Vec<u8> {
+    let mut full: Value = serde_json::from_slice(&fixture("full-match.json")).unwrap();
+    full["gameId"] = json!(game_id);
+    serde_json::to_vec(&full).unwrap()
+}
+
+/// Nazwy dziewięciu pozostałych graczy z próbeki sesji (identyfikatory 1006–1009 i 1011–1015).
+fn name_routes() -> Vec<(String, Vec<u8>)> {
+    let players = [
+        (1006, 12),
+        (1007, 13),
+        (1008, 14),
+        (1009, 15),
+        (1011, 16),
+        (1012, 17),
+        (1013, 18),
+        (1014, 19),
+        (1015, 20),
+    ];
+    players
+        .iter()
+        .enumerate()
+        .map(|(index, (summoner_id, puuid))| {
+            (
+                format!("/lol-summoner/v1/summoners/{summoner_id}"),
+                format!(
+                    r#"{{"puuid":"fixture-puuid-{puuid}","gameName":"Gracz{index}","tagLine":"EUNE"}}"#
+                )
+                .into_bytes(),
+            )
+        })
+        .collect()
+}
+
+fn base_routes() -> Vec<(String, Vec<u8>)> {
+    let mut routes = name_routes();
+    routes.push((ME_PATH.to_string(), fixture("current-summoner.json")));
+    // Stare lobby: sesja nadal wskazuje poprzedni mecz.
+    routes.push((SESSION_PATH.to_string(), fixture("session.json")));
+    routes
+}
+
+#[derive(Clone, Default)]
+struct Collector(Arc<Mutex<Vec<(String, String)>>>);
+
+impl Emitter for Collector {
+    fn emit(&self, event: &'static str, payload: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .push((event.to_string(), payload.to_string()));
+    }
+}
+
+impl Collector {
+    fn count(&self, event: &str) -> usize {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| name == event)
+            .count()
+    }
+
+    /// Zdarzenia `event` spełniające warunek, w kolejności nadejścia.
+    fn matching(&self, event: &str, ok: &dyn Fn(&Value) -> bool) -> Vec<Value> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| name == event)
+            .map(|(_, payload)| serde_json::from_str::<Value>(payload).unwrap_or(Value::Null))
+            .filter(|value| ok(value))
+            .collect()
+    }
+
+    /// Czeka (w czasie rzeczywistym) na `from + 1`-sze pasujące zdarzenie `event`.
+    async fn wait(&self, event: &str, from: usize, ok: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            if let Some(value) = self.matching(event, &ok).into_iter().nth(from) {
+                return value;
+            }
+            let seen = self
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>();
+            assert!(
+                Instant::now() < deadline,
+                "brak zdarzenia „{event}” w 8 s; zebrane: {seen:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn first(&self, event: &str, ok: impl Fn(&Value) -> bool) -> Value {
+        self.wait(event, 0, ok).await
+    }
+}
+
+struct Harness {
+    mock: MockLcu,
+    creds: Arc<Mutex<Option<Credentials>>>,
+    events: Collector,
+    db: Arc<Db>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+fn timing() -> Timing {
+    Timing {
+        tick: Duration::from_millis(40),
+        session_reload: Duration::from_millis(10),
+        stats_delays: vec![Duration::from_millis(30); 40],
+        reconnect: ReconnectPolicy {
+            initial: Duration::from_millis(5),
+            max: Duration::from_millis(20),
+            max_failures: 2,
+        },
+    }
+}
+
+async fn start(websocket: bool) -> Harness {
+    let mock = MockLcu::start(base_routes()).await;
+    mock.set_phase("Lobby").await;
+    let creds = Arc::new(Mutex::new(Some(Credentials {
+        port: mock.port,
+        token: mock.token.clone(),
+    })));
+    let db = Arc::new(open_in_memory().unwrap());
+    let events = Collector::default();
+    let supervisor = Supervisor::new(db.clone(), Arc::new(events.clone()))
+        .with_timing(timing())
+        .with_websocket(websocket);
+    let source = creds.clone();
+    let task = tokio::spawn(supervisor.run(Arc::new(move || source.lock().unwrap().clone())));
+
+    let harness = Harness {
+        mock,
+        creds,
+        events,
+        db,
+        task,
+    };
+    harness
+        .events
+        .first("app-state", |state| state["clientConnected"] == json!(true))
+        .await;
+    harness
+}
+
+/// Doprowadza aplikację do ekranu „Koniec gry” nowego meczu (bez pełnego meczu na serwerze).
+async fn reach_postgame(harness: &Harness) {
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+    harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("GameStart"))
+        .await;
+    harness.mock.set_phase("GameStart").await;
+    harness.mock.set_phase("EndOfGame").await;
+    harness
+        .events
+        .first("app-state", |state| state["view"] == "postgame")
+        .await;
+}
+
+/// Czeka (w czasie rzeczywistym), aż mecz `game_id` w bazie spełni warunek.
+async fn wait_saved(db: &Db, game_id: i64, ok: impl Fn(&MatchRecord) -> bool) -> MatchRecord {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let found = db
+            .lock()
+            .ok()
+            .and_then(|conn| get_match(&conn, game_id).ok().flatten())
+            .filter(|record| ok(record));
+        if let Some(record) = found {
+            return record;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "mecze {game_id} nie zapisany w 8 s"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn saved(db: &Db, game_id: i64) -> Option<MatchRecord> {
+    db.lock()
+        .ok()
+        .and_then(|conn| get_match(&conn, game_id).ok().flatten())
+}
+
+#[tokio::test]
+async fn champ_select_new_game_emits_now_with_nine_players() {
+    let harness = start(true).await;
+
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+
+    let now = harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+
+    assert_eq!(now["queueName"], "ARAM: Chaos");
+    assert_eq!(now["me"]["puuid"], ME);
+    assert_eq!(now["me"]["gameName"], "fixture-name-3");
+    let allies = now["allies"].as_array().expect("sojusznicy");
+    let enemies = now["enemies"].as_array().expect("przeciwnicy");
+    assert_eq!((allies.len(), enemies.len()), (4, 5));
+    assert!(allies.iter().all(|player| player["isAlly"] == json!(true)));
+    assert!(
+        enemies
+            .iter()
+            .all(|player| player["isAlly"] == json!(false))
+    );
+    // Nazwy dociągnięte od klienta dla każdego z dziewięciu graczy.
+    assert_eq!(allies[0]["gameName"], "Gracz0");
+    assert_eq!(enemies[4]["gameName"], "Gracz8");
+    assert!(
+        allies
+            .iter()
+            .chain(enemies)
+            .all(|player| player["summary"].is_null())
+    );
+
+    let state = harness
+        .events
+        .first("app-state", |state| {
+            state["view"] == "now" && state["phase"] == "ChampSelect"
+        })
+        .await;
+    assert_eq!(state["clientConnected"], json!(true));
+    assert_eq!(state["phase"], "ChampSelect");
+    assert_eq!(harness.events.count("show-window"), 1);
+    let skeleton = saved(&harness.db, NEW_GAME).expect("szkielet");
+    assert_eq!(skeleton.players.len(), 10);
+    assert!(!skeleton.stats_fetched);
+    harness.task.abort();
+}
+
+#[tokio::test]
+async fn lobby_with_previous_game_does_not_emit_now_for_old_game() {
+    let harness = start(true).await;
+
+    // Klient wchodzi do wyboru postaci, a sesja jeszcze wskazuje poprzedni mecz (faza „Lobby”).
+    harness.mock.set_phase("ChampSelect").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    assert_eq!(harness.events.count("now"), 0);
+    assert_eq!(harness.events.count("show-window"), 0);
+    let shown = harness
+        .events
+        .matching("app-state", &|state| state["view"] != "now");
+    assert!(
+        shown.is_empty(),
+        "ekran nie powinien się zmienić: {shown:?}"
+    );
+    assert!(!has_match(&harness.db.lock().unwrap(), OLD_GAME).unwrap());
+
+    // Dopiero sesja z nowym identyfikatorem meczu pokazuje „Teraz”.
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    let now = harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+    assert_eq!(now["gameId"], json!(NEW_GAME));
+    harness.task.abort();
+}
+
+#[tokio::test]
+async fn client_disappearing_mid_stats_poll_does_not_panic_and_reconnects() {
+    let harness = start(true).await;
+    reach_postgame(&harness).await;
+    let port = harness.mock.port;
+    let token = harness.mock.token.clone();
+
+    // Klient znika w trakcie odpytywania o statystyki.
+    harness.mock.stop().await;
+    *harness.creds.lock().unwrap() = None;
+    harness
+        .events
+        .first("app-state", |state| {
+            state["clientConnected"] == json!(false)
+        })
+        .await;
+
+    // Klient wraca na tym samym porcie — tym razem z pełnym meczem.
+    let mut routes = base_routes();
+    routes.push((FULL_MATCH_PATH.to_string(), full_match_for(NEW_GAME)));
+    let restarted = MockLcu::start_on(port, routes).await;
+    restarted.set_phase("EndOfGame").await;
+    *harness.creds.lock().unwrap() = Some(Credentials { port, token });
+
+    let connected_so_far = harness
+        .events
+        .matching("app-state", &|state| {
+            state["clientConnected"] == json!(true)
+        })
+        .len();
+    harness
+        .events
+        .wait("app-state", connected_so_far, |state| {
+            state["clientConnected"] == json!(true)
+        })
+        .await;
+
+    // Wznowione pytania zapisują statystyki dokładnie raz.
+    let record = wait_saved(&harness.db, NEW_GAME, |record| record.stats_fetched).await;
+    assert_eq!(record.players.len(), 10);
+    assert_eq!(record.owner_win, Some(false));
+    assert!(!harness.task.is_finished(), "supervisor musi dalej działać");
+    harness.task.abort();
+}
+
+#[tokio::test]
+async fn stats_arriving_later_are_saved_exactly_once() {
+    let harness = start(true).await;
+    reach_postgame(&harness).await;
+
+    // Kilka nieudanych prób (404), dopiero potem pełny mecz.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(harness.mock.hit_count(FULL_MATCH_PATH) >= 2);
+    assert!(saved(&harness.db, NEW_GAME).is_some_and(|record| !record.stats_fetched));
+    harness
+        .mock
+        .set(FULL_MATCH_PATH, full_match_for(NEW_GAME))
+        .await;
+
+    let record = wait_saved(&harness.db, NEW_GAME, |record| record.stats_fetched).await;
+    assert_eq!(record.players.len(), 10);
+    assert!(record.players.iter().any(|player| player.kills == Some(17)));
+
+    // Po sukcesie nikt już nie pyta o ten mecz.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let after_success = harness.mock.hit_count(FULL_MATCH_PATH);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(harness.mock.hit_count(FULL_MATCH_PATH), after_success);
+    assert_eq!(
+        saved(&harness.db, NEW_GAME),
+        Some(record),
+        "zapis nie zmienia się ponownie"
+    );
+    harness.task.abort();
+}
+
+#[tokio::test]
+async fn polling_mode_detects_phase_change_without_websocket() {
+    let harness = start(false).await;
+    // Pierwszy odczyt fazy („Lobby”) musi się odbyć, zanim zmienimy fazę na serwerze.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while harness.mock.hit_count(PHASE_PATH) < 1 {
+        assert!(Instant::now() < deadline, "brak pierwszego odczytu fazy");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let initial = harness
+        .events
+        .matching("app-state", &|state| state["phase"] == "Lobby");
+    assert_eq!(initial.len(), 1, "stan po pierwszym odczycie: {initial:?}");
+
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+
+    let now = harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+
+    assert_eq!(now["enemies"].as_array().unwrap().len(), 5);
+    // Faza czytana odpytywaniem, a nie gniazdem zdarzeń.
+    assert!(harness.mock.hit_count(PHASE_PATH) >= 2);
+    assert!(has_match(&harness.db.lock().unwrap(), NEW_GAME).unwrap());
+    harness.task.abort();
+}

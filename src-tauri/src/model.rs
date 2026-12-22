@@ -150,6 +150,41 @@ pub struct PlayerPage {
     pub matches: Vec<PlayerMatch>,
 }
 
+/// Stan aplikacji wysyłany do interfejsu przy każdej zmianie.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppState {
+    pub client_connected: bool,
+    pub phase: Option<String>,
+    pub view: crate::flow::state::View,
+    pub setup_done: bool,
+}
+
+/// Ekran „Teraz”: bieżący mecz i wspólne historie z każdym graczem (bez bieżącego meczu).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NowView {
+    pub game_id: i64,
+    pub queue_name: String,
+    pub me: NowPlayer,
+    pub allies: Vec<NowPlayer>,
+    pub enemies: Vec<NowPlayer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NowPlayer {
+    pub puuid: String,
+    pub game_name: String,
+    pub tag_line: String,
+    pub champion_id: i64,
+    pub is_ally: bool,
+    /// `None`, gdy nie było jeszcze wspólnego meczu ze statystykami.
+    pub summary: Option<Summary>,
+    pub last_match: Option<MatchLine>,
+    pub latest_note: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

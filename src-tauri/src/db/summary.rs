@@ -1,16 +1,28 @@
 //! Podsumowanie wspólnych meczów z graczem — liczone wyłącznie z meczów ze statystykami.
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::AppResult;
 use crate::model::{ChampionCount, Summary};
 
 /// Wspólne mecze konta z graczem — tylko mecze ze statystykami; brak takiego gracza daje puste podsumowanie.
 pub fn summary(conn: &Connection, account_puuid: &str, puuid: &str) -> AppResult<Summary> {
+    summary_excluding(conn, account_puuid, puuid, None)
+}
+
+/// Jak [`summary`], ale bez meczu `exclude_game_id` — dla ekranu „Teraz”, gdzie bieżący mecz
+/// nie może liczyć się do wspólnej historii.
+pub fn summary_excluding(
+    conn: &Connection,
+    account_puuid: &str,
+    puuid: &str,
+    exclude_game_id: Option<i64>,
+) -> AppResult<Summary> {
     let scope = r#"
         FROM match_player mp
         JOIN "match" m ON m.game_id = mp.game_id
-        WHERE m.account_puuid = ?1 AND mp.puuid = ?2 AND m.stats_fetched = 1"#;
+        WHERE m.account_puuid = ?1 AND mp.puuid = ?2 AND m.stats_fetched = 1
+          AND (?3 IS NULL OR m.game_id != ?3)"#;
 
     let totals = conn.query_row(
         &format!(
@@ -25,7 +37,7 @@ pub fn summary(conn: &Connection, account_puuid: &str, puuid: &str) -> AppResult
             {scope}
             "#
         ),
-        params![account_puuid, puuid],
+        params![account_puuid, puuid, exclude_game_id],
         |row| {
             let kda: [Option<f64>; 3] = [row.get(5)?, row.get(6)?, row.get(7)?];
             let avg_kda = kda[0].map(|kills| {
@@ -56,7 +68,7 @@ pub fn summary(conn: &Connection, account_puuid: &str, puuid: &str) -> AppResult
             ORDER BY played DESC, mp.champion_id
             "#
         ))?
-        .query_map(params![account_puuid, puuid], |row| {
+        .query_map(params![account_puuid, puuid, exclude_game_id], |row| {
             Ok(ChampionCount {
                 champion_id: row.get(0)?,
                 count: row.get(1)?,
@@ -83,6 +95,18 @@ pub fn summary(conn: &Connection, account_puuid: &str, puuid: &str) -> AppResult
         champions,
         notes_count,
     })
+}
+
+/// Treść ostatniej notatki o graczu (z dowolnego meczu).
+pub fn latest_note(conn: &Connection, puuid: &str) -> AppResult<Option<String>> {
+    let note = conn
+        .query_row(
+            "SELECT text FROM note WHERE puuid = ?1 ORDER BY updated_at_ms DESC, id DESC LIMIT 1",
+            [puuid],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(note)
 }
 
 #[cfg(test)]

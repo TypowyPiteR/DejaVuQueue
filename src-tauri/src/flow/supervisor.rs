@@ -1,0 +1,526 @@
+//! Pętla pracy aplikacji: odnajduje klienta League, śledzi fazę gry i sesję,
+//! wykonuje efekty automatu stanów i wysyła zdarzenia do interfejsu.
+//! Wszystkie żądania do klienta są tylko do odczytu.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::task::JoinHandle;
+use tokio::time::{self, MissedTickBehavior};
+
+use crate::db::Db;
+use crate::db::matches::{delete_match, get_match, upsert_full, upsert_skeleton};
+use crate::error::{AppError, AppResult, LcuError};
+use crate::lcu::finder::Credentials;
+use crate::lcu::http::LcuClient;
+use crate::lcu::raw::{CurrentSummoner, FullMatch, Summoner};
+use crate::lcu::ws::{EventStream, LcuEvent, ReconnectPolicy, WS_PHASE_EVENTS};
+use crate::matches::{merge_full_match, skeleton_from_session};
+use crate::model::{AppState, MatchRecord};
+
+use super::now::build_now;
+use super::state::{Effect, Input, Machine, View, is_in_game_phase};
+
+/// Wysyła zdarzenie do interfejsu; `payload` to JSON.
+pub trait Emitter {
+    fn emit(&self, event: &'static str, payload: &str);
+}
+
+/// Odstępy pętli; wartości produkcyjne w [`Timing::default`], testy podają milisekundy.
+#[derive(Debug, Clone)]
+pub struct Timing {
+    /// Odstęp między sprawdzeniami, czy klient działa, i między odpytaniami fazy bez WebSocketu.
+    pub tick: Duration,
+    /// Najmniejszy odstęp między dwoma odczytami sesji tego samego meczu.
+    pub session_reload: Duration,
+    /// Odstępy przed kolejnymi pytaniami o pełny mecz.
+    pub stats_delays: Vec<Duration>,
+    /// Polityka ponownych połączeń gniazda zdarzeń.
+    pub reconnect: ReconnectPolicy,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        let minute = Duration::from_secs(60);
+        let mut stats_delays = vec![minute / 12, minute / 6, minute / 3, minute * 2 / 3];
+        while stats_delays.iter().sum::<Duration>() < minute * 10 {
+            stats_delays.push(minute);
+        }
+        Self {
+            tick: minute / 12,
+            session_reload: Duration::from_secs(2),
+            stats_delays,
+            reconnect: ReconnectPolicy::default(),
+        }
+    }
+}
+
+/// Kanał, którym komendy interfejsu podają automatu wejścia (np. otwarcie „Historia”).
+pub type InputSender = UnboundedSender<Input>;
+
+pub struct Supervisor {
+    db: Arc<Db>,
+    emitter: Arc<dyn Emitter + Send + Sync>,
+    timing: Timing,
+    websocket: bool,
+    setup_done: bool,
+    input: UnboundedSender<Input>,
+    receiver: UnboundedReceiver<Input>,
+}
+
+/// Stan żyjący między krokami automatu (poza samym automatem).
+struct Live {
+    machine: Machine,
+    connected: bool,
+    creds: Option<Credentials>,
+    lcu: Option<Arc<LcuClient>>,
+    account: Option<CurrentSummoner>,
+    /// Poznane nazwy graczy bieżącego meczu (klucz: `puuid`) i gracze, których nie udało się pobrać.
+    names: HashMap<String, Summoner>,
+    names_game: Option<i64>,
+    name_misses: HashSet<String>,
+    /// Szkielety czekające na wykonanie efektu `SaveSkeleton`.
+    skeletons: HashMap<i64, MatchRecord>,
+    pending_session: bool,
+    last_session_load: Option<Instant>,
+    stats_tasks: Vec<StatsTask>,
+}
+
+struct StatsTask {
+    game_id: i64,
+    handle: JoinHandle<()>,
+}
+
+impl Live {
+    fn new(setup_done: bool) -> Self {
+        Self {
+            machine: Machine::new(setup_done),
+            connected: false,
+            creds: None,
+            lcu: None,
+            account: None,
+            names: HashMap::new(),
+            names_game: None,
+            name_misses: HashSet::new(),
+            skeletons: HashMap::new(),
+            pending_session: false,
+            last_session_load: None,
+            stats_tasks: Vec::new(),
+        }
+    }
+}
+
+impl Supervisor {
+    pub fn new(db: Arc<Db>, emitter: Arc<dyn Emitter + Send + Sync>) -> Self {
+        let (input, receiver) = unbounded_channel();
+        Self {
+            db,
+            emitter,
+            timing: Timing::default(),
+            websocket: WS_PHASE_EVENTS,
+            setup_done: true,
+            input,
+            receiver,
+        }
+    }
+
+    pub fn with_timing(mut self, timing: Timing) -> Self {
+        self.timing = timing;
+        self
+    }
+
+    /// `false` wymusza odpytywanie fazy zamiast gniazda zdarzeń.
+    pub fn with_websocket(mut self, enabled: bool) -> Self {
+        self.websocket = enabled;
+        self
+    }
+
+    pub fn with_setup_done(mut self, done: bool) -> Self {
+        self.setup_done = done;
+        self
+    }
+
+    /// Uchwyt do podawania wejść automatu z komend interfejsu.
+    pub fn input(&self) -> InputSender {
+        self.input.clone()
+    }
+
+    /// Działa bez końca: `creds_source` mówi, czy klient League działa i jakie ma poświadczenia.
+    pub async fn run(mut self, creds_source: Arc<dyn Fn() -> Option<Credentials> + Send + Sync>) {
+        let (discarded, spare) = unbounded_channel();
+        let mut receiver = std::mem::replace(&mut self.receiver, spare);
+        drop(discarded);
+        let mut live = Live::new(self.setup_done);
+        let mut tick = time::interval(self.timing.tick);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+        loop {
+            let Some(creds) = creds_source() else {
+                if live.connected {
+                    live.connected = false;
+                    self.apply(&mut live, Input::ClientGone).await;
+                }
+                self.idle(&mut receiver, &mut live, tick.tick()).await;
+                continue;
+            };
+            let Ok(lcu) = LcuClient::new(&creds).map(Arc::new) else {
+                self.idle(&mut receiver, &mut live, tick.tick()).await;
+                continue;
+            };
+            let mut stream = match self.websocket {
+                true => EventStream::connect_with_policy(&creds, self.timing.reconnect)
+                    .await
+                    .ok(),
+                false => None,
+            };
+            let polling = stream.is_none();
+
+            live.connected = true;
+            live.creds = Some(creds);
+            live.lcu = Some(lcu.clone());
+            live.account = None;
+            self.apply(&mut live, Input::Connected).await;
+            // Faza może nie wywołać żadnego efektu (np. „Lobby”), a interfejs ma ją znać od razu.
+            if let Ok(phase) = lcu.phase().await {
+                self.apply(&mut live, Input::Phase(phase)).await;
+                self.emit_state(&live);
+            }
+
+            loop {
+                tokio::select! {
+                    input = receiver.recv() => {
+                        let Some(input) = input else { return };
+                        self.apply(&mut live, input).await;
+                    }
+                    event = next_event(stream.as_mut()), if stream.is_some() => {
+                        match event {
+                            Some(LcuEvent::PhaseChanged(phase)) => {
+                                self.apply(&mut live, Input::Phase(phase)).await;
+                            }
+                            _ => break,
+                        }
+                    }
+                    _ = tick.tick() => {
+                        if creds_source().is_none() {
+                            break;
+                        }
+                        if polling {
+                            match lcu.phase().await {
+                                Ok(phase) => {
+                                    let before = live.machine.phase().map(str::to_string);
+                                    self.apply(&mut live, Input::Phase(phase)).await;
+                                    if live.machine.phase() != before.as_deref() {
+                                        self.emit_state(&live);
+                                    }
+                                }
+                                Err(error) if client_gone(&error) => break,
+                                Err(_) => {}
+                            }
+                        }
+                        if live.pending_session {
+                            live.pending_session = false;
+                            live.last_session_load = Some(Instant::now());
+                            self.load_session(&mut live).await;
+                        }
+                    }
+                }
+            }
+
+            if live.connected {
+                live.connected = false;
+                self.apply(&mut live, Input::ClientGone).await;
+            }
+            live.lcu = None;
+            self.idle(&mut receiver, &mut live, tick.tick()).await;
+        }
+    }
+
+    /// Czeka jeden tick, obsłużąc w tym czasie wejścia automatu.
+    async fn idle(
+        &self,
+        receiver: &mut UnboundedReceiver<Input>,
+        live: &mut Live,
+        duration: impl std::future::Future,
+    ) {
+        tokio::select! {
+            input = receiver.recv() => {
+                if let Some(input) = input {
+                    self.apply(live, input).await;
+                }
+            }
+            _ = duration => {}
+        }
+    }
+
+    /// Podaje wejście automatu i wykonuje jego efekty po kolei.
+    async fn apply(&self, live: &mut Live, input: Input) {
+        for effect in live.machine.step(input) {
+            self.perform(live, effect).await;
+        }
+    }
+
+    async fn perform(&self, live: &mut Live, effect: Effect) {
+        match effect {
+            Effect::ShowView(view) => {
+                self.emit_state(live);
+                if view == View::Now {
+                    self.emit_now(live);
+                }
+            }
+            Effect::EmitState => {
+                self.emit_state(live);
+                match live.machine.view() {
+                    View::Now => self.emit_now(live),
+                    View::Postgame => {} // ekran „Koniec gry” — zadanie 12
+                    View::Setup | View::History => {}
+                }
+            }
+            Effect::ShowWindow => self.emitter.emit("show-window", "{}"),
+            Effect::SaveSkeleton(game_id) => {
+                if let Some(record) = live.skeletons.remove(&game_id) {
+                    let saved = self
+                        .db
+                        .lock()
+                        .and_then(|conn| upsert_skeleton(&conn, &record));
+                    match saved {
+                        Ok(()) => {
+                            let _ = self.input.send(Input::SkeletonSaved(game_id));
+                        }
+                        Err(error) => self.emitter.emit("error", &json(&error.to_string())),
+                    }
+                }
+            }
+            Effect::LoadSession => {
+                let due = live
+                    .last_session_load
+                    .is_none_or(|at| at.elapsed() >= self.timing.session_reload);
+                if due {
+                    live.last_session_load = Some(Instant::now());
+                    self.load_session(live).await;
+                } else {
+                    live.pending_session = true;
+                }
+            }
+            Effect::StartStats(game_id) => self.start_stats(live, game_id),
+            Effect::StopStats => {
+                for task in live.stats_tasks.drain(..) {
+                    task.handle.abort();
+                }
+            }
+            // Uzupełnianie braków — zadanie 16.
+            Effect::StartBackfill => {}
+        }
+    }
+
+    /// Czyta sesję, poznaje nazwy graczy i podaje sesję automatu.
+    async fn load_session(&self, live: &mut Live) {
+        let Some(lcu) = live.lcu.clone() else {
+            return;
+        };
+        let Ok(session) = lcu.session().await else {
+            return;
+        };
+        let game_id = session.game_data.game_id;
+
+        // Stare lobby może wskazywać poprzedni mecz — jeśli ma już statystyki, to nie jest nowy mecz.
+        let finished = self
+            .db
+            .lock()
+            .ok()
+            .and_then(|conn| get_match(&conn, game_id).ok().flatten())
+            .is_some_and(|record| record.stats_fetched);
+        if finished && live.machine.current_game() != Some(game_id) {
+            live.pending_session = true;
+            return;
+        }
+        // Klient nie zdążył jeszcze zaktualizować sesji — spróbuj przy następnym tyknięciu.
+        if !is_in_game_phase(&session.phase) {
+            live.pending_session = true;
+            return;
+        }
+
+        if live.names_game != Some(game_id) {
+            live.names.clear();
+            live.name_misses.clear();
+            live.names_game = Some(game_id);
+        }
+        if live.account.is_none() {
+            live.account = lcu.current_summoner().await.ok();
+        }
+        let Some(account) = live.account.clone() else {
+            return;
+        };
+        let members = session
+            .game_data
+            .team_one
+            .iter()
+            .chain(&session.game_data.team_two)
+            .filter(|member| !member.puuid.is_empty() && member.puuid != account.puuid);
+        for member in members {
+            if live.names.contains_key(&member.puuid) || live.name_misses.contains(&member.puuid) {
+                continue;
+            }
+            match lcu.summoner(member.summoner_id).await {
+                Ok(summoner) => {
+                    live.names.insert(member.puuid.clone(), summoner);
+                }
+                Err(_) => {
+                    live.name_misses.insert(member.puuid.clone());
+                }
+            }
+        }
+
+        if let Some(record) = skeleton_from_session(&session, &account, &live.names) {
+            live.skeletons.insert(record.game_id, record);
+        }
+        let _ = self.input.send(Input::Session(Box::new(session)));
+    }
+
+    /// Uruchamia odpytywanie o pełny mecz; poprzednie pytania o ten mecz są zapominane.
+    fn start_stats(&self, live: &mut Live, game_id: i64) {
+        live.stats_tasks
+            .retain(|task| task.game_id != game_id && !task.handle.is_finished());
+        let Some(lcu) = live
+            .creds
+            .as_ref()
+            .and_then(|creds| LcuClient::new(creds).ok())
+        else {
+            return;
+        };
+        let db = self.db.clone();
+        let emitter = self.emitter.clone();
+        let input = self.input.clone();
+        let delays = self.timing.stats_delays.clone();
+        let handle = tokio::spawn(async move {
+            let saved = wait_for_stats_with(&lcu, &db, game_id, emitter.as_ref(), &delays).await;
+            let done = if saved {
+                Input::FullMatchSaved(game_id)
+            } else {
+                Input::StatsFailed(game_id)
+            };
+            let _ = input.send(done);
+        });
+        live.stats_tasks.push(StatsTask { game_id, handle });
+    }
+
+    fn emit_state(&self, live: &Live) {
+        let state = AppState {
+            client_connected: live.connected,
+            phase: live.machine.phase().map(str::to_string),
+            view: live.machine.view(),
+            setup_done: self.setup_done || live.machine.view() != View::Setup,
+        };
+        self.emitter.emit("app-state", &json(&state));
+    }
+
+    fn emit_now(&self, live: &Live) {
+        let Some(game_id) = live.machine.current_game() else {
+            return;
+        };
+        let record = self
+            .db
+            .lock()
+            .ok()
+            .and_then(|conn| get_match(&conn, game_id).ok().flatten());
+        if let Some(record) = record
+            && let Ok(view) = build_now(&self.db, &record)
+        {
+            self.emitter.emit("now", &json(&view));
+        }
+    }
+}
+
+/// Pyta o pełny mecz z odstępami `delays`; `true`, gdy mecz zapisany.
+/// Mecz, w którym oprócz użytkownika nie było nikogo, jest usuwany (potwierdzenie [D17]).
+pub async fn wait_for_stats_with(
+    lcu: &LcuClient,
+    db: &Db,
+    game_id: i64,
+    emitter: &(dyn Emitter + Send + Sync),
+    delays: &[Duration],
+) -> bool {
+    for delay in delays {
+        time::sleep(*delay).await;
+        let full = match lcu.full_match(game_id).await {
+            Ok(full) => full,
+            // Klient zmienił poświadczenia — dokończy to uzupełnianie braków.
+            Err(AppError::Lcu(LcuError::Unauthorized)) => return false,
+            // Mecz jeszcze nie jest dostępny albo klient chwilowo nie odpowiada.
+            Err(_) => continue,
+        };
+        let account = lcu.current_summoner().await.ok();
+        return match save_full_match(db, game_id, &full, account.as_ref()) {
+            Ok(saved) => saved,
+            Err(error) => {
+                emitter.emit("error", &json(&error.to_string()));
+                false
+            }
+        };
+    }
+    false
+}
+
+/// Jak [`wait_for_stats_with`] z odstępami produkcyjnymi: 5, 10, 20, 40, 60, 60, … s do 10 minut.
+pub async fn wait_for_stats(
+    lcu: &LcuClient,
+    db: &Db,
+    game_id: i64,
+    emitter: &(dyn Emitter + Send + Sync),
+) -> bool {
+    wait_for_stats_with(lcu, db, game_id, emitter, &Timing::default().stats_delays).await
+}
+
+fn save_full_match(
+    db: &Db,
+    game_id: i64,
+    full: &FullMatch,
+    account: Option<&CurrentSummoner>,
+) -> AppResult<bool> {
+    let conn = db.lock()?;
+    let mut record = match get_match(&conn, game_id)? {
+        Some(record) => record,
+        None => MatchRecord {
+            game_id,
+            account_puuid: account.map_or(String::new(), |account| account.puuid.clone()),
+            created_at_ms: full.game_creation,
+            duration_s: None,
+            queue_id: full.queue_id,
+            queue_name: String::new(),
+            map_id: full.map_id,
+            owner_team: 0,
+            owner_win: None,
+            game_version: None,
+            stats_fetched: false,
+            players: Vec::new(),
+        },
+    };
+    merge_full_match(&mut record, full)?;
+    if !record.players.iter().any(|player| !player.is_owner) {
+        delete_match(&conn, game_id)?;
+        return Ok(false);
+    }
+    upsert_full(&conn, &record)?;
+    Ok(true)
+}
+
+async fn next_event(stream: Option<&mut EventStream>) -> Option<LcuEvent> {
+    match stream {
+        Some(stream) => stream.next().await,
+        None => None,
+    }
+}
+
+/// Czy błąd oznacza, że klient przestał odpowiadać.
+fn client_gone(error: &AppError) -> bool {
+    matches!(
+        error,
+        AppError::Lcu(LcuError::Unauthorized | LcuError::Transport(_))
+    )
+}
+
+fn json<T: Serialize>(value: &T) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string())
+}
