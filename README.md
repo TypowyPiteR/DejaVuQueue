@@ -123,6 +123,12 @@ unreachable, a failed save), a dodged champion select and a full game.
   (`backup.rs`), updates (`update.rs`), the tray (`tray.rs`), the demo mode (`demo/`).
 - `src-tauri/tests/` — integration tests of the core with anonymised samples of client responses.
 
+## Security
+
+The app only reads the local League client, keeps everything on your computer and installs
+updates signed with the project key. If you find a weakness, report it privately through
+**Security → Report a vulnerability** in this repository, not in a public issue.
+
 ## Licence
 
 [MIT](LICENSE)
