@@ -116,7 +116,10 @@ The demo mode (`npm run demo`) plays the whole loop on sample data in a separate
 for looking at the screens without playing. Each cycle shows the idle screens (client off, client
 unreachable, a failed save), a dodged champion select and a full game. Without the League client the
 demo has no game icons; the release screenshots are made from the built program by
-`scripts/release-shots.mjs`, which adds the icons of the demo data first.
+`scripts/release-shots.mjs`, which adds the icons of the demo data first. To steer the demo window
+yourself (for checks or screenshots), start the built program with `dejavu-queue.exe --demo
+--demo-debug-port=9222` and use the [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/)
+on `http://127.0.0.1:9222/json`; outside the demo mode the port argument does nothing.
 
 ## Project layout
 
