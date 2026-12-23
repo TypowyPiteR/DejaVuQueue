@@ -55,11 +55,14 @@ button {
   overflow: hidden;
 }
 
-/* Własny pasek górny: znak i nazwa | przycisk „Historia” | przyciski okna */
+/* Własny pasek górny: znak i nazwa | zakładki | przyciski okna. Siatka 1fr auto 1fr stawia
+   zakładki na środku okna — nie wolnego miejsca — więc nie podskakują, gdy lewy blok zmienia
+   szerokość (kropka stanu, znacznik „Demo”). */
 .dqtopbar {
   flex: none;
   height: 44px;
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: stretch;
   background: #0f1621;
   border-bottom: 1px solid var(--line);
@@ -67,6 +70,7 @@ button {
 }
 
 .dqbrand {
+  justify-self: start;
   display: flex;
   align-items: center;
   gap: 11px;
@@ -121,9 +125,28 @@ button {
 }
 
 .dqright {
-  margin-left: auto;
+  justify-self: end;
   display: flex;
   align-items: stretch;
+}
+
+/* Zakładki: równej szerokości (najszerszy podpis), każda ikona z podpisem */
+.dqtabs {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  align-items: stretch;
+}
+
+.dqctl.dqtab .ic {
+  display: inline-flex;
+}
+
+.dqctl.dqtab .lbl {
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
 }
 
 .dqctl.dqtab svg,
@@ -134,13 +157,31 @@ button {
 
 /* Linia u dołu zajmuje miejsce także w nieaktywnej zakładce, żeby ikona nie podskakiwała */
 .dqctl.dqtab {
+  width: auto;
+  min-width: 46px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   border-bottom: 2px solid transparent;
 }
 
-/* Aktywna zakładka: złota ikona i złota linia u dołu */
+/* Aktywna zakładka: złota ikona z podpisem i złota linia u dołu */
 .dqctl.dqtab.on {
   color: #e6c57a;
   border-bottom: 2px solid var(--gold);
+}
+
+/* Wąskie okno: same ikony, jak przed podpisami */
+@media (max-width: 859px) {
+  .dqctl.dqtab {
+    padding: 0;
+  }
+
+  .dqctl.dqtab .lbl {
+    display: none;
+  }
 }
 
 .dqdot[data-problem="unreachable"] {

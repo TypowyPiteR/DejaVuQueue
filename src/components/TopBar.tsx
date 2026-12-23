@@ -1,5 +1,6 @@
-// Własny pasek górny okna: znak i nazwa | zakładki „Gra”, „Historia”, „Ustawienia” (same ikony)
-// | przyciski okna. Zakładki są rozłączne — aktywna jest dokładnie jedna.
+// Własny pasek górny okna: znak i nazwa | zakładki „Gra”, „Historia”, „Ustawienia” na środku
+// (ikona z podpisem; w wąskim oknie sama ikona) | przyciski okna. Zakładki są rozłączne — aktywna
+// jest dokładnie jedna.
 
 import { useTranslation } from "react-i18next";
 import type { Problem, Tab } from "../types";
@@ -55,7 +56,9 @@ export function TopBar({
           </span>
         )}
       </div>
-      <div className="dqright">
+      {/* Środek okna, nie środek wolnego miejsca: zakładki nie podskakują, gdy lewy blok zmienia
+          szerokość (kropka stanu, znacznik „Demo”). */}
+      <div className="dqtabs">
         <button
           type="button"
           className={tabClass("game")}
@@ -64,7 +67,10 @@ export function TopBar({
           title={t("topbar.game")}
           onClick={() => onTab("game")}
         >
-          <IconSwords />
+          <span className="ic">
+            <IconSwords />
+          </span>
+          <span className="lbl">{t("topbar.game")}</span>
         </button>
         <button
           type="button"
@@ -74,7 +80,10 @@ export function TopBar({
           title={t("topbar.history")}
           onClick={() => onTab("history")}
         >
-          <IconHistory />
+          <span className="ic">
+            <IconHistory />
+          </span>
+          <span className="lbl">{t("topbar.history")}</span>
         </button>
         <button
           type="button"
@@ -85,8 +94,15 @@ export function TopBar({
           data-update={updateVersion ? "true" : "false"}
           onClick={() => onTab("settings")}
         >
-          <IconGear />
+          {/* Ikona we własnym elemencie: przy niej stoi znacznik nowej wersji, nie przy krawędzi
+              zakładki. */}
+          <span className="ic">
+            <IconGear />
+          </span>
+          <span className="lbl">{t("topbar.settings")}</span>
         </button>
+      </div>
+      <div className="dqright">
         <button
           type="button"
           className="dqctl"

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { Tab } from "../types";
@@ -42,16 +42,27 @@ describe("TopBar", () => {
     expect(mark?.querySelector("path")).toHaveAttribute("d", "M668 668L812 812");
   });
 
-  it("trzy zakładki z samymi ikonami i etykietami dostępnymi", async () => {
+  it("trzy zakładki na środku paska, z ikoną i podpisem, osobno od przycisków okna", async () => {
     const { onTab } = renderBar("game");
     const game = screen.getByRole("button", { name: "Gra" });
     const history = screen.getByRole("button", { name: "Historia" });
     const settings = screen.getByRole("button", { name: "Ustawienia" });
-    for (const button of [game, history, settings]) {
-      expect(button).toHaveTextContent("");
+    for (const [button, label] of [
+      [game, "Gra"],
+      [history, "Historia"],
+      [settings, "Ustawienia"],
+    ] as const) {
       expect(button.querySelector("svg")).not.toBeNull();
+      expect(button.querySelector(".lbl")).toHaveTextContent(label);
       expect(button).toHaveClass("dqtab");
+      // Zakładki stoją we własnym bloku pośrodku, nie między przyciskami okna.
+      expect(button.closest(".dqtabs")).not.toBeNull();
+      expect(button.closest(".dqright")).toBeNull();
     }
+
+    const right = within(document.querySelector(".dqright")!);
+    expect(right.queryAllByRole("button", { name: /Gra|Historia|Ustawienia/ })).toHaveLength(0);
+    expect(right.getAllByRole("button")).toHaveLength(3);
 
     await userEvent.click(history);
     await userEvent.click(settings);

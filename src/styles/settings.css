@@ -340,21 +340,21 @@
   cursor: default;
 }
 
-/* Zębatka niesie znacznik nowej wersji */
-.dqctl.dqgear {
+/* Zębatka niesie znacznik nowej wersji — przy samej ikonie, nie przy krawędzi zakładki */
+.dqctl.dqgear .ic {
   position: relative;
 }
 
-/* Znacznik nowej wersji: złota kropka przy zębatce */
 .dqctl.dqgear[data-update="true"] {
   color: #e6c57a;
 }
 
-.dqctl.dqgear[data-update="true"]::after {
+/* Znacznik nowej wersji: złota kropka nad prawym górnym rogiem zębatki */
+.dqctl.dqgear[data-update="true"] .ic::after {
   content: "";
   position: absolute;
-  top: 9px;
-  right: 10px;
+  top: -6px;
+  right: -6px;
   width: 6px;
   height: 6px;
   border-radius: 50%;
