@@ -48,3 +48,17 @@ function SpellIconImage({ id, name }: { id: number; name?: string | null }) {
     </span>
   );
 }
+
+/** Runa w okrągłej ramce (jak w grze); kamień szczytowy ma złoty pierścień. Nazwa jest tylko
+ *  w dymku, a bez ikony kółko pokazuje literę nazwy — jak karta bez portretu. */
+export function RuneIcon({ id, name, keystone = false }: { id: number; name: string | null; keystone?: boolean }) {
+  const { t } = useTranslation();
+  const src = useGameIcon("perk", id);
+  const letter = name ? Array.from(name)[0] : null;
+  const inside = src ? <img src={src} alt="" /> : (letter ? <span className="k">{letter}</span> : null);
+  return (
+    <span className={keystone ? "it rune keystone" : "it rune"} data-tip={name ?? t("history.rune", { id })}>
+      <span className="ic">{inside}</span>
+    </span>
+  );
+}

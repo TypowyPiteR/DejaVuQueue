@@ -15,6 +15,9 @@ const PNG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 const CHAMPION_4: &str = "/lol-game-data/assets/v1/champion-icons/4.png";
 const ITEMS: &str = "/lol-game-data/assets/v1/items.json";
 const ITEM_1001: &str = "/lol-game-data/assets/v1/items/1001.png";
+const PERKS: &str = "/lol-game-data/assets/v1/perks.json";
+const ELECTROCUTE: &str =
+    "/lol-game-data/assets/v1/perk-images/Styles/Domination/Electrocute/Electrocute.png";
 
 async fn setup(
     routes: Vec<(String, Vec<u8>)>,
@@ -115,6 +118,45 @@ async fn item_icon_path_comes_from_the_items_list_cached_in_the_database() {
     assert_eq!(meta.name, "Blasting Wand");
     assert_eq!(meta.price_total, Some(850));
     assert!(item_meta(&db, 7, &factory).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn perk_icon_path_comes_from_the_perks_list_cached_in_the_database() {
+    let perks = br#"[
+        {"id": 8112, "name": "Electrocute", "iconPath": "/lol-game-data/assets/v1/perk-images/Styles/Domination/Electrocute/Electrocute.png"},
+        {"id": 8139, "name": "Taste of Blood", "iconPath": "/lol-game-data/assets/v1/perk-images/Styles/Domination/TasteOfBlood/GreenTerror_TasteOfBlood.png"}
+    ]"#
+    .to_vec();
+    let (mock, lcu, _dir, cache, db) = setup(vec![
+        (PERKS.to_string(), perks),
+        (ELECTROCUTE.to_string(), PNG.to_vec()),
+    ])
+    .await;
+
+    let path = cache
+        .ensure(&lcu, &db, AssetKind::Perk, 8112)
+        .await
+        .unwrap();
+
+    assert_eq!(mock.hit_count(ELECTROCUTE), 1);
+    assert_eq!(std::fs::read(&path).unwrap(), PNG);
+    assert!(
+        path.to_string_lossy()
+            .replace('\\', "/")
+            .ends_with("ikony/perk/8112.png")
+    );
+    // Lista run jest w pamięci podręcznej: druga ikona nie pobiera jej ponownie.
+    cache
+        .ensure(&lcu, &db, AssetKind::Perk, 8139)
+        .await
+        .unwrap_err();
+    assert_eq!(mock.hit_count(PERKS), 1);
+    // Runa spoza listy to NotFound.
+    let error = cache
+        .ensure(&lcu, &db, AssetKind::Perk, 42)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, AppError::Lcu(LcuError::NotFound)));
 }
 
 #[tokio::test]

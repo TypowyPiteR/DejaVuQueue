@@ -20,8 +20,8 @@ export function useItemMeta(id: number): ReturnType<typeof itemMetaCached> {
   return itemMetaCached(id);
 }
 
-/** Adres ikony przedmiotu / zaklęcia albo `null`. */
-export function useGameIcon(kind: "item" | "spell", id: number): string | null {
+/** Adres ikony przedmiotu, zaklęcia albo runy, albo `null`. */
+export function useGameIcon(kind: "item" | "spell" | "perk", id: number): string | null {
   const url = useSyncExternalStore(subscribeIcons, () => iconUrl(kind, id), () => null);
   useEffect(() => {
     void loadIcon(kind, id);

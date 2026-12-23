@@ -5,7 +5,7 @@
 import { api } from "../api";
 import i18n from "../i18n";
 
-export type AssetKind = "champion" | "item" | "spell";
+export type AssetKind = "champion" | "item" | "spell" | "perk";
 
 const icons = new Map<string, string>();
 const pending = new Map<string, Promise<string | null>>();

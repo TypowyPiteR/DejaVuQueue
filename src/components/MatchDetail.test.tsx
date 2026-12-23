@@ -125,7 +125,7 @@ describe("MatchDetail", () => {
     expect(screen.queryByText("Pierwsza krew")).not.toBeInTheDocument();
   });
 
-  it("mecze z runami pokazują ich nazwy", async () => {
+  it("runy to ikony w okrągłej ramce, a nazwy są tylko w dymku", async () => {
     matchPlayerDetail.mockResolvedValue({ ...detail, perks: [8005, 8008] });
     perkNames.mockResolvedValue(
       new Map([
@@ -136,9 +136,28 @@ describe("MatchDetail", () => {
     render(<MatchDetail gameId={9} puuid="p1" />);
 
     const runes = await screen.findByTestId("mx-runes");
-    await waitFor(() => expect(runes).toHaveTextContent("Błyskotel · Skupienie absolutne"));
-    expect(runes.querySelectorAll(".mx-names")).toHaveLength(1);
-    expect(runes.querySelector(".mx-names")).toHaveTextContent("Błyskotel · Skupienie absolutne");
+    await waitFor(() => expect(runes.querySelectorAll(".it.rune")).toHaveLength(2));
+    const tips = Array.from(runes.querySelectorAll(".it.rune")).map((node) => node.getAttribute("data-tip"));
+    expect(tips).toEqual(["Błyskotel", "Skupienie absolutne"]);
+    // Nazwy nie stoją już wprost w rozwiniętym meczu.
+    expect(runes.querySelectorAll(".mx-names")).toHaveLength(0);
+    for (const rune of runes.querySelectorAll(".it.rune .ic")) expect(rune).toHaveClass("ic");
+    // Ikona każdej runy jest proszona jako rodzaj „perk”.
+    expect(api.assetUrl).toHaveBeenCalledWith("perk", 8005);
+    expect(api.assetUrl).toHaveBeenCalledWith("perk", 8008);
+  });
+
+  it("bez ikony runy kółko pokazuje literę jej nazwy", async () => {
+    matchPlayerDetail.mockResolvedValue({ ...detail, perks: [8005, 99] });
+    perkNames.mockResolvedValue(new Map([[8005, "Błyskotel"]]));
+    const container = render(<MatchDetail gameId={9} puuid="p1" />).container;
+
+    await waitFor(() => expect(container.querySelectorAll(".mx-runes .it.rune")).toHaveLength(2));
+    const letters = Array.from(container.querySelectorAll(".mx-runes .it.rune .ic .k")).map((node) => node.textContent);
+    // Znana runa ma literę nazwy; nieznany identyfikator — puste kółko z numerem w dymku.
+    expect(letters).toEqual(["B"]);
+    const tips = Array.from(container.querySelectorAll(".mx-runes .it.rune")).map((node) => node.getAttribute("data-tip"));
+    expect(tips).toEqual(["Błyskotel", "Runa 99"]);
   });
 
   it("runy leżą w dwóch liniach: cztery ścieżki głównej, potem dwie dodatkowe", async () => {
@@ -156,11 +175,22 @@ describe("MatchDetail", () => {
     const container = render(<MatchDetail gameId={9} puuid="p1" />).container;
 
     await waitFor(() => expect(container.querySelectorAll(".mx-runes .mx-line")).toHaveLength(2));
-    const lines = Array.from(container.querySelectorAll(".mx-runes .mx-names")).map((node) => node.textContent);
-    expect(lines).toEqual([
-      "Elektryzacja · Zbieracz okruchów · Polowanie na trofea · Nieustanna łowczyni",
-      "Wtórne źródło · Błyskotliwość",
+    const lines = Array.from(container.querySelectorAll(".mx-runes .mx-line")).map(
+      (line) => line.querySelectorAll(".it.rune").length,
+    );
+    expect(lines).toEqual([4, 2]);
+    const tips = Array.from(container.querySelectorAll(".mx-runes .it.rune")).map((node) => node.getAttribute("data-tip"));
+    expect(tips).toEqual([
+      "Elektryzacja",
+      "Zbieracz okruchów",
+      "Polowanie na trofea",
+      "Nieustanna łowczyni",
+      "Wtórne źródło",
+      "Błyskotliwość",
     ]);
+    // Kamień szczytowy — pierwszy — jest wyróżniony.
+    expect(container.querySelector(".mx-runes .it.rune")).toHaveClass("keystone");
+    expect(container.querySelectorAll(".mx-runes .it.rune.keystone")).toHaveLength(1);
   });
 
   it("mecze bez szczegółów (szkielet, bot) nie pokazują nic", async () => {

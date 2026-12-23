@@ -1,5 +1,5 @@
 // Rozwinięty mecz w „Historia” w czterech kolumnach [zgłoszenie 5, pkt 11]: wyposażenie (dwa rzędy),
-// dwa zaklęcia jedno nad drugim, runy w dwóch liniach (ścieżka główna, ścieżka dodatkowa)
+// dwa zaklęcia jedno nad drugim, runy w dwóch liniach kółek (ścieżka główna, ścieżka dodatkowa)
 // i cztery pola statystyk w układzie 2 × 2; plakietka pierwszej krwi przy drugiej linii run.
 
 import { useEffect, useState } from "react";
@@ -9,7 +9,7 @@ import { formatNumber } from "../lib/format";
 import { perkName, spellName } from "../lib/game";
 import { useGameNames } from "../lib/useGame";
 import type { MatchPlayerDetail } from "../types";
-import { ItemIcon, SpellIcon } from "./ItemIcon";
+import { ItemIcon, RuneIcon, SpellIcon } from "./ItemIcon";
 
 /** Pole statystyki: mały podpis nad liczbą. */
 function Tile({ value, label }: { value: string; label: string }) {
@@ -56,11 +56,8 @@ export function MatchDetail({ gameId, puuid }: { gameId: number; puuid: string }
   // Wyposażenie jak w grze: trzy przedmioty | przedmiot dodatkowy, pod spodem trzy przedmioty.
   const firstRow = [detail.items[0], detail.items[1], detail.items[2]];
   const secondRow = [detail.items[3], detail.items[4], detail.items[5]];
-  // Runy w dwóch liniach: kamień szczytowy z trzema runami ścieżki głównej, potem dwie runy dodatkowe.
-  const line = (ids: number[]) =>
-    ids.map((perk) => perkName(perk) ?? t("history.rune", { id: perk })).join(" · ");
-  const primary = detail.perks === null ? null : line(detail.perks.slice(0, 4));
-  const secondary = detail.perks === null ? "" : line(detail.perks.slice(4));
+  // Runy w dwóch liniach kółek: kamień szczytowy z trzema runami ścieżki głównej, potem dwie dodatkowe.
+  const runes = detail.perks;
   const firstBlood = s.firstBloodKill === true;
 
   return (
@@ -84,22 +81,33 @@ export function MatchDetail({ gameId, puuid }: { gameId: number; puuid: string }
         ))}
       </div>
       <div className="mx-col mx-runes" data-testid="mx-runes" title={t("history.runes")}>
-        <div className="mx-line">
-          {/* Tryb bez run: myślnik w miejsce linii run. */}
-          <span className={primary === null ? "mx-names mx-none" : "mx-names"} title={primary ?? undefined}>
-            {primary ?? "—"}
-          </span>
-        </div>
-        {(secondary !== "" || firstBlood) && (
-          <div className="mx-line">
-            {secondary !== "" && (
-              <span className="mx-names" title={secondary}>
-                {secondary}
-              </span>
+        {runes === null ? (
+          <>
+            {/* Tryb bez run: myślnik w miejsce linii run; plakietka pierwszej krwi zostaje. */}
+            <div className="mx-line">
+              <span className="mx-names mx-none">—</span>
+            </div>
+            {firstBlood && (
+              <div className="mx-line">
+                <span className="mt badge">{t("history.stat.firstBlood")}</span>
+              </div>
             )}
-            {/* Plakietka tylko wtedy, gdy gracz zdobył pierwszą krew. */}
-            {firstBlood && <span className="mt badge">{t("history.stat.firstBlood")}</span>}
-          </div>
+          </>
+        ) : (
+          <>
+            <div className="mx-line">
+              {runes.slice(0, 4).map((id, index) => (
+                <RuneIcon key={index} id={id} name={perkName(id)} keystone={index === 0} />
+              ))}
+            </div>
+            <div className="mx-line">
+              {runes.slice(4).map((id, index) => (
+                <RuneIcon key={index + 4} id={id} name={perkName(id)} />
+              ))}
+              {/* Plakietka tylko wtedy, gdy gracz zdobył pierwszą krew. */}
+              {firstBlood && <span className="mt badge">{t("history.stat.firstBlood")}</span>}
+            </div>
+          </>
         )}
       </div>
       <div className="mx-col mx-stats" data-testid="mx-stats">

@@ -663,15 +663,34 @@ button.m-row {
   width: 26px;
 }
 
-.history .spells .it .ic {
+/* Runy w dwóch liniach kółek (cztery ścieżki głównej, dwie dodatkowe), w rozmiarze przedmiotów;
+   kamień szczytowy ma złoty pierścień — w grze jest większy, tu miejsce jest jedno */
+.history .mx-runes {
+  gap: 4px;
+}
+
+.history .mx-runes .mx-line {
+  gap: 4px;
+}
+
+.history .it.rune {
+  width: 26px;
+}
+
+.history .it.rune .ic {
   border-radius: 50%;
 }
 
-/* Runy w dwóch liniach; długa linia ucina się wielokropkiem */
-.history .mx-runes {
-  gap: 6px;
-  font-size: 12px;
-  color: var(--text);
+.history .it.rune.keystone .ic {
+  border-color: #b8933f;
+}
+
+/* Bez ikony runy kółko pokazuje literę jej nazwy */
+.history .it.rune .ic .k {
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--muted);
 }
 
 .history .mx-line {

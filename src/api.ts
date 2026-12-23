@@ -68,7 +68,7 @@ export const api = {
   installUpdate: () => invoke<void>("install_update"),
 
   // Ikona jako adres `data:image/png;base64,…`; `NotFound`, gdy nie ma klienta League ani ikony w pamięci.
-  assetUrl: (kind: "champion" | "item" | "spell", id: number) =>
+  assetUrl: (kind: "champion" | "item" | "spell" | "perk", id: number) =>
     invoke<string>("asset_url", { kind, id }),
   itemMeta: (id: number) => invoke<ItemMeta | null>("item_meta", { id }),
   /** Pusta fraza daje całą listę (najwięcej meczów na początku); `limit` — ilu graczy naraz. */

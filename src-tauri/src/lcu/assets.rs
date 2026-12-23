@@ -24,6 +24,7 @@ pub enum AssetKind {
     Champion,
     Item,
     Spell,
+    Perk,
 }
 
 impl AssetKind {
@@ -33,6 +34,7 @@ impl AssetKind {
             "champion" => Some(Self::Champion),
             "item" => Some(Self::Item),
             "spell" => Some(Self::Spell),
+            "perk" => Some(Self::Perk),
             _ => None,
         }
     }
@@ -42,6 +44,7 @@ impl AssetKind {
             Self::Champion => "champion",
             Self::Item => "item",
             Self::Spell => "spell",
+            Self::Perk => "perk",
         }
     }
 }
@@ -147,6 +150,7 @@ impl AssetCache {
             AssetKind::Champion => format!("/lol-game-data/assets/v1/champion-icons/{id}.png"),
             AssetKind::Item => icon_of::<ItemMeta>(db, lcu, "items", ITEMS_URL, id).await?,
             AssetKind::Spell => icon_of::<SpellMeta>(db, lcu, "spells", SPELLS_URL, id).await?,
+            AssetKind::Perk => icon_of::<PerkMeta>(db, lcu, "perks", PERKS_URL, id).await?,
         };
         let bytes = lcu.get_bytes(&remote).await?;
         let path = self.path(kind, id);
@@ -265,7 +269,8 @@ mod tests {
         assert_eq!(AssetKind::parse("champion"), Some(AssetKind::Champion));
         assert_eq!(AssetKind::parse("item"), Some(AssetKind::Item));
         assert_eq!(AssetKind::parse("spell"), Some(AssetKind::Spell));
-        assert_eq!(AssetKind::parse("perk"), None);
+        assert_eq!(AssetKind::parse("perk"), Some(AssetKind::Perk));
+        assert_eq!(AssetKind::parse("rune"), None);
     }
 
     #[test]
