@@ -123,6 +123,12 @@ unreachable, a failed save), a dodged champion select and a full game.
   (`backup.rs`), updates (`update.rs`), the tray (`tray.rs`), the demo mode (`demo/`).
 - `src-tauri/tests/` — integration tests of the core with anonymised samples of client responses.
 
+## Contributing
+
+Pull requests are welcome from forks: one change per branch, CI green, and the maintainer reviews
+and squash-merges. If you change the interface, update the screenshots here. The rules and the
+commands are in [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Security
 
 The app only reads the local League client, keeps everything on your computer and installs
