@@ -138,16 +138,33 @@ let child = null;
 let exited = null;
 let output = "";
 
-function startApp() {
+// Port debugowania WebView2 można przekazać dwiema drogami. Zmienna środowiskowa działa na
+// zwykłym komputerze; na runnerze GitHuba WebView2 pomija ją (przełącznik nie trafiał do wiersza
+// poleceń przeglądarki), więc tam zostaje druga droga: polityka rejestru bieżącego użytkownika.
+const DEBUG_ARG = `--remote-debugging-port=${PORT}`;
+const POLICY_KEY = "HKCU\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments";
+
+function setRegistryRoute(enabled) {
+  const args = enabled
+    ? ["add", POLICY_KEY, "/v", "*", "/t", "REG_SZ", "/d", DEBUG_ARG, "/f"]
+    : ["delete", POLICY_KEY, "/v", "*", "/f"];
+  try {
+    execFileSync("reg", args, { stdio: "ignore" });
+  } catch {
+    /* kasowanie wartości, której nie ma, też się nie udaje */
+  }
+}
+
+function startApp(route) {
   removeProfile();
   output = "";
+  setRegistryRoute(route === "registry");
+  const env = { ...process.env, WEBVIEW2_USER_DATA_FOLDER: profile };
+  // Znacznik w wierszu poleceń przeglądarki mówi, czy zmienna środowiskowa w ogóle działa.
+  if (route === "environment") env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `${DEBUG_ARG} --dejavu-queue-shots=1`;
   child = spawn(program, ["--demo"], {
     stdio: ["ignore", "pipe", "pipe"],
-    env: {
-      ...process.env,
-      WEBVIEW2_USER_DATA_FOLDER: profile,
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`,
-    },
+    env,
   });
   // Wyjście programu (ostatnie 4 KB) — do diagnozy, gdy okno nie wstanie.
   for (const stream of [child.stdout, child.stderr]) {
@@ -201,6 +218,20 @@ async function diagnose(lastError) {
     lines.push(`przeglądarka programu: nie udało się odczytać (${problem.message.split("\n")[0]})`);
   }
   lines.push(`sesja: ${process.env.SESSIONNAME ?? "?"}, użytkownik ${userInfo().username}, Windows ${release()}`);
+  // Polityki Edge i WebView2 z rejestru — mogą wyjaśniać zignorowany przełącznik.
+  for (const key of [
+    "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge",
+    "HKCU\\SOFTWARE\\Policies\\Microsoft\\Edge",
+    "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2",
+    "HKCU\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2",
+  ]) {
+    try {
+      const text = execFileSync("reg", ["query", key], { encoding: "utf8" }).trim();
+      lines.push(`polityki ${key}:\n${text.split(/\r?\n/).slice(0, 16).join("\n")}`);
+    } catch {
+      lines.push(`polityki ${key}: brak`);
+    }
+  }
   lines.push(`wyjście programu (koniec):\n${output.trim() || "(nic nie wypisał)"}`);
   return lines.join("\n");
 }
@@ -348,10 +379,9 @@ async function shot(name) {
 
 // --- Przebieg ----------------------------------------------------------------------------
 
-async function attempt(number) {
-  console.log(`próba ${number}`);
-  startApp();
-  await waitForPage(Number(process.env.DEJAVU_SHOTS_PAGE_WAIT_MS ?? 90_000));
+async function attempt(route) {
+  startApp(route);
+  await waitForPage(Number(process.env.DEJAVU_SHOTS_PAGE_WAIT_MS ?? 45_000));
   const dataDir = join(dirname(program), "dane-demo");
   for (let i = 0; i < 30 && !existsSync(dataDir); i++) await sleep(200);
   let withoutIcons = 0;
@@ -418,7 +448,7 @@ async function attempt(number) {
     // Do zrzutu mecz z kompletnym wyposażeniem, jeśli taki jest; inaczej dowolny.
     const suitable = (row) => {
       const match = row.closest(".match");
-      return Boolean(match.querySelector(".mx-stats")) && !match.querySelector(".items .ic.empty");
+      return Boolean(match.querySelector(".mx-stats")) && !match.querySelector(".items .ic.vacant");
     };
     const fallback = [];
     for (const player of Array.from(document.querySelectorAll(".history .prow")).slice(0, 40)) {
@@ -461,16 +491,24 @@ async function attempt(number) {
   return withoutIcons;
 }
 
+// Kolejne drogi przekazania portu; pierwsza, przy której okno wystawi stronę, wygrywa.
+const routes = process.env.DEJAVU_SHOTS_ROUTE
+  ? [process.env.DEJAVU_SHOTS_ROUTE]
+  : ["environment", "registry"];
+const routeName = { environment: "zmienna środowiskowa", registry: "polityka rejestru" };
 let failed = null;
 let result = null;
-for (const number of [1, 2]) {
+let used = null;
+for (const route of routes) {
+  console.log(`próba: port debugowania przez ${routeName[route] ?? route}`);
   try {
-    result = await attempt(number);
+    result = await attempt(route);
     failed = null;
+    used = route;
     break;
   } catch (problem) {
     failed = problem;
-    console.error(`próba ${number}: ${problem.message}`);
+    console.error(`próba przez ${routeName[route] ?? route}: ${problem.message}`);
     if (ws) {
       try {
         ws.close();
@@ -483,8 +521,10 @@ for (const number of [1, 2]) {
     await stopApp();
   }
 }
+setRegistryRoute(false);
 if (failed) {
   console.error(`Zrzuty się nie udały: ${failed.message}`);
   process.exit(1);
 }
+console.log(`okno wystawiło stronę przez ${routeName[used] ?? used}`);
 console.log(result === 0 ? "gotowe" : "gotowe (część ikon gry nie została pobrana)");
