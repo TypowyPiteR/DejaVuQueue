@@ -189,7 +189,9 @@ pub fn signal_window(app: &AppHandle) {
     };
     let flash = FLASHWINFO {
         cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
-        hwnd,
+        // Tauri daje uchwyt z tej samej biblioteki `windows`, tylko jej innej wersji; oba typy
+        // to surowy wskaźnik, więc przechodzi sam uchwyt.
+        hwnd: windows::Win32::Foundation::HWND(hwnd.0),
         dwFlags: FLASHW_TRAY,
         uCount: 5,
         dwTimeout: 0,
