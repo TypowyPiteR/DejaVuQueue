@@ -21,7 +21,7 @@ use crate::lcu::raw::{CurrentSummoner, Summoner};
 use crate::lcu::ws::{LcuEvent, ReconnectPolicy};
 use crate::matches::{Saved, skeleton_from_session};
 use crate::model::{AppState, MatchRecord, Problem, ProblemKind};
-use crate::sync::{account_of, backfill_missing};
+use crate::sync::{Filtered, account_of, backfill_missing_filtered};
 
 use super::now::build_now;
 use super::postgame::build_postgame;
@@ -120,6 +120,8 @@ struct Live<S> {
     stats_tasks: Vec<StatsTask>,
     /// Czy uzupełnianie braków właśnie działa w tle (naraz jedno).
     backfill_running: bool,
+    /// Mecze niepodlegające zapisowi (np. sami boty) — uzupełnianie nie pyta o nie ponownie.
+    filtered: Arc<Filtered>,
     /// Problem zgłoszony interfejsowi: klient niedostępny albo nieudana operacja.
     problem: Option<Problem>,
 }
@@ -147,6 +149,7 @@ impl<S> Live<S> {
             last_session_load: None,
             stats_tasks: Vec::new(),
             backfill_running: false,
+            filtered: Arc::new(Filtered::new()),
             problem: None,
         }
     }
@@ -487,6 +490,7 @@ impl<S: Source> Supervisor<S> {
         live.backfill_running = true;
         let db = self.db.clone();
         let input = self.input.clone();
+        let filtered = live.filtered.clone();
         let known = live.account.clone();
         tokio::spawn(async move {
             let account = match known {
@@ -497,7 +501,7 @@ impl<S: Source> Supervisor<S> {
                     .map(|current| account_of(&current)),
             };
             let reported = match account {
-                Ok(account) => backfill_missing(&lcu, &db, &account, &|_| {})
+                Ok(account) => backfill_missing_filtered(&lcu, &db, &account, &filtered)
                     .await
                     .map(|_| ()),
                 Err(error) => Err(error),

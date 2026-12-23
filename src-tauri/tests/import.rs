@@ -13,7 +13,8 @@ use dejavu_queue_lib::lcu::finder::Credentials;
 use dejavu_queue_lib::lcu::ws::ReconnectPolicy;
 use dejavu_queue_lib::model::{Account, MatchPlayerRecord, MatchRecord};
 use dejavu_queue_lib::sync::{
-    ImportProgress, ImportReport, backfill_missing_with, import_history_with,
+    Filtered, ImportProgress, ImportReport, backfill_missing_filtered, backfill_missing_with,
+    import_history_with,
 };
 use mock_lcu::MockLcu;
 use serde_json::{Value, json};
@@ -343,6 +344,26 @@ async fn skeleton_without_statistics_is_completed() {
     let completed = get_match(&conn, 2).unwrap().unwrap();
     assert!(completed.stats_fetched);
     assert_eq!(completed.players.len(), 3);
+}
+
+#[tokio::test]
+async fn backfill_does_not_ask_again_for_a_match_that_is_not_recorded() {
+    // Mecz 1 ma w odpowiedzi klienta samego właściciela — nie podlega zapisowi.
+    let (mock, db) = mock_with_history(&[1], &[]).await;
+    let lcu = source(&mock).await;
+    let filtered = Filtered::new();
+
+    let first = backfill_missing_filtered(&lcu, &db, &account(), &filtered)
+        .await
+        .unwrap();
+    // Drugie uzupełnianie — jak po ponownym połączeniu z klientem.
+    let second = backfill_missing_filtered(&lcu, &db, &account(), &filtered)
+        .await
+        .unwrap();
+
+    assert_eq!((first.fetched, first.skipped_filtered), (0, 1));
+    assert_eq!((second.fetched, second.skipped_filtered), (0, 1));
+    assert_eq!(mock.hit_count(FULL_PREFIX), 1, "o mecz zapytano tylko raz");
 }
 
 #[tokio::test]

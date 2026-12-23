@@ -7,7 +7,8 @@
 //! historii klient oddaje tę samą stronę albo wcześniejszą, niż proszono. Każda z tych sytuacji
 //! kończy import — pętla nie może krążyć.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -63,6 +64,28 @@ pub struct ImportProgress {
 
 type Progress<'a> = &'a (dyn Fn(ImportProgress) + Send + Sync);
 
+/// Mecze, o których wiadomo, że nie podlegają zapisowi (np. sami boty): uzupełnianie nie pyta
+/// o nie klienta przy każdym połączeniu. Trzymane w pamięci — po restarcie programu każdy taki
+/// mecz jest zapytany jeszcze raz.
+#[derive(Default)]
+pub struct Filtered(Mutex<HashSet<i64>>);
+
+impl Filtered {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn contains(&self, game_id: i64) -> bool {
+        self.0.lock().is_ok_and(|set| set.contains(&game_id))
+    }
+
+    fn insert(&self, game_id: i64) {
+        if let Ok(mut set) = self.0.lock() {
+            set.insert(game_id);
+        }
+    }
+}
+
 /// Konto zalogowane w kliencie, w formie modelu aplikacji.
 pub fn account_of(summoner: &CurrentSummoner) -> Account {
     Account {
@@ -94,7 +117,7 @@ pub async fn import_history_with<S: Source>(
     pause: Duration,
     progress: Progress<'_>,
 ) -> AppResult<ImportReport> {
-    import_pages(lcu, db, account, max, pause, progress).await
+    import_pages(lcu, db, account, max, pause, progress, None).await
 }
 
 /// Uzupełnianie braków [D15]: najnowsze mecze do pierwszej strony indeksu znanej w całości,
@@ -119,7 +142,31 @@ pub async fn backfill_missing_with<S: Source>(
     pause: Duration,
     progress: Progress<'_>,
 ) -> AppResult<ImportReport> {
-    import_pages(lcu, db, account, Some(BACKFILL_MAX), pause, progress).await
+    import_pages(lcu, db, account, Some(BACKFILL_MAX), pause, progress, None).await
+}
+
+/// Jak [`backfill_missing`], ale mecze z `filtered` (raz uznane za niepodlegające zapisowi)
+/// są pomijane bez pytania, a nowo odrzucone są do niego dopisywane.
+pub async fn backfill_missing_filtered<S: Source>(
+    lcu: &S,
+    db: &Db,
+    account: &Account,
+    filtered: &Filtered,
+) -> AppResult<ImportReport> {
+    match import_pages(
+        lcu,
+        db,
+        account,
+        Some(BACKFILL_MAX),
+        PAUSE,
+        &|_| {},
+        Some(filtered),
+    )
+    .await
+    {
+        Err(AppError::Lcu(LcuError::NotFound)) => Ok(ImportReport::default()),
+        result => result,
+    }
 }
 
 /// Mecze od najnowszego: dla każdego, którego baza nie ma albo ma bez statystyk, pełny mecz
@@ -131,6 +178,7 @@ async fn import_pages<S: Source>(
     max: Option<u32>,
     pause: Duration,
     progress: Progress<'_>,
+    filtered: Option<&Filtered>,
 ) -> AppResult<ImportReport> {
     let mut report = ImportReport::default();
     let limit = max.unwrap_or(u32::MAX);
@@ -163,6 +211,11 @@ async fn import_pages<S: Source>(
                 report.skipped_filtered += 1;
                 continue;
             }
+            // Mecz raz uznany za niepodlegający zapisowi: bez pytania do klienta.
+            if filtered.is_some_and(|known| known.contains(game.game_id)) {
+                report.skipped_filtered += 1;
+                continue;
+            }
             let existing = db.lock().and_then(|conn| get_match(&conn, game.game_id))?;
             if existing.as_ref().is_some_and(|record| record.stats_fetched) {
                 report.skipped_existing += 1;
@@ -179,7 +232,12 @@ async fn import_pages<S: Source>(
                             report.fetched += 1;
                             report.new_players += new_players;
                         }
-                        Ok(Saved::Filtered) => report.skipped_filtered += 1,
+                        Ok(Saved::Filtered) => {
+                            report.skipped_filtered += 1;
+                            if let Some(known) = filtered {
+                                known.insert(game.game_id);
+                            }
+                        }
                         Err(error) => return Err(error),
                     }
                 }
