@@ -39,8 +39,13 @@ describe("TopBar", () => {
     const mark = document.querySelector(".dqmark");
     expect(mark?.tagName.toLowerCase()).toBe("svg");
     expect(mark).toHaveAttribute("viewBox", "0 0 1024 1024");
-    expect(mark?.querySelector("circle")).toHaveAttribute("r", "300");
-    expect(mark?.querySelector("path")).toHaveAttribute("d", "M668 668L812 812");
+    // Geometria ikony wybranej 2026-12-23 (wariant B3a) — te same liczby co w skrypcie, który ją rysuje.
+    expect(mark).toHaveAttribute("stroke-width", "150");
+    const circle = mark?.querySelector("circle");
+    expect(circle).toHaveAttribute("cx", "494.5");
+    expect(circle).toHaveAttribute("cy", "494.5");
+    expect(circle).toHaveAttribute("r", "235");
+    expect(mark?.querySelector("path")).toHaveAttribute("d", "M561.7 561.7L738.4 738.4");
   });
 
   it("trzy zakładki na środku paska, z ikoną i podpisem, osobno od przycisków okna", async () => {
