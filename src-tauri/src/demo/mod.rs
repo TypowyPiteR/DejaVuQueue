@@ -416,6 +416,7 @@ impl GamePlan {
             phase: String::new(),
             game_data: GameflowGameData {
                 game_id: self.game_id,
+                game_mode: String::new(),
                 queue: QueueInfo {
                     id: self.queue.id,
                     description: self.queue.name.into(),

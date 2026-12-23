@@ -404,6 +404,7 @@ mod tests {
             phase: phase.into(),
             game_data: GameflowGameData {
                 game_id,
+                game_mode: String::new(),
                 queue: QueueInfo {
                     id: 450,
                     description: "ARAM".into(),

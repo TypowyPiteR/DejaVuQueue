@@ -43,6 +43,14 @@ pub fn is_recorded_game(session: &GameflowSession) -> bool {
     (game.team_one.is_empty() && game.team_two.is_empty()) || humans >= 2
 }
 
+/// Arena [D17], [D18]: klient wkłada wszystkich graczy do jednej listy (`teamOne`) i nie podaje
+/// drużyn — prawdziwe są dopiero w pełnym meczu (`stats.playerSubteamId`). Rozpoznawana po trybie
+/// gry `CHERRY`, zapasowo po kolejce 1700 albo 1710.
+pub fn is_arena(session: &GameflowSession) -> bool {
+    let game = &session.game_data;
+    game.game_mode == "CHERRY" || matches!(game.queue.id, 1700 | 1710)
+}
+
 /// Szkielet meczu zapisywany w chwili rozpoczęcia gry [D16]; `None`, gdy mecz nie podlega zapisowi.
 /// `names` to poznane już nazwy graczy (klucz: `puuid`).
 pub fn skeleton_from_session(
@@ -54,6 +62,9 @@ pub fn skeleton_from_session(
         return None;
     }
     let game = &session.game_data;
+    // W Arenie lista klienta nie mówi, kto gra z użytkownikiem w parze: do pełnego meczu
+    // sojusznikiem jest tylko użytkownik, a pozostali są przeciwnikami.
+    let arena = is_arena(session);
     let mut players = Vec::new();
     let mut owner_team = TEAM_ONE;
     for (team, members) in [(TEAM_ONE, &game.team_one), (TEAM_TWO, &game.team_two)] {
@@ -62,12 +73,13 @@ pub fn skeleton_from_session(
                 continue;
             }
             let is_owner = member.puuid == account.puuid;
+            let side = if arena && !is_owner { TEAM_TWO } else { team };
             if is_owner {
-                owner_team = team;
+                owner_team = side;
             }
             players.push(skeleton_player(
                 &member.puuid,
-                team,
+                side,
                 is_owner,
                 member.champion_id,
                 account,
@@ -158,6 +170,11 @@ pub fn merge_full_match(rec: &mut MatchRecord, full: &FullMatch) -> AppResult<()
             .find(|team| team.team_id == team_id)
             .and_then(|team| win_from(&team.win))
     };
+    // Arena i inne tryby z większą liczbą drużyn: klient zna tylko dwa identyfikatory drużyn
+    // (po połowie graczy lobby), a prawdziwą drużynę gracza dają jego statystyki. Drużyną gracza
+    // jest wtedy ta „mniejsza” — sojusznikiem zostaje partner z pary, nie cała połowa lobby.
+    let subteam =
+        |stats: &serde_json::Value| stats["playerSubteamId"].as_i64().filter(|id| *id > 0);
 
     let mut players = Vec::new();
     let mut owner_team = rec.owner_team;
@@ -173,25 +190,26 @@ pub fn merge_full_match(rec: &mut MatchRecord, full: &FullMatch) -> AppResult<()
         if player.puuid.is_empty() {
             continue;
         }
+        let stats = &participant.stats;
+        let team = subteam(stats).unwrap_or(participant.team_id);
         let is_owner = player.puuid == rec.account_puuid;
         if is_owner {
-            owner_team = participant.team_id;
+            owner_team = team;
         }
 
-        let stats = &participant.stats;
         let number = |key: &str| stats[key].as_i64();
         let perks = PERK_SLOTS.map(number);
         players.push(MatchPlayerRecord {
             puuid: player.puuid.clone(),
             game_name: non_empty(&player.game_name),
             tag_line: non_empty(&player.tag_line),
-            team: participant.team_id,
+            team,
             is_owner,
             champion_id: participant.champion_id,
             kills: number("kills").map(|value| value as i32),
             deaths: number("deaths").map(|value| value as i32),
             assists: number("assists").map(|value| value as i32),
-            win: team_win(participant.team_id).or_else(|| stats["win"].as_bool()),
+            win: team_win(team).or_else(|| stats["win"].as_bool()),
             spell1_id: Some(participant.spell1_id),
             spell2_id: Some(participant.spell2_id),
             perks: perks
@@ -339,6 +357,7 @@ mod tests {
             phase: "ChampSelect".into(),
             game_data: GameflowGameData {
                 game_id: 500,
+                game_mode: String::new(),
                 queue: QueueInfo {
                     id: 450,
                     description: "ARAM".into(),
@@ -514,6 +533,106 @@ mod tests {
         let rec = skeleton_from_session(&session, &account(ME), &HashMap::new()).expect("szkielet");
         assert_eq!(rec.players.len(), 1);
         assert!(rec.players[0].is_owner);
+    }
+
+    /// Puuidy sojuszników użytkownika w zapisanym meczu (włącznie z użytkownikiem).
+    fn allies_of(rec: &MatchRecord) -> Vec<&str> {
+        rec.players
+            .iter()
+            .filter(|player| rec.is_ally(player))
+            .map(|player| player.puuid.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn arena_session_keeps_the_owner_alone_among_allies() {
+        // Arena (tryb gry „CHERRY”, kolejka 1700): klient wkłada wszystkich graczy do jednej listy
+        // i nie podaje drużyn. Dopóki partner z pary nie jest znany, sojusznikiem jest tylko
+        // użytkownik — nikt nie trafia do „Sojusznicy” przez sam fakt tej samej listy.
+        let mut arena = session(
+            11,
+            vec![
+                member(ME, 1),
+                member("a", 2),
+                member("b", 3),
+                member("c", 4),
+            ],
+            Vec::new(),
+        );
+        arena.game_data.game_mode = "CHERRY".into();
+        arena.game_data.queue.id = 1700;
+        arena.game_data.queue.description = "Arena".into();
+
+        let rec = skeleton_from_session(&arena, &account(ME), &HashMap::new()).expect("szkielet");
+
+        assert_eq!(rec.players.len(), 4);
+        assert_eq!(allies_of(&rec), [ME]);
+
+        // Ten sam skład poza Areną: listy klienta rozstrzygają jak dotąd.
+        let normal = session(
+            11,
+            vec![
+                member(ME, 1),
+                member("a", 2),
+                member("b", 3),
+                member("c", 4),
+            ],
+            Vec::new(),
+        );
+        let rec = skeleton_from_session(&normal, &account(ME), &HashMap::new()).expect("szkielet");
+        assert_eq!(allies_of(&rec), [ME, "a", "b", "c"]);
+    }
+
+    #[test]
+    fn arena_allies_come_from_the_subteam_of_the_full_match() {
+        // Jak klient naprawdę opisuje Arenę (próbka z 2026-05, 16 graczy): `teamId` to tylko 100
+        // albo 200 — po połowie graczy lobby — a drużynę gracza daje `stats.playerSubteamId`;
+        // `teams` ma drużynę 100 jako wygraną i drużynę 0 jako przegraną.
+        let roster = [
+            (ME, 100, 2),
+            ("partner", 100, 2),
+            ("w1", 100, 1),
+            ("w2", 100, 1),
+            ("w3", 100, 3),
+            ("w4", 100, 3),
+            ("w5", 100, 4),
+            ("w6", 100, 4),
+            ("l1", 200, 5),
+            ("l2", 200, 5),
+            ("l3", 200, 6),
+            ("l4", 200, 6),
+            ("l5", 200, 7),
+            ("l6", 200, 7),
+            ("l7", 200, 8),
+            ("l8", 200, 8),
+        ];
+        let players: Vec<(Identity, Participant)> = roster
+            .iter()
+            .enumerate()
+            .map(|(index, (puuid, team_id, subteam))| {
+                let stats = json!({"playerSubteamId": subteam, "win": *team_id == 100});
+                player(index as i64 + 1, puuid, *team_id, stats)
+            })
+            .collect();
+        let full = full_match(vec![team(100, "Win"), team(0, "Fail")], &players);
+        let mut rec = skeleton();
+        rec.owner_team = 100;
+
+        merge_full_match(&mut rec, &full).expect("scalenie");
+
+        assert_eq!(rec.players.len(), 16);
+        // Sojusznikiem jest tylko partner z pary, nie siedmiu graczy z tej samej połowy lobby.
+        assert_eq!(
+            rec.players
+                .iter()
+                .filter(|player| rec.is_ally(player))
+                .map(|player| player.puuid.as_str())
+                .collect::<Vec<_>>(),
+            [ME, "partner"]
+        );
+        assert_eq!(rec.owner_team, 2);
+        // Wynik użytkownika: z jego własnych statystyk, bo drużyny „2” nie ma na liście drużyn.
+        assert_eq!(rec.owner_win, Some(true));
     }
 
     #[test]

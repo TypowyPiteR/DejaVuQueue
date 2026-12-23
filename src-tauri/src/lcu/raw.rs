@@ -47,6 +47,8 @@ pub struct GameflowSession {
 pub struct GameflowGameData {
     /// Identyfikator meczu; w `Lobby` po grze zostaje identyfikator poprzedniego meczu.
     pub game_id: i64,
+    /// Tryb gry wg klienta, np. `CLASSIC`, `KIWI` (ARAM), `CHERRY` (Arena).
+    pub game_mode: String,
     pub queue: QueueInfo,
     pub team_one: Vec<TeamPlayer>,
     pub team_two: Vec<TeamPlayer>,

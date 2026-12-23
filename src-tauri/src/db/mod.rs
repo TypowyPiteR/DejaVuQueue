@@ -10,7 +10,11 @@ use crate::error::{AppError, AppResult};
 pub const DB_FILE: &str = "dejavu-queue.sqlite";
 
 /// Migracje od najstarszej; numer wersji w `PRAGMA user_version` to indeks + 1.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("game_data.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("schema.sql"),
+    include_str!("game_data.sql"),
+    include_str!("arena_teams.sql"),
+];
 
 /// Jedno połączenie współdzielone przez wątki; połączenie rusqlite nie jest `Sync`.
 pub struct Db(pub Mutex<Connection>);
@@ -198,7 +202,7 @@ mod tests {
     use super::*;
     use crate::db::game_data::game_data as cached;
     use crate::db::matches::upsert_full;
-    use testdata::{five_vs_five, record};
+    use testdata::{OWNER, five_vs_five, record, spec};
 
     fn table_count(conn: &rusqlite::Connection) -> i64 {
         conn.query_row(
@@ -215,6 +219,70 @@ mod tests {
         let db = open_in_memory().unwrap();
 
         assert_eq!(table_count(&db.lock().unwrap()), 5);
+    }
+
+    #[test]
+    fn migration_recounts_arena_teams_from_saved_stats() {
+        // Mecz Areny zapisany przed poprawką: drużyny 100 i 200 (po połowie lobby), choć w
+        // statystykach gracza jest jego prawdziwa drużyna (playerSubteamId). Migracja przelicza
+        // drużyny z tych statystyk.
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        let arena = vec![
+            spec(OWNER, 100, true, 1),
+            spec("p1", 100, false, 2),
+            spec("p2", 100, false, 3),
+            spec("e1", 200, false, 4),
+        ];
+        upsert_full(&conn, &record(7, 1000, Some(true), &arena)).unwrap();
+        conn.execute_batch(
+            r#"
+            UPDATE match_player SET stats_json = CASE puuid
+                WHEN 'ja' THEN '{"playerSubteamId": 2, "win": true}'
+                WHEN 'p1' THEN '{"playerSubteamId": 2, "win": true}'
+                WHEN 'p2' THEN '{"playerSubteamId": 1, "win": true}'
+                ELSE '{"playerSubteamId": 5, "win": false}'
+            END
+            WHERE game_id = 7;
+            "#,
+        )
+        .unwrap();
+
+        conn.execute_batch(MIGRATIONS[2]).unwrap();
+
+        let team = |puuid: &str| -> i64 {
+            conn.query_row(
+                "SELECT team FROM match_player WHERE game_id = 7 AND puuid = ?1",
+                [puuid],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(team(OWNER), 2);
+        assert_eq!(team("p1"), 2);
+        assert_eq!(team("p2"), 1);
+        assert_eq!(team("e1"), 5);
+        let owner_team: i64 = conn
+            .query_row(
+                "SELECT owner_team FROM \"match\" WHERE game_id = 7",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(owner_team, 2);
+
+        // Mecz bez Areny (bez playerSubteamId) zostaje bez zmian, także po powtórzeniu migracji.
+        upsert_full(&conn, &record(8, 1000, Some(false), &five_vs_five())).unwrap();
+        conn.execute_batch(MIGRATIONS[2]).unwrap();
+        let normal: i64 = conn
+            .query_row(
+                "SELECT team FROM match_player WHERE game_id = 8 AND puuid = 'e1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(normal, 200);
+        assert_eq!(team(OWNER), 2);
     }
 
     #[test]
