@@ -436,7 +436,10 @@ mod tests {
 
     #[test]
     fn signature_is_checked_against_the_public_key() {
-        let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        // Ed25519 wprost: takim kluczem podpisuje `tauri signer`, a nowszy minisign generuje domyślnie
+        // już algorytm postkwantowy o innym formacie podpisu.
+        let pair = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+            .unwrap();
         let public_key = tauri_public_key(&pair);
         let payload = b"zawartosc pliku z aktualizacja".to_vec();
         let signed = minisign::sign(None, &pair.sk, payload.as_slice(), None, None)
@@ -450,7 +453,9 @@ mod tests {
         let mut changed = payload.clone();
         changed[0] ^= 1;
         assert!(verify(&public_key, &changed, &signature).is_err());
-        let other = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        let other =
+            minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+                .unwrap();
         assert!(verify(&tauri_public_key(&other), &payload, &signature).is_err());
         assert!(verify(&public_key, &payload, "bm90IHBvZHNwaXM").is_err());
         // Sama linia klucza (base64 42 bajtów) to nie jest format konfiguracji.

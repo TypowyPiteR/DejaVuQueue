@@ -38,9 +38,9 @@ tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tempfile = "3"
 zip = { version = "9", default-features = false, features = ["deflate"] }
-minisign-verify = "0.2"
+minisign-verify = "0.3"
 # Migotanie przycisku okna na pasku zadań (sygnał bez przejmowania focusa)
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -52,6 +52,6 @@ panic = "abort"
 strip = true
 
 [dev-dependencies]
-minisign = "0.7"
+minisign = "0.11"
 rcgen = "0.14.12"
 tokio-rustls = "0.26.6"
