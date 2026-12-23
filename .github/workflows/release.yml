@@ -21,7 +21,10 @@ jobs:
     timeout-minutes: 60
 
     steps:
+      # Cała historia z tagami: do opisu wydania potrzeba poprzedniego tagu.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v7
         with:
@@ -65,6 +68,14 @@ jobs:
       - name: Build the portable program
         run: npx tauri build --no-bundle
 
+      # Okno programu rysuje WebView2; na runnerze bywa nie zainstalowane.
+      - uses: ./.github/actions/webview2
+
+      # Zrzuty tej wersji: program budowany wyżej, w trybie demo, po angielsku. Idą do wydania
+      # i do opisu; README pokazuje zrzuty najnowszego wydania.
+      - name: Screenshots of this version
+        run: node scripts/release-shots.mjs src-tauri/target/release/dejavu-queue.exe shots
+
       - name: Zip
         id: pack
         shell: pwsh
@@ -88,10 +99,25 @@ jobs:
           "${{ steps.pack.outputs.zip }}.sig"
           "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/${{ steps.pack.outputs.zip }}"
 
+      # Poprzedni tag i tematy commitów od niego — skrypt wybiera z nich zmiany widoczne w programie.
+      - name: Release notes
+        shell: bash
+        run: |
+          previous="$(git tag --list 'v*' --sort=-v:refname | awk -v current="$GITHUB_REF_NAME" 'found { print; exit } $0 == current { found = 1 }')"
+          : > changes.txt
+          [ -z "$previous" ] || git log --format=%s "$previous..HEAD" -- src src-tauri > changes.txt
+          node scripts/release-notes.mjs "$GITHUB_REF_NAME" --previous "$previous" --changes changes.txt > release-notes.md
+
       - name: Publish
         uses: softprops/action-gh-release@v3
         with:
+          name: Déjà Queue ${{ steps.version.outputs.version }}
+          body_path: release-notes.md
           files: |
             ${{ steps.pack.outputs.zip }}
             ${{ steps.pack.outputs.zip }}.sig
             latest.json
+            shots/screenshot-game.png
+            shots/screenshot-postgame.png
+            shots/screenshot-history.png
+            shots/screenshot-settings.png

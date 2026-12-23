@@ -4,10 +4,9 @@ Development API Key.txt
 .env.*
 
 # Dokumenty robocze: podgląd makiet, burza mózgów, projekty, plany, notatki, odbiory — wszystko
-# w katalogu docs/ jest lokalne i nie idzie do repozytorium, poza zrzutami do README
+# w katalogu docs/ jest lokalne i nie idzie do repozytorium
 .superpowers/
 /docs/*
-!/docs/screenshots/
 
 # Dane aplikacji (baza z meczami, konfiguracja, ikony) — nigdy do repozytorium
 dane/

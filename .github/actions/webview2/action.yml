@@ -1,0 +1,22 @@
+# Środowisko uruchomieniowe WebView2 (rysuje okno programu): sprawdza, czy jest, i instaluje je,
+# gdy nie ma. Potrzebne krokom, które uruchamiają program w oknie — zrzutom ekranów wydania.
+name: WebView2 runtime
+description: Makes sure the WebView2 runtime is installed, for steps that run the app window.
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      run: |
+        $id = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+        $installed = @(
+          "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$id",
+          "HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$id"
+        ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+        if ($installed) {
+          "WebView2 runtime " + (Get-ItemProperty $installed).pv
+        } else {
+          $bootstrapper = Join-Path $env:RUNNER_TEMP "webview2.exe"
+          Invoke-WebRequest "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile $bootstrapper
+          Start-Process $bootstrapper -ArgumentList "/silent", "/install" -Wait
+          "WebView2 runtime installed"
+        }

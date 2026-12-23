@@ -10,9 +10,11 @@ Everything stays on your computer. The app only reads the local API of the Leagu
 does not use the official Riot API, never sends player data anywhere and has no telemetry. The only
 outgoing traffic is GitHub, for update checks.
 
-![The Game screen](docs/screenshots/now.png)
+![The Game screen](https://github.com/TypowyPiteR/DejaVuQueue/releases/latest/download/screenshot-game.png)
 
-*The screenshots show sample data from the demo mode.*
+*The screenshots show the newest release with sample data from the demo mode. Each
+[release](https://github.com/TypowyPiteR/DejaVuQueue/releases) page keeps the screenshots of its
+version.*
 
 ## What it does
 
@@ -25,12 +27,12 @@ outgoing traffic is GitHub, for update checks.
   the note field; Enter saves and moves on, Esc discards. Text you have not saved is kept when the
   screen changes.
 
-  ![The Postgame screen](docs/screenshots/postgame.png)
+  ![The Postgame screen](https://github.com/TypowyPiteR/DejaVuQueue/releases/latest/download/screenshot-postgame.png)
 
 - **History.** Search players, open a player's page (champions, balance, average K/D/A, notes) and
   expand any shared match to see the build, spells, runes and stats of that game.
 
-  ![The History screen](docs/screenshots/history.png)
+  ![The History screen](https://github.com/TypowyPiteR/DejaVuQueue/releases/latest/download/screenshot-history.png)
 
 - **Tray.** The close button hides the window to the tray (the app keeps running and detecting
   games); the tray menu has Open, History, Settings and Quit. Started with Windows, the app waits in
@@ -39,7 +41,7 @@ outgoing traffic is GitHub, for update checks.
   window forward when a game is found, interface language, the data folder, a backup to one ZIP file
   and deleting all data.
 
-  ![The Settings screen](docs/screenshots/settings.png)
+  ![The Settings screen](https://github.com/TypowyPiteR/DejaVuQueue/releases/latest/download/screenshot-settings.png)
 
 ## Download and run
 
@@ -112,7 +114,9 @@ npx tauri build --no-bundle                  # the program: src-tauri/target/rel
 
 The demo mode (`npm run demo`) plays the whole loop on sample data in a separate `dane-demo` folder —
 for looking at the screens without playing. Each cycle shows the idle screens (client off, client
-unreachable, a failed save), a dodged champion select and a full game.
+unreachable, a failed save), a dodged champion select and a full game. Without the League client the
+demo has no game icons; the release screenshots are made from the built program by
+`scripts/release-shots.mjs`, which adds the icons of the demo data first.
 
 ## Project layout
 

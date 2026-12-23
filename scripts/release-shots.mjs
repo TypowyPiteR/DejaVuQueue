@@ -1,0 +1,422 @@
+// Zrzuty ekranów wydania: uruchamia zbudowany program w trybie demo, ustawia angielski i zapisuje
+// cztery ekrany — „Game”, „Postgame”, „History”, „Settings”. Zrzuty są z tego właśnie programu,
+// więc strona wydania i README pokazują dokładnie tę wersję.
+//
+// Bez klienta League demo nie ma ikon postaci, przedmiotów i zaklęć (pokazuje kafelki z literą),
+// więc skrypt wstawia je do folderu danych demo z Data Dragon — publicznego zasobu Riota.
+// Bez sieci skrypt robi zrzuty bez ikon i o tym informuje.
+//
+// Użycie: node scripts/release-shots.mjs <program.exe> <katalog-docelowy>
+
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const [, , programArg, outArg] = process.argv;
+if (!programArg || !outArg) {
+  console.error("Użycie: node scripts/release-shots.mjs <program.exe> <katalog-docelowy>");
+  process.exit(2);
+}
+const program = resolve(programArg);
+const outDir = resolve(outArg);
+if (!existsSync(program)) {
+  console.error(`Nie ma programu: ${program}`);
+  process.exit(2);
+}
+mkdirSync(outDir, { recursive: true });
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+const PORT = 9333;
+const profile = join(tmpdir(), `dejavu-queue-shots-webview-${process.pid}`);
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// --- Ikony z Data Dragon -------------------------------------------------------------
+
+const DATA_DRAGON = "https://ddragon.leagueoflegends.com";
+// Nazwy plików zaklęć przywoływacza w Data Dragon; id spoza tabeli są pomijane ze stosownym
+// komunikatem.
+const SPELL_IMAGES = {
+  3: "SummonerExhaust",
+  4: "SummonerFlash",
+  6: "SummonerHaste",
+  7: "SummonerHeal",
+  11: "SummonerSmite",
+  12: "SummonerTeleport",
+  14: "SummonerDot",
+  21: "SummonerBarrier",
+};
+
+// Co demo losuje: te same stałe co w rdzeniu, czytane z jego źródła, żeby nie dublować list.
+function demoPools() {
+  const path = join(repoRoot, "src-tauri", "src", "demo", "mod.rs");
+  const source = readFileSync(path, "utf8");
+  const pool = (name) => {
+    const match = source.match(new RegExp(`const ${name}: \\[i64; \\d+\\] = \\[([\\d\\s,]+)\\]`));
+    if (!match) throw new Error(`W ${path} nie ma puli ${name}.`);
+    return match[1]
+      .split(",")
+      .map((id) => id.trim())
+      .filter(Boolean)
+      .map(Number);
+  };
+  return {
+    champions: pool("CHAMPIONS"),
+    spells: pool("SPELLS"),
+    items: [...pool("ITEMS"), ...pool("TRINKETS")],
+  };
+}
+
+async function fetchJson(url) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+  if (!response.ok) throw new Error(`HTTP ${response.status} dla ${url}`);
+  return response.json();
+}
+
+async function inParallel(items, worker, width = 6) {
+  let next = 0;
+  const run = async () => {
+    while (next < items.length) await worker(items[next++]);
+  };
+  await Promise.all(Array.from({ length: Math.min(width, items.length) }, run));
+}
+
+// Wstawia ikony do pamięci podręcznej demo (`ikony/<rodzaj>/<id>.png` obok bazy), skąd program
+// bierze je w pierwszej kolejności. Zwraca liczbę ikon, których nie udało się pobrać.
+async function putIcons(dataDir) {
+  const pools = demoPools();
+  const version = (await fetchJson(`${DATA_DRAGON}/api/versions.json`))[0];
+  const championList = await fetchJson(`${DATA_DRAGON}/cdn/${version}/data/en_US/champion.json`);
+  const fileOf = new Map(Object.values(championList.data).map((entry) => [Number(entry.key), entry.image.full]));
+  const images = `${DATA_DRAGON}/cdn/${version}/img`;
+  const jobs = [];
+  const missing = [];
+  for (const id of pools.champions) {
+    const file = fileOf.get(id);
+    if (file) jobs.push([join("champion", `${id}.png`), `${images}/champion/${file}`]);
+    else missing.push(`champion ${id}: brak na Data Dragon`);
+  }
+  for (const id of pools.spells) {
+    const name = SPELL_IMAGES[id];
+    if (name) jobs.push([join("spell", `${id}.png`), `${images}/spell/${name}.png`]);
+    else missing.push(`spell ${id}: nieznana nazwa pliku`);
+  }
+  for (const id of pools.items) {
+    jobs.push([join("item", `${id}.png`), `${images}/item/${id}.png`]);
+  }
+  const pending = jobs.filter(([relative]) => !existsSync(join(dataDir, "ikony", relative)));
+  // Zwraca liczbę błędów pobierania; rzeczy, których w Data Dragon po prostu nie ma, są tylko
+  // zgłaszane (np. przedmiot usunięty z gry).
+  await inParallel(pending, async ([relative, url]) => {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const target = join(dataDir, "ikony", relative);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, Buffer.from(await response.arrayBuffer()));
+    } catch (problem) {
+      missing.push(`${relative.replace(/\\/g, "/")}: ${problem.message}`);
+    }
+  });
+  const unavailable = missing.filter((line) => /brak na Data Dragon|nieznana nazwa|HTTP 40[34]$/.test(line)).length;
+  console.log(`ikony: ${pending.length - missing.length} z ${pending.length} pobrane, wstawione do ${join(dataDir, "ikony")}`);
+  for (const line of missing) console.warn(`  brak: ${line}`);
+  return missing.length - unavailable;
+}
+
+// --- Program i okno -------------------------------------------------------------------
+
+let child = null;
+let exited = null;
+
+function startApp() {
+  removeProfile();
+  child = spawn(program, ["--demo"], {
+    stdio: "ignore",
+    env: {
+      ...process.env,
+      WEBVIEW2_USER_DATA_FOLDER: profile,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`,
+    },
+  });
+  exited = new Promise((done) => child.once("exit", () => done(true)));
+}
+
+async function stopApp() {
+  if (!child) return;
+  try {
+    await run(() => window.__TAURI_INTERNALS__?.invoke("quit") ?? true);
+  } catch {
+    /* okno już zamknięte albo protokół niedostępny */
+  }
+  if (!(await Promise.race([exited, sleep(8000).then(() => false)]))) {
+    try {
+      execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+    } catch {
+      /* już nie działa */
+    }
+  }
+  await Promise.race([exited, sleep(5000)]);
+  child = null;
+  if (ws) {
+    try {
+      ws.close();
+    } catch {
+      /* połączenie już zerwane */
+    }
+    ws = null;
+  }
+  removeProfile();
+}
+
+// Profil przeglądarki trzymają jeszcze przez chwilę procesy WebView2 po zamknięciu okna, więc
+// kasowanie jest powtarzane; to, co zostanie, nie szkodzi (katalog tymczasowy z numerem procesu).
+async function removeProfile() {
+  for (let i = 0; i < 12 && existsSync(profile); i++) {
+    try {
+      rmSync(profile, { recursive: true, force: true });
+    } catch {
+      await sleep(500);
+    }
+  }
+}
+
+// Czeka, aż okno wystawi stronę do sterowania (port debugowania WebView2).
+async function waitForPage(limitMs) {
+  const deadline = Date.now() + limitMs;
+  while (Date.now() < deadline) {
+    try {
+      const targets = await (await fetch(`http://127.0.0.1:${PORT}/json`, { signal: AbortSignal.timeout(2000) })).json();
+      if (targets.some((target) => target.type === "page")) return;
+    } catch {
+      /* program jeszcze startuje */
+    }
+    await sleep(300);
+  }
+  throw new Error("Okno programu nie wystawiło strony do sterowania (czy jest zainstalowane WebView2?).");
+}
+
+// --- Sterowanie oknem ----------------------------------------------------------------
+
+let ws = null;
+let nextId = 1;
+const pending = new Map();
+
+async function connect() {
+  const targets = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
+  const page = targets.find((target) => target.type === "page");
+  ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((ok, fail) => {
+    ws.onopen = ok;
+    ws.onerror = fail;
+  });
+  ws.addEventListener("message", (event) => {
+    const message = JSON.parse(event.data);
+    const wait = pending.get(message.id);
+    if (wait) {
+      pending.delete(message.id);
+      wait(message);
+    }
+  });
+}
+
+function call(method, params) {
+  return new Promise((ok, fail) => {
+    if (!ws || ws.readyState !== 1) return fail(new Error("połączenie z oknem zamknięte"));
+    const id = nextId++;
+    pending.set(id, ok);
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+}
+
+async function run(body, arg) {
+  const reply = await call("Runtime.evaluate", {
+    expression: `(${body})(${JSON.stringify(arg) ?? ""})`,
+    awaitPromise: true,
+    returnByValue: true,
+  });
+  if (reply.result?.exceptionDetails) {
+    throw new Error("Błąd w oknie: " + JSON.stringify(reply.result.exceptionDetails).slice(0, 300));
+  }
+  return reply.result?.result?.value;
+}
+
+async function waitFor(condition, what, limitMs = 150_000) {
+  const ready = await run(
+    async ([source, limit]) => {
+      const ok = new Function("return (" + source + ")");
+      const started = Date.now();
+      while (Date.now() - started < limit) {
+        try {
+          if (await ok()) return true;
+        } catch {
+          /* ekran jeszcze nie jest gotowy */
+        }
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      return false;
+    },
+    [condition, limitMs],
+  );
+  if (!ready) throw new Error(`Czas minął: ${what}.`);
+}
+
+async function shot(name) {
+  // Znacznik „Demo” znika, a ścieżka folderu danych dostaje neutralny tekst — zrzut ma pokazać
+  // program, a nie maszynę, na której go zrobiono.
+  await run(() => {
+    document.querySelector(".dqdemo")?.remove();
+    const path = document.querySelector(".settings .dir code");
+    if (path) path.textContent = "C:\\Games\\DejaVuQueue\\data";
+    return true;
+  });
+  await sleep(250);
+  const reply = await call("Page.captureScreenshot", { format: "png" });
+  const file = join(outDir, name);
+  writeFileSync(file, Buffer.from(reply.result.data, "base64"));
+  console.log(`zrzut: ${file}`);
+}
+
+// --- Przebieg ----------------------------------------------------------------------------
+
+async function attempt(number) {
+  console.log(`próba ${number}`);
+  startApp();
+  await waitForPage(60_000);
+  const dataDir = join(dirname(program), "dane-demo");
+  for (let i = 0; i < 30 && !existsSync(dataDir); i++) await sleep(200);
+  let withoutIcons = 0;
+  try {
+    withoutIcons = await putIcons(dataDir);
+  } catch (problem) {
+    console.warn(`ikony: pomijam (${problem.message}) — zrzuty będą bez ikon gry.`);
+    withoutIcons = 1;
+  }
+  await connect();
+
+  // Język: systemowy bywa polski, a zrzuty mają być po angielsku, jak README.
+  await run(async () => {
+    if (document.documentElement.lang === "en") return;
+    document.querySelectorAll(".dqtab")[2].click();
+    for (let i = 0; i < 60 && !document.querySelector("input[name=settings-language][value=en]"); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    const english = document.querySelector("input[name=settings-language][value=en]");
+    if (!english) throw new Error("Brak przełącznika języka w ustawieniach.");
+    english.click();
+    for (let i = 0; i < 40 && document.documentElement.lang !== "en"; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  });
+  await call("Page.reload");
+  await sleep(1500);
+  await waitFor(`document.querySelector(".app")`, "ekran po odświeżeniu", 20_000);
+
+  // 1. „Game”: karty dziesięciu graczy pełnego meczu, gdy wszystkie postacie są już poznane.
+  //    (Uniknięty wybór postaci z początku cyklu też pokazuje karty — bez postaci, po chwili znikają.)
+  await run(async () => {
+    document.querySelectorAll(".dqtab")[0].click();
+    return true;
+  });
+  await waitFor(
+    `(async () => {
+      if (!document.querySelector(".app.now")) return false;
+      const view = await window.__TAURI_INTERNALS__.invoke("get_now");
+      if (!view) return false;
+      const players = [view.me, ...view.allies, ...view.enemies];
+      return players.length >= 8 && players.every((player) => player.championId !== 0);
+    })()`,
+    "ekran „Game” z poznanymi postaciami",
+  );
+  await sleep(2500);
+  await shot("screenshot-game.png");
+
+  // 2. „Postgame”: ekran po meczu ze statystykami (K/D/A zamiast myślników).
+  await waitFor(
+    `document.querySelector(".app.post") && !document.querySelector(".app.post .pcard .val.kda")?.textContent.includes("—")`,
+    "ekran „Postgame”",
+  );
+  await sleep(1200);
+  await shot("screenshot-postgame.png");
+
+  // 3. „History”: strona gracza z rozwiniętym meczem (wyposażenie, zaklęcia, runy).
+  await waitFor(`document.querySelector(".status")`, "stan spoczynku po meczu");
+  const opened = await run(async () => {
+    document.querySelectorAll(".dqtab")[1].click();
+    for (let i = 0; i < 100 && !document.querySelector(".history .prow"); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    // Do zrzutu mecz z kompletnym wyposażeniem, jeśli taki jest; inaczej dowolny.
+    const suitable = (row) => {
+      const match = row.closest(".match");
+      return Boolean(match.querySelector(".mx-stats")) && !match.querySelector(".items .ic.empty");
+    };
+    const fallback = [];
+    for (const player of Array.from(document.querySelectorAll(".history .prow")).slice(0, 40)) {
+      player.click();
+      for (let i = 0; i < 50 && !document.querySelector(".history button.m-row"); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      const rows = Array.from(document.querySelectorAll(".history button.m-row")).filter((row) =>
+        /Solo|Blind/.test(row.querySelector(".m-queue")?.textContent ?? ""),
+      );
+      for (const row of rows) {
+        row.click();
+        for (let i = 0; i < 40 && !row.closest(".match").querySelector(".mx-stats"); i++) {
+          await new Promise((resolve) => setTimeout(resolve, 150));
+        }
+        if (suitable(row)) return true;
+        fallback.push(row);
+        row.click();
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+    }
+    if (fallback.length > 0) {
+      fallback[0].click();
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return true;
+    }
+    return false;
+  });
+  if (!opened) throw new Error("W „History” nie znalazł się gracz z meczem Solo/Duo albo Blind Pick do rozwinięcia.");
+  await sleep(900);
+  await shot("screenshot-history.png");
+
+  // 4. „Settings”.
+  await run(async () => {
+    document.querySelectorAll(".dqtab")[2].click();
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    return true;
+  });
+  await shot("screenshot-settings.png");
+  return withoutIcons;
+}
+
+let failed = null;
+let result = null;
+for (const number of [1, 2]) {
+  try {
+    result = await attempt(number);
+    failed = null;
+    break;
+  } catch (problem) {
+    failed = problem;
+    console.error(`próba ${number}: ${problem.message}`);
+    if (ws) {
+      try {
+        ws.close();
+      } catch {
+        /* połączenie już zerwane */
+      }
+      ws = null;
+    }
+  } finally {
+    await stopApp();
+  }
+}
+if (failed) {
+  console.error(`Zrzuty się nie udały: ${failed.message}`);
+  process.exit(1);
+}
+console.log(result === 0 ? "gotowe" : "gotowe (część ikon gry nie została pobrana)");

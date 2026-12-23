@@ -1,7 +1,8 @@
 # Ciągła integracja dla pull requestów i wypchnięć na main, w trzech równoległych zadaniach:
 #   Frontend (npm)           — sprawdzanie typów, tłumaczeń, testy interfejsu, budowa interfejsu
 #   Core (cargo)             — formatowanie, analiza statyczna, testy rdzenia
-#   Build (portable program) — budowa wydania, tylko przy wypchnięciu na main (trwa najdłużej)
+#   Build (portable program) — budowa wydania i zrzuty ekranów z niej, tylko przy wypchnięciu na main
+#   (trwa najdłużej)
 name: CI
 
 on:
@@ -79,8 +80,15 @@ jobs:
       - run: npm ci
       - run: npx tauri build --no-bundle
 
+      # Próba zrzutów wydania przy każdym pushu: gdyby na runnerze przestały się udawać, widać to
+      # tu, a nie dopiero przy wydaniu.
+      - uses: ./.github/actions/webview2
+      - run: node scripts/release-shots.mjs src-tauri/target/release/dejavu-queue.exe shots
+
       - uses: actions/upload-artifact@v7
         with:
           name: dejavu-queue-windows-x64
-          path: src-tauri/target/release/dejavu-queue.exe
+          path: |
+            src-tauri/target/release/dejavu-queue.exe
+            shots/screenshot-*.png
           if-no-files-found: error
