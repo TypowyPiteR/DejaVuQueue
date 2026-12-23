@@ -341,15 +341,18 @@ async fn client_still_logging_in_is_waited_for_and_not_reported() {
     let harness = start_without_account().await;
     const INDEX: &str = "/lol-match-history/v1/products/lol/current-summoner/matches";
 
-    tokio::time::sleep(timing().tick * 6).await;
+    // Program pyta o konto ponownie (z przerwami) i niczego nie zgłasza.
+    wait_hits(&harness, ME_PATH, 2).await;
     assert!(
         problems(&harness).is_empty(),
         "klient bez zalogowanego konta nie jest błędem: {:?}",
         problems(&harness).first()
     );
-    wait_hits(&harness, ME_PATH, 2).await;
 
-    // Klient loguje się.
+    // Klient loguje się, zanim program przestał czekać o konto (tu: po drugim pytaniu, gdy
+    // zostało jeszcze jedenaście prób) — kolejny odczyt konta udaje się i uzupełnianie rusza.
+    // Wcześniejsza wersja czekała stałe 240 ms, co na szybkim runnerze było dłużej niż wszystkie
+    // próby razem (przez co program czekał już tylko na zmianę fazy) i raz padła na CI.
     harness
         .mock
         .set(ME_PATH, fixture("current-summoner.json"))
