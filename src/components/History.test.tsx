@@ -233,6 +233,26 @@ describe("History", () => {
       fireEvent.mouseOver(cells()[1]);
       expect(cells()[1].classList.contains("tip-up")).toBe(false);
       expect(cells()[0].classList.contains("tip-up")).toBe(false);
+
+      // Powrót na ten sam element, gdy miejsce pod nim jest już inne (panel przewinięty albo
+      // okno zmieniło rozmiar): dymek liczy się od nowa.
+      cellBottom = 480;
+      fireEvent.mouseOver(cells()[0]);
+      expect(cells()[0].classList.contains("tip-up")).toBe(true);
+      cellBottom = 300;
+      fireEvent.mouseOver(cells()[0]);
+      expect(cells()[0].classList.contains("tip-up")).toBe(false);
+
+      // Wskaźnik stoi na polu, a panel się przewija: odległość od dolnej krawędzi się zmienia.
+      cellBottom = 480;
+      fireEvent.mouseOver(cells()[0]);
+      expect(cells()[0].classList.contains("tip-up")).toBe(true);
+      cellBottom = 300;
+      fireEvent.scroll(detailPanel());
+      expect(cells()[0].classList.contains("tip-up")).toBe(false);
+      cellBottom = 490;
+      fireEvent.scroll(detailPanel());
+      expect(cells()[0].classList.contains("tip-up")).toBe(true);
     } finally {
       rects.mockRestore();
     }

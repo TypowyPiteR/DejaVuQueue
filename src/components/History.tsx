@@ -200,23 +200,36 @@ function PlayerPanel({
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
   const { t } = useTranslation();
-  // Element, którego dymek jest teraz otwarty do góry (patrz `flipTip`).
+  // Element, którego dymek jest teraz otwarty do góry (patrz `placeTip`), i ten, na którym
+  // stoi wskaźnik.
   const flippedTip = useRef<HTMLElement | null>(null);
+  const hoveredTip = useRef<HTMLElement | null>(null);
 
   // Panel gracza się przewija: dymek elementu przy jego dolnej krawędzi otwiera się nad
-  // elementem, bo w dół byłby ucięty.
-  const flipTip = (event: React.MouseEvent<HTMLDivElement>) => {
-    const panel = event.currentTarget;
-    const target = (event.target as HTMLElement).closest<HTMLElement>("[data-tip]");
-    if (target === flippedTip.current) return;
+  // elementem, bo w dół byłby ucięty. Odległość od krawędzi bywa przy każdym najechaniu inna
+  // (panel się przewinął, okno zmieniło rozmiar), więc zawsze liczy się od nowa.
+  const placeTip = (panel: HTMLElement, target: HTMLElement | null) => {
+    const roomBelow = target
+      ? panel.getBoundingClientRect().bottom - target.getBoundingClientRect().bottom
+      : Infinity;
     flippedTip.current?.classList.remove("tip-up");
     flippedTip.current = null;
-    if (!target) return;
-    const roomBelow = panel.getBoundingClientRect().bottom - target.getBoundingClientRect().bottom;
-    if (roomBelow < TIP_SPACE) {
+    if (target && roomBelow < TIP_SPACE) {
       target.classList.add("tip-up");
       flippedTip.current = target;
     }
+  };
+
+  const tipOver = (event: React.MouseEvent<HTMLDivElement>) => {
+    const target = (event.target as HTMLElement).closest<HTMLElement>("[data-tip]");
+    hoveredTip.current = target;
+    placeTip(event.currentTarget, target);
+  };
+
+  // Wskaźnik stoi na elemencie, a panel się przewija: dolna krawędź zmienia odległość.
+  const tipScroll = (event: React.UIEvent<HTMLDivElement>) => {
+    const target = hoveredTip.current;
+    if (target?.isConnected) placeTip(event.currentTarget, target);
   };
 
   useEffect(() => {
@@ -445,7 +458,14 @@ function PlayerPanel({
   const portrait = champions[0]?.championId ?? page.matches[0]?.line.championId ?? 0;
 
   return (
-    <div className="detail" onMouseOver={flipTip}>
+    <div
+      className="detail"
+      onMouseOver={tipOver}
+      onScroll={tipScroll}
+      onMouseLeave={() => {
+        hoveredTip.current = null;
+      }}
+    >
       {error !== null && (
         <p className="detail-error" role="alert">
           {error}
