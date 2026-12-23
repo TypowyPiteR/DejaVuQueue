@@ -34,6 +34,7 @@ function line(gameId: number, extra: Partial<MatchLine> = {}): MatchLine {
   return {
     gameId,
     createdAtMs: NOW - gameId * HOUR,
+    gamesSince: gameId - 1,
     queueName: "ARAM: Chaos",
     isAlly: true,
     ownerWin: true,
@@ -62,6 +63,7 @@ function pageFor(puuid: string, matches: PlayerMatch[] = defaultMatches): Player
       avgKda: [9, 4.8, 7.8],
       firstAtMs: NOW - 20 * DAY,
       lastAtMs: NOW - HOUR,
+      gamesSinceLast: 0,
       champions: [
         { championId: 22, count: 3 },
         { championId: 99, count: 1 },
@@ -167,7 +169,8 @@ describe("History", () => {
 
     const first = await screen.findByRole("button", { name: /KtośInny#123/ });
     expect(within(first).getByText("4 mecze")).toBeInTheDocument();
-    expect(within(first).getByText("dziś")).toBeInTheDocument();
+    // Mecz z dziś ma godzinę — w jednym dniu bywa dużo meczów.
+    expect(within(first).getByText(/^dziś, \d\d:\d\d$/)).toBeInTheDocument();
     expect(screen.getByText("2 gracze")).toBeInTheDocument();
     // Puste pole wyszukiwania = cała lista.
     expect(searchPlayers).toHaveBeenCalledWith("", 60);

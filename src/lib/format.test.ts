@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   formatAgo,
+  formatEncounter,
   formatKda,
   formatMatches,
   formatNotes,
   formatNumber,
   formatPlayers,
+  formatWhen,
   fullName,
 } from "./format";
 
@@ -71,6 +73,41 @@ describe("formatAgo", () => {
 
   it("poświadcza daty z przyszłości słowem „dziś”", () => {
     expect(formatAgo(now + hour, now)).toBe("dziś");
+  });
+});
+
+describe("formatEncounter i formatWhen", () => {
+  // Czasy lokalne, żeby wynik nie zależał od strefy czasu maszyny z testami.
+  const now = new Date(2026, 11, 23, 20, 0).getTime();
+  const today = new Date(2026, 11, 23, 14, 5).getTime();
+
+  it("mecze z dziś mają godzinę — w jednym dniu bywa ich bardzo dużo", () => {
+    expect(formatEncounter(today, 0, now)).toBe("dziś, 14:05");
+    expect(formatEncounter(today, 7, now)).toBe("dziś, 14:05");
+    expect(formatWhen(today, now)).toBe("dziś, 14:05");
+  });
+
+  it("trzy poprzednie gry użytkownika mają nazwę od liczby gier, dalsze — czas, jaki minął", () => {
+    const yesterday = now - day;
+    expect(formatEncounter(yesterday, 0, now)).toBe("poprzedni mecz");
+    expect(formatEncounter(yesterday, 1, now)).toBe("2 mecze temu");
+    expect(formatEncounter(yesterday, 2, now)).toBe("3 mecze temu");
+    expect(formatEncounter(now - 2 * day, 4, now)).toBe("2 dni temu");
+    expect(formatEncounter(now - 40 * day, 30, now)).toBe("1 miesiąc temu");
+    // Bez liczby gier zostaje czas, jaki minął.
+    expect(formatWhen(yesterday, now)).toBe("wczoraj");
+  });
+
+  it("po angielsku tak samo: godzina, gra wcześniejsza, liczebnik", async () => {
+    const i18n = (await import("../i18n")).default;
+    await i18n.changeLanguage("en");
+    try {
+      expect(formatEncounter(today, 0, now)).toBe("today, 14:05");
+      expect(formatEncounter(now - day, 0, now)).toBe("previous game");
+      expect(formatEncounter(now - day, 1, now)).toBe("2 games ago");
+    } finally {
+      await i18n.changeLanguage("pl");
+    }
   });
 });
 

@@ -5,6 +5,7 @@ import { isFirstMeeting, playerName, splitByRelation } from "./players";
 const line: MatchLine = {
   gameId: 1,
   createdAtMs: 1_000,
+  gamesSince: 0,
   queueName: "ARAM: Chaos",
   isAlly: true,
   ownerWin: true,
@@ -25,6 +26,7 @@ const summary: Summary = {
   avgKda: [10, 4, 2],
   firstAtMs: 1_000,
   lastAtMs: 1_000,
+  gamesSinceLast: 0,
   champions: [{ championId: 4, count: 1 }],
   notesCount: 0,
 };

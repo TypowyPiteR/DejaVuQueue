@@ -166,6 +166,17 @@
   grid-column: span 3;
 }
 
+/* Pierwszy rząd („Ogółem”) [zgłoszenie 9, pkt 10]: pole czasu ma więcej miejsca na „dziś, 14:35”
+   i „poprzedni mecz”, a pola liczbowe („10 / 0”, „1 – 1”) mniej — zwarcie jak w „Historia”. */
+.now .row:not(.last) .cell:nth-child(2),
+.now .row:not(.last) .cell:nth-child(3) {
+  grid-column: span 2;
+}
+
+.now .row:not(.last) .cell:nth-child(4) {
+  grid-column: span 5;
+}
+
 /* Etykieta pola — dopiero po najechaniu; przy krawędziach wyrównana do krawędzi karty, żeby nie wychodzić poza ekran */
 .now .cell::after {
   content: attr(data-tip);

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { MatchLine, NowPlayer, NowView, Summary } from "../types";
@@ -13,12 +14,14 @@ const history: { summary: Summary; lastMatch: MatchLine } = {
     avgKda: [7.3, 3.5, 9],
     firstAtMs: 1,
     lastAtMs: 2,
+    gamesSinceLast: 0,
     champions: [],
     notesCount: 0,
   },
   lastMatch: {
     gameId: 9,
     createdAtMs: 2,
+    gamesSince: 0,
     queueName: "Szybka Gra",
     isAlly: true,
     ownerWin: false,
@@ -148,5 +151,62 @@ describe("Now", () => {
     expect(within(enemies as HTMLElement).getByText("Xanter#EUNE", { selector: ".name" })).toBeInTheDocument();
     expect(within(enemies as HTMLElement).queryByText("Zębak#EUNE")).toBeNull();
     expect(within(allies as HTMLElement).getByText("TwojNick#EUNE", { selector: ".name" })).toBeInTheDocument();
+  });
+
+  it("ostatni mecz: godzina dla dzisiejszych, nazwa od liczby gier dla trzech poprzednich", () => {
+    // Zgłoszenie 9, pkt 10: w jednym dniu bywa dużo meczów, więc mecz z dziś ma godzinę; trzy
+    // poprzednie gry użytkownika mają nazwę od liczby gier; dalsze — czas, jaki minął.
+    const now = new Date(2026, 11, 23, 20, 0).getTime();
+    const day = 86_400_000;
+    const met = (name: string, lastAtMs: number, gamesSinceLast: number): NowPlayer => {
+      const lastMatch: MatchLine = { ...history.lastMatch, createdAtMs: lastAtMs, gamesSince: gamesSinceLast };
+      return {
+        ...player(`id-${name}`, name, false, true),
+        summary: { ...history.summary, lastAtMs, gamesSinceLast },
+        lastMatch,
+        recentMatches: [lastMatch],
+      };
+    };
+    const cards: NowView = {
+      ...view,
+      enemies: [
+        met("Dzis1", new Date(2026, 11, 23, 14, 5).getTime(), 0),
+        met("Dzis2", new Date(2026, 11, 23, 9, 30).getTime(), 6),
+        met("Wczoraj1", now - day, 0),
+        met("Wczoraj2", now - day, 1),
+        met("Przedwczoraj", now - 2 * day, 2),
+        met("Stary", now - 9 * day, 12),
+      ],
+    };
+
+    render(<Now view={cards} clientConnected problem={null} />);
+
+    // Te sam napis ma dymek karty (lista wspólnych meczów), więc szukamy w polu karty.
+    const cell = (name: string) =>
+      within(screen.getByText(`${name}#EUNE`, { selector: ".name" }).closest(".pcard") as HTMLElement);
+    const value = (name: string, text: string) =>
+      expect(cell(name).getByText(text, { selector: ".cell .val" })).toBeInTheDocument();
+    value("Dzis1", "dziś, 14:05");
+    value("Dzis2", "dziś, 09:30");
+    value("Wczoraj1", "poprzedni mecz");
+    value("Wczoraj2", "2 mecze temu");
+    value("Przedwczoraj", "3 mecze temu");
+    value("Stary", "9 dni temu");
+    // Samo „dziś” nie mówi, o który z wielu meczów dnia chodzi.
+    expect(screen.queryByText("dziś", { exact: true })).toBeNull();
+  });
+
+  it("pierwszy rząd karty daje polu czasu więcej miejsca, polom liczbowym mniej", () => {
+    // Arkusz czytany z pliku: w środowisku testów import arkusza przez `?raw` jest pusty.
+    const nowCss = readFileSync("src/styles/now.css", "utf8");
+    expect(nowCss.length).toBeGreaterThan(1000);
+    const numeric = nowCss.match(
+      /\.now \.row:not\(\.last\) \.cell:nth-child\(2\),\s*\.now \.row:not\(\.last\) \.cell:nth-child\(3\)\s*\{([^}]*)\}/,
+    );
+    const time = nowCss.match(/\.now \.row:not\(\.last\) \.cell:nth-child\(4\)\s*\{([^}]*)\}/);
+    expect(numeric?.[1]).toMatch(/grid-column:\s*span 2/);
+    expect(time?.[1]).toMatch(/grid-column:\s*span 5/);
+    // Drugi rząd karty bez zmian: cztery równe pola.
+    expect(nowCss).toMatch(/\.now \.row \.cell\s*\{[^}]*grid-column:\s*span 3/);
   });
 });

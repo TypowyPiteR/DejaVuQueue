@@ -8,12 +8,13 @@ import type { KeyboardEvent, ReactNode } from "react";
 import { api } from "../api";
 import { message } from "../lib/errors";
 import {
-  formatAgo,
   formatDuration,
+  formatEncounter,
   formatKda,
   formatMatches,
   formatNotes,
   formatPlayers,
+  formatWhen,
 } from "../lib/format";
 import type { MatchDraft } from "../lib/notes";
 import { playerName } from "../lib/players";
@@ -149,7 +150,7 @@ export function History({
                 <Portrait championId={row.lastChampionId} size="mini" />
                 <span className="n">{playerName(row)}</span>
                 <span className="c">{formatMatches(row.matches)}</span>
-                <span className="t">{formatAgo(row.lastAtMs)}</span>
+                <span className="t">{formatWhen(row.lastAtMs)}</span>
               </button>
             ))}
             {rows.length === 0 && <p className="empty">{emptyText}</p>}
@@ -394,7 +395,7 @@ function PlayerPanel({
         <span className="chev" aria-hidden="true">
           <IconChevron />
         </span>
-        <span className="m-when">{formatAgo(line.createdAtMs)}</span>
+        <span className="m-when">{formatEncounter(line.createdAtMs, line.gamesSince)}</span>
         <span className="m-queue" title={queue}>
           {queue}
         </span>
@@ -517,7 +518,7 @@ function PlayerPanel({
           </span>
         </div>
         <div className="cell" data-tip={t("common.tip.lastGame")}>
-          <span className="val">{formatAgo(page.player.lastSeenMs)}</span>
+          <span className="val">{formatWhen(page.player.lastSeenMs)}</span>
         </div>
       </div>
       <div className="sec">{t("common.sharedGames")}</div>

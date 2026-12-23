@@ -43,6 +43,9 @@ export interface Summary {
   avgKda: [number, number, number] | null;
   firstAtMs: number | null;
   lastAtMs: number | null;
+  /** Ile meczów użytkownika zapisanych w bazie przyszło po ostatnim wspólnym (0 = poprzednia gra
+   *  użytkownika); `null`, gdy wspólnego meczu nie ma. */
+  gamesSinceLast: number | null;
   champions: ChampionCount[];
   notesCount: number;
 }
@@ -51,6 +54,8 @@ export interface Summary {
 export interface MatchLine {
   gameId: number;
   createdAtMs: number;
+  /** Ile meczów użytkownika zapisanych w bazie przyszło po tym meczu (0 = poprzednia gra). */
+  gamesSince: number;
   queueName: string;
   isAlly: boolean;
   /** Wynik meczu z perspektywy użytkownika. */

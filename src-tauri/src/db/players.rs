@@ -179,7 +179,10 @@ pub fn player_page(conn: &Connection, account_puuid: &str, puuid: &str) -> AppRe
                    (SELECT me.champion_id FROM match_player me
                      WHERE me.game_id = m.game_id AND me.is_owner = 1),
                    n.id, n.puuid, n.game_id, n.text, n.created_at_ms, n.updated_at_ms,
-                   m.queue_id
+                   m.queue_id,
+                   (SELECT count(*) FROM "match" later
+                     WHERE later.account_puuid = m.account_puuid
+                       AND later.created_at_ms > m.created_at_ms)
             FROM match_player mp
             JOIN "match" m ON m.game_id = mp.game_id
             LEFT JOIN note n ON n.game_id = m.game_id AND n.puuid = mp.puuid
@@ -215,6 +218,7 @@ pub fn player_page(conn: &Connection, account_puuid: &str, puuid: &str) -> AppRe
                     assists: row.get(8)?,
                     stats_fetched: row.get::<_, i64>(9)? == 1,
                     duration_s: row.get(10)?,
+                    games_since: row.get(19)?,
                 },
                 note,
                 my_champion_id: row.get::<_, Option<i64>>(11)?.unwrap_or(0),
@@ -244,7 +248,10 @@ pub fn shared_matches(
             SELECT m.game_id, m.created_at_ms, m.queue_name, mp.team = m.owner_team,
                    coalesce(m.owner_win, 0), mp.champion_id,
                    coalesce(mp.kills, 0), coalesce(mp.deaths, 0), coalesce(mp.assists, 0),
-                   m.stats_fetched, m.duration_s, m.queue_id
+                   m.stats_fetched, m.duration_s, m.queue_id,
+                   (SELECT count(*) FROM "match" later
+                     WHERE later.account_puuid = m.account_puuid
+                       AND later.created_at_ms > m.created_at_ms AND later.game_id != ?3)
             FROM match_player mp
             JOIN "match" m ON m.game_id = mp.game_id
             WHERE m.account_puuid = ?1 AND mp.puuid = ?2
@@ -271,6 +278,7 @@ pub fn shared_matches(
                     assists: row.get(8)?,
                     stats_fetched: row.get::<_, i64>(9)? == 1,
                     duration_s: row.get(10)?,
+                    games_since: row.get(12)?,
                 })
             },
         )?
@@ -507,6 +515,36 @@ mod tests {
         assert_eq!(page.matches[0].line.duration_s, Some(1500));
         let lines = shared_matches(&conn, OWNER, "p1", 0, 5).unwrap();
         assert_eq!(lines[0].duration_s, Some(1500));
+    }
+
+    #[test]
+    fn match_lines_tell_how_many_of_the_accounts_games_came_later() {
+        // „Poprzedni mecz”, „2 mecze temu”: liczba zapisanych meczów konta po tym meczu.
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        let with_p1 = [spec(OWNER, 100, true, 1), spec("p1", 100, false, 2)];
+        let without_p1 = [spec(OWNER, 100, true, 1), spec("q", 200, false, 3)];
+        upsert_full(&conn, &record(1, 1000, Some(true), &with_p1)).unwrap();
+        upsert_full(&conn, &record(2, 2000, Some(true), &with_p1)).unwrap();
+        upsert_full(&conn, &record(3, 3000, Some(true), &without_p1)).unwrap();
+        upsert_skeleton(&conn, &record(4, 4000, None, &without_p1)).unwrap();
+
+        // „Historia”: po meczu 2 były mecze 3 i 4, po meczu 1 — jeszcze mecz 2.
+        let page = player_page(&conn, OWNER, "p1").unwrap();
+        let later: Vec<(i64, u32)> = page
+            .matches
+            .iter()
+            .map(|played| (played.line.game_id, played.line.games_since))
+            .collect();
+        assert_eq!(later, [(2, 2), (1, 3)]);
+
+        // Karty „Teraz”: mecz bieżący (4) nie liczy się do liczby gier.
+        let lines = shared_matches(&conn, OWNER, "p1", 4, 5).unwrap();
+        let later: Vec<(i64, u32)> = lines
+            .iter()
+            .map(|line| (line.game_id, line.games_since))
+            .collect();
+        assert_eq!(later, [(2, 1), (1, 2)]);
     }
 
     #[test]

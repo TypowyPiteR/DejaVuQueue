@@ -1,7 +1,7 @@
 // Dymek po najechaniu na kartę gracza: wspólne mecze, po wierszu na mecz.
 
 import { useTranslation } from "react-i18next";
-import { formatAgo, formatKda } from "../lib/format";
+import { formatEncounter, formatKda } from "../lib/format";
 import { playerName } from "../lib/players";
 import type { NowPlayer } from "../types";
 import { Chip, relationChip, resultChip } from "./ui/Chip";
@@ -28,7 +28,7 @@ export function Popover({ player }: { player: NowPlayer }) {
         <div className="m">
           {player.recentMatches.map((match) => (
             <div className="m-row" key={match.gameId}>
-              <span className="m-when">{formatAgo(match.createdAtMs)}</span>
+              <span className="m-when">{formatEncounter(match.createdAtMs, match.gamesSince)}</span>
               {relation(match.isAlly)}
               {result(match.ownerWin)}
               <span className="m-kda">

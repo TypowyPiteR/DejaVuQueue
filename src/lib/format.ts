@@ -50,6 +50,34 @@ export function formatAgo(atMs: number, nowMs: number = Date.now()): string {
   return i18n.t("ago.years", { count: years });
 }
 
+/** Godzina z minutami doby: „14:05”. */
+export function formatClock(atMs: number): string {
+  const date = new Date(atMs);
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+function isToday(atMs: number, nowMs: number): boolean {
+  return startOfDay(new Date(atMs)) === startOfDay(new Date(nowMs));
+}
+
+/** Kiedy to było: mecz z dziś ma godzinę („dziś, 14:05”), bo w jednym dniu bywa dużo meczów;
+ *  starszy — czas, jaki minął („wczoraj”, „3 dni temu”). */
+export function formatWhen(atMs: number, nowMs: number = Date.now()): string {
+  if (isToday(atMs, nowMs)) return i18n.t("ago.todayAt", { time: formatClock(atMs) });
+  return formatAgo(atMs, nowMs);
+}
+
+/** Ostatni wspólny mecz z graczem — do rozpoznania wśród wielu meczów dnia [zgłoszenie 9, pkt 10]:
+ *  mecz z dziś ma godzinę; trzy poprzednie gry użytkownika mają nazwę od liczby gier („poprzedni
+ *  mecz”, „2 mecze temu”, „3 mecze temu” — `gamesSince` to liczba zapisanych gier użytkownika po
+ *  nim); dalsze — czas, jaki minął. */
+export function formatEncounter(atMs: number, gamesSince: number, nowMs: number = Date.now()): string {
+  if (isToday(atMs, nowMs)) return formatWhen(atMs, nowMs);
+  if (gamesSince === 0) return i18n.t("ago.previousGame");
+  if (gamesSince <= 2) return i18n.t("ago.gamesAgo", { count: gamesSince + 1 });
+  return formatAgo(atMs, nowMs);
+}
+
 export function formatKda(kda: { kills: number; deaths: number; assists: number }): string {
   return `${kda.kills}/${kda.deaths}/${kda.assists}`;
 }

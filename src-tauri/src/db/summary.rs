@@ -83,6 +83,10 @@ pub fn summary_excluding(
     )?;
 
     let (matches, allies, enemies, wins, losses, avg_kda, first_at_ms, last_at_ms) = totals;
+    let games_since_last = match last_at_ms {
+        Some(at) => Some(games_after(conn, account_puuid, at, exclude_game_id)?),
+        None => None,
+    };
     Ok(Summary {
         matches,
         allies,
@@ -92,9 +96,29 @@ pub fn summary_excluding(
         avg_kda,
         first_at_ms,
         last_at_ms,
+        games_since_last,
         champions,
         notes_count,
     })
+}
+
+/// Ile meczów konta zapisanych w bazie przyszło po chwili `at_ms` — do nazw „poprzedni mecz”,
+/// „2 mecze temu”. Bez meczu `exclude_game_id`: mecz bieżący nie liczy się jako zagrana gra.
+pub fn games_after(
+    conn: &Connection,
+    account_puuid: &str,
+    at_ms: i64,
+    exclude_game_id: Option<i64>,
+) -> AppResult<u32> {
+    Ok(conn.query_row(
+        r#"
+        SELECT count(*) FROM "match"
+        WHERE account_puuid = ?1 AND created_at_ms > ?2
+          AND (?3 IS NULL OR game_id != ?3)
+        "#,
+        params![account_puuid, at_ms, exclude_game_id],
+        |row| row.get(0),
+    )?)
 }
 
 /// Treść ostatniej notatki o graczu (z dowolnego meczu).
@@ -195,6 +219,37 @@ mod tests {
             ]
         );
         assert_eq!(summary.notes_count, 1);
+    }
+
+    #[test]
+    fn summary_tells_how_many_of_the_accounts_games_came_after_the_last_shared_one() {
+        // „Poprzedni mecz”, „2 mecze temu”: liczone z meczów konta zapisanych w bazie; na ekranie
+        // „Teraz” mecz bieżący nie liczy się jako gra.
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        let duo = vec![spec(OWNER, 100, true, 1), spec("p", 100, false, 7)];
+        upsert_full(&conn, &record(1, 1000, Some(true), &duo)).unwrap();
+        upsert_full(&conn, &record(2, 2000, Some(true), &five_vs_five())).unwrap();
+        upsert_full(&conn, &record(3, 3000, Some(true), &five_vs_five())).unwrap();
+        upsert_skeleton(&conn, &record(4, 4000, None, &five_vs_five_skeleton())).unwrap();
+
+        // Ostatni wspólny mecz to mecz 1; po nim były mecze 2, 3 i 4 (ten ostatni to szkielet).
+        assert_eq!(
+            summary(&conn, OWNER, "p").unwrap().games_since_last,
+            Some(3)
+        );
+        // Z meczem bieżącym (4) poza liczbą gier.
+        assert_eq!(
+            summary_excluding(&conn, OWNER, "p", Some(4))
+                .unwrap()
+                .games_since_last,
+            Some(2)
+        );
+        // Nieznany gracz: brak wspólnego meczu.
+        assert_eq!(
+            summary(&conn, OWNER, "nikt").unwrap().games_since_last,
+            None
+        );
     }
 
     #[test]

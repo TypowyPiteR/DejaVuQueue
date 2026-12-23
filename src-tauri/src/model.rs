@@ -103,6 +103,9 @@ pub struct Summary {
     pub avg_kda: Option<[f32; 3]>,
     pub first_at_ms: Option<i64>,
     pub last_at_ms: Option<i64>,
+    /// Ile meczów konta zapisanych w bazie przyszło po ostatnim wspólnym meczu (0 = to była
+    /// poprzednia gra użytkownika); `None`, gdy wspólnego meczu nie ma.
+    pub games_since_last: Option<u32>,
     pub champions: Vec<ChampionCount>,
     pub notes_count: u32,
 }
@@ -132,6 +135,9 @@ pub struct MatchLine {
     pub stats_fetched: bool,
     /// Czas meczu w sekundach; `None` dla meczu-szkieletu.
     pub duration_s: Option<i64>,
+    /// Ile meczów konta zapisanych w bazie przyszło po tym meczu (0 = to była poprzednia gra
+    /// użytkownika).
+    pub games_since: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

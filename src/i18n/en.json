@@ -161,6 +161,10 @@
     },
     "ago": {
       "today": "today",
+      "todayAt": "today, {{time}}",
+      "previousGame": "previous game",
+      "gamesAgo_one": "{{count}} game ago",
+      "gamesAgo_other": "{{count}} games ago",
       "yesterday": "yesterday",
       "days_one": "{{count}} day ago",
       "days_other": "{{count}} days ago",

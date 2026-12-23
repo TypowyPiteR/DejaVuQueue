@@ -1,7 +1,7 @@
 // Karta gracza na ekranie „Teraz”: portret i nick, notatka, dwa rzędy pól z historią.
 
 import { useTranslation } from "react-i18next";
-import { formatAgo, formatKda, formatMatches } from "../lib/format";
+import { formatEncounter, formatKda, formatMatches } from "../lib/format";
 import { isFirstMeeting, playerName } from "../lib/players";
 import type { NowPlayer } from "../types";
 import { Popover } from "./Popover";
@@ -92,7 +92,11 @@ export function PlayerCard({
               </div>
             </Cell>
             <Cell tip={t("common.tip.lastGame")} edge="right">
-              <div className="val">{summary.lastAtMs === null ? "—" : formatAgo(summary.lastAtMs)}</div>
+              <div className="val">
+                {summary.lastAtMs === null
+                  ? "—"
+                  : formatEncounter(summary.lastAtMs, summary.gamesSinceLast ?? 0)}
+              </div>
             </Cell>
           </div>
         </div>

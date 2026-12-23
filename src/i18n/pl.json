@@ -169,6 +169,12 @@
     },
     "ago": {
       "today": "dziś",
+      "todayAt": "dziś, {{time}}",
+      "previousGame": "poprzedni mecz",
+      "gamesAgo_one": "{{count}} mecz temu",
+      "gamesAgo_few": "{{count}} mecze temu",
+      "gamesAgo_many": "{{count}} meczy temu",
+      "gamesAgo_other": "{{count}} meczów temu",
       "yesterday": "wczoraj",
       "days_one": "{{count}} dzień temu",
       "days_few": "{{count}} dni temu",
