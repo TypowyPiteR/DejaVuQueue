@@ -378,17 +378,22 @@ fn restart(app: &AppHandle) {
 /// przez cały czas, więc nikt nie pisze w trakcie.
 fn restore(db: &Db, zip: &Path) -> AppResult<RestoreReport> {
     let data_dir = config::active_data_dir()?;
+    restore_in(db, zip, &data_dir)
+}
+
+/// Jak [`restore`], w podanym katalogu danych — testy podają folder tymczasowy.
+fn restore_in(db: &Db, zip: &Path, data_dir: &Path) -> AppResult<RestoreReport> {
     let mut conn = db.lock()?;
     let old = std::mem::replace(&mut *conn, rusqlite::Connection::open_in_memory()?);
     drop(old);
-    let backup_file = match crate::backup::import_zip(zip, &data_dir) {
+    let backup_file = match crate::backup::import_zip(zip, data_dir) {
         Ok(backup_file) => backup_file,
         Err(error) => {
-            *conn = reopen(&data_dir)?;
+            *conn = reopen(data_dir)?;
             return Err(error);
         }
     };
-    match crate::db::open(&data_dir) {
+    match crate::db::open(data_dir) {
         Ok(fresh) => {
             let matches = fresh
                 .lock()
@@ -403,9 +408,9 @@ fn restore(db: &Db, zip: &Path) -> AppResult<RestoreReport> {
         Err(error) => {
             // Nowa baza się nie otworzyła: wraca poprzednia spod nazwy kopii.
             if let Some(name) = &backup_file {
-                undo_restore(&data_dir, name);
+                undo_restore(data_dir, name);
             }
-            *conn = reopen(&data_dir)?;
+            *conn = reopen(data_dir)?;
             Err(error)
         }
     }
@@ -469,6 +474,18 @@ fn relocate(db: &Db, dir: &str) -> AppResult<()> {
     let to: PathBuf = Path::new(dir).components().collect();
     config::require_absolute(&to)?;
     let from = config::active_data_dir()?;
+    relocate_in(db, &from, &to, &config::set_data_dir)
+}
+
+/// Przenosi dane z `from` do `to` i przestawia otwarte połączenie na nową bazę; `remember`
+/// zapamiętuje nowy katalog (w rejestrze). Gdy to się nie uda, w `to` nie zostaje nic.
+/// Testy podają foldery tymczasowe i `remember`, który zawsze się uda.
+fn relocate_in(
+    db: &Db,
+    from: &Path,
+    to: &Path,
+    remember: &dyn Fn(&Path) -> AppResult<()>,
+) -> AppResult<()> {
     if from == to {
         return Ok(());
     }
@@ -483,10 +500,10 @@ fn relocate(db: &Db, dir: &str) -> AppResult<()> {
     if busy != 0 {
         return Err(AppError::core("core.error.databaseBusy"));
     }
-    config::move_data_dir(&from, &to)?;
-    match crate::db::open(&to) {
+    config::move_data_dir(from, to)?;
+    match crate::db::open(to) {
         Ok(fresh) => {
-            if let Err(error) = config::set_data_dir(&to) {
+            if let Err(error) = remember(to) {
                 // Bez wpisu w rejestrze program szukałby danych w starym miejscu: w nowym
                 // nie może zostać połowa przeniesionych danych.
                 drop(fresh);
@@ -715,4 +732,143 @@ pub async fn champion_names(db: State<'_, Arc<Db>>) -> AppResult<BTreeMap<i64, S
         names.extend(crate::demo::champion_names().map(|(id, name)| (id, name.to_string())));
     }
     Ok(names)
+}
+
+#[cfg(test)]
+mod data_tests {
+    use super::*;
+    use crate::db::matches::{has_match, upsert_full};
+    use crate::db::testdata::{OWNER, record, spec};
+
+    const OK: fn(&Path) -> AppResult<()> = |_| Ok(());
+
+    fn folder() -> tempfile::TempDir {
+        tempfile::TempDir::new().unwrap()
+    }
+
+    fn data_folder(id: i64) -> (tempfile::TempDir, Db) {
+        let dir = folder();
+        let db = crate::db::open(dir.path()).unwrap();
+        upsert_full(
+            &db.lock().unwrap(),
+            &record(
+                id,
+                1000 + id,
+                Some(true),
+                &[spec(OWNER, 100, true, 1), spec("p1", 100, false, 2)],
+            ),
+        )
+        .unwrap();
+        (dir, db)
+    }
+
+    fn files_with(dir: &Path, part: &str) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(part))
+            .collect()
+    }
+
+    #[test]
+    fn relocation_moves_the_data_and_reopens_the_database() {
+        let to = folder();
+        let (from, db) = data_folder(1);
+
+        relocate_in(&db, from.path(), to.path(), &OK).unwrap();
+
+        assert!(has_match(&db.lock().unwrap(), 1).unwrap());
+        assert!(to.path().join(crate::db::DB_FILE).exists());
+        assert!(!from.path().join(crate::db::DB_FILE).exists());
+    }
+
+    #[test]
+    fn relocation_leaves_nothing_in_the_new_folder_when_it_cannot_be_remembered() {
+        let to = folder();
+        let (from, db) = data_folder(1);
+        let refusing = |_: &Path| Err(AppError::core("core.error.dataDirAbsolute"));
+
+        let outcome = relocate_in(&db, from.path(), to.path(), &refusing);
+
+        assert!(outcome.is_err());
+        assert!(files_with(to.path(), "sqlite").is_empty());
+        // Stara baza zostaje w użyciu.
+        assert!(has_match(&db.lock().unwrap(), 1).unwrap());
+        assert!(from.path().join(crate::db::DB_FILE).exists());
+    }
+
+    #[test]
+    fn relocation_refuses_a_folder_that_already_has_a_database() {
+        let (to, _other) = data_folder(2);
+        let (from, db) = data_folder(1);
+
+        let outcome = relocate_in(&db, from.path(), to.path(), &OK);
+
+        assert!(outcome.is_err());
+        assert!(has_match(&db.lock().unwrap(), 1).unwrap());
+        assert!(from.path().join(crate::db::DB_FILE).exists());
+    }
+
+    #[test]
+    fn relocation_to_the_same_folder_changes_nothing() {
+        let (from, db) = data_folder(1);
+
+        relocate_in(&db, from.path(), from.path(), &OK).unwrap();
+
+        assert!(has_match(&db.lock().unwrap(), 1).unwrap());
+    }
+
+    #[test]
+    fn restore_replaces_the_database_and_keeps_the_previous_one_as_a_backup() {
+        let (other, _other_db) = data_folder(2);
+        let zips = folder();
+        let zip = zips.path().join("kopia.zip");
+        let (current, db) = data_folder(1);
+        crate::backup::export_zip(
+            &other.path().join(crate::db::DB_FILE),
+            &other.path().join("config.json"),
+            &zip,
+        )
+        .unwrap();
+
+        let report = restore_in(&db, &zip, current.path()).unwrap();
+
+        assert_eq!(report.matches, 1);
+        let conn = db.lock().unwrap();
+        assert!(has_match(&conn, 2).unwrap());
+        assert!(!has_match(&conn, 1).unwrap());
+        drop(conn);
+        assert_eq!(files_with(current.path(), "backup-").len(), 1);
+    }
+
+    #[test]
+    fn restore_of_a_damaged_copy_leaves_the_database_as_it_was() {
+        let zips = folder();
+        let zip = zips.path().join("uszkodzona.zip");
+        let (current, db) = data_folder(1);
+        std::fs::write(&zip, b"to nie jest archiwum").unwrap();
+
+        let outcome = restore_in(&db, &zip, current.path());
+
+        assert!(outcome.is_err());
+        assert!(has_match(&db.lock().unwrap(), 1).unwrap());
+        assert!(files_with(current.path(), "backup-").is_empty());
+    }
+
+    #[test]
+    fn undo_restore_brings_the_previous_database_back() {
+        let dir = folder();
+        let db_file = dir.path().join(crate::db::DB_FILE);
+        std::fs::write(
+            dir.path().join("backup-20260101-000000.sqlite"),
+            b"poprzednia",
+        )
+        .unwrap();
+        std::fs::write(&db_file, b"nowa").unwrap();
+
+        undo_restore(dir.path(), "backup-20260101-000000.sqlite");
+
+        assert_eq!(std::fs::read(&db_file).unwrap(), b"poprzednia");
+        assert!(!dir.path().join("backup-20260101-000000.sqlite").exists());
+    }
 }
