@@ -7,7 +7,9 @@ Thanks for helping. The rules are short.
 1. **Fork, then branch.** Work in your own fork, on a branch. Do not push branches to this
    repository: only the maintainer and Dependabot do.
 2. **One change per pull request.** The title says what it does and starts with `feat:`, `fix:`,
-   `docs:`, `test:` or `chore:`. Write commit messages and pull requests in English.
+   `docs:`, `test:` or `chore:`. Write commit messages and pull requests in English. The subject
+   of a `feat:` or `fix:` commit becomes a line of the next release page's “What's new”, so write
+   it for the people who use the app, not for the code review.
 3. **CI must be green.** Two checks run on every pull request in parallel, `Frontend (npm)` and
    `Core (cargo)`.
 4. **The maintainer reviews and squash-merges.** Only the maintainer can approve or merge. A first
