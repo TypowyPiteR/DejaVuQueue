@@ -426,6 +426,12 @@
   opacity: 1;
 }
 
+/* Element przy dolnej krawędzi przewijanego panelu: dymek nad elementem, bo w dół byłby ucięty */
+.history :is(.cell, .pfchip, .it).tip-up::after {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
 .history .pfchip:last-child::after {
   left: auto;
   right: 0;

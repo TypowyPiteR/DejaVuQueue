@@ -33,6 +33,9 @@ const SEARCH_DELAY_MS = 150;
 type SaveNote = (puuid: string, gameId: number, text: string) => Promise<NoteRecord>;
 type DeleteNote = (puuid: string, gameId: number) => Promise<boolean>;
 
+/** Miejsce potrzebne dymkowi pod elementem: wysokość dymka z odstępem. */
+const TIP_SPACE = 34;
+
 export function History({
   saveNote,
   deleteNote,
@@ -197,6 +200,24 @@ function PlayerPanel({
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
   const { t } = useTranslation();
+  // Element, którego dymek jest teraz otwarty do góry (patrz `flipTip`).
+  const flippedTip = useRef<HTMLElement | null>(null);
+
+  // Panel gracza się przewija: dymek elementu przy jego dolnej krawędzi otwiera się nad
+  // elementem, bo w dół byłby ucięty.
+  const flipTip = (event: React.MouseEvent<HTMLDivElement>) => {
+    const panel = event.currentTarget;
+    const target = (event.target as HTMLElement).closest<HTMLElement>("[data-tip]");
+    if (target === flippedTip.current) return;
+    flippedTip.current?.classList.remove("tip-up");
+    flippedTip.current = null;
+    if (!target) return;
+    const roomBelow = panel.getBoundingClientRect().bottom - target.getBoundingClientRect().bottom;
+    if (roomBelow < TIP_SPACE) {
+      target.classList.add("tip-up");
+      flippedTip.current = target;
+    }
+  };
 
   useEffect(() => {
     let alive = true;
@@ -424,7 +445,7 @@ function PlayerPanel({
   const portrait = champions[0]?.championId ?? page.matches[0]?.line.championId ?? 0;
 
   return (
-    <div className="detail">
+    <div className="detail" onMouseOver={flipTip}>
       {error !== null && (
         <p className="detail-error" role="alert">
           {error}

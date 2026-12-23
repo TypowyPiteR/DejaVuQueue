@@ -208,6 +208,36 @@ describe("History", () => {
     expect(within(field(9)).getByRole("textbox")).toHaveValue("tekst");
   });
 
+  it("dymek elementu przy dolnej krawędzi panelu otwiera się do góry", async () => {
+    searchPlayers.mockResolvedValue(rows);
+    playerPage.mockResolvedValue(pageFor("p1"));
+    render(<History saveNote={saveNote} deleteNote={deleteNote} />);
+    await screen.findByRole("button", { name: /KtośInny#123/ });
+    await waitFor(() => expect(detailPanel().querySelector(".cell[data-tip]")).not.toBeNull());
+    // Panel kończy się 20 px pod polem: dymek w dół byłby ucięty.
+    let panelBottom = 500;
+    let cellBottom = 480;
+    const rects = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        const bottom = this.classList.contains("detail") ? panelBottom : cellBottom;
+        return { bottom, top: bottom - 40, left: 0, right: 100, width: 100, height: 40, x: 0, y: bottom - 40, toJSON: () => ({}) } as DOMRect;
+      });
+    const cells = () => Array.from(detailPanel().querySelectorAll<HTMLElement>(".cell[data-tip]"));
+    try {
+      fireEvent.mouseOver(cells()[0]);
+      expect(cells()[0].classList.contains("tip-up")).toBe(true);
+
+      // Wystarczająco miejsca pod polem: dymek otwiera się w dół, a poprzedni wraca do normy.
+      cellBottom = 400;
+      fireEvent.mouseOver(cells()[1]);
+      expect(cells()[1].classList.contains("tip-up")).toBe(false);
+      expect(cells()[0].classList.contains("tip-up")).toBe(false);
+    } finally {
+      rects.mockRestore();
+    }
+  });
+
   it("kliknięcie wiersza otwiera stronę tego gracza", async () => {
     searchPlayers.mockResolvedValue(rows);
     playerPage.mockImplementation(async (puuid) => pageFor(puuid));
