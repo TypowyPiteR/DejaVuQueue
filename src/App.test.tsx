@@ -147,7 +147,7 @@ describe("App", () => {
     });
 
     await waitFor(() => expect(screen.queryByRole("region", { name: "Ustawienia" })).toBeNull());
-    expect(screen.getByText("TwojNick#EUNE", { selector: ".name" })).toBeInTheDocument();
+    expect(await screen.findByText("TwojNick#EUNE", { selector: ".name" })).toBeInTheDocument();
   });
 
   it("niezapisana notatka z „Koniec gry” jest zapisywana przy przejściu do ustawień", async () => {
@@ -172,7 +172,7 @@ describe("App", () => {
       emit.state({ ...idle, phase: "ChampSelect", gameId: 2 });
       emit.now(nowView);
     });
-    expect(screen.getByText("TwojNick#EUNE", { selector: ".name" })).toBeInTheDocument();
+    expect(await screen.findByText("TwojNick#EUNE", { selector: ".name" })).toBeInTheDocument();
 
     // Rdzeń zapomina mecz: stan bez bieżącego meczu czyści karty, choć żadne nowe „now” nie przyszło.
     await act(async () => {
@@ -266,7 +266,7 @@ describe("App", () => {
       emit.state({ ...idle, phase: "ChampSelect", gameId: 2 });
       emit.now(nowView);
     });
-    expect(screen.getByText("TwojNick#EUNE", { selector: ".name" })).toBeInTheDocument();
+    expect(await screen.findByText("TwojNick#EUNE", { selector: ".name" })).toBeInTheDocument();
 
     // „Usuń wszystkie dane”: baza jest pusta, rdzeń wraca do pierwszego uruchomienia.
     await act(async () => {
