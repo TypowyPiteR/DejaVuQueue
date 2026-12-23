@@ -1,4 +1,6 @@
 // Kwadratowe ikony z dymkiem: przedmioty i zaklęcia (dymek zawiera samą nazwę).
+// Pusty slot ma klasę `vacant`, nie `empty`: `.history .empty` to odstęp komunikatów
+// „nic nie znaleziono” i slot łapał go zamiast mieć rozmiar ikony.
 
 import { useTranslation } from "react-i18next";
 import { useGameIcon, useItemMeta } from "../lib/useGame";
@@ -7,7 +9,7 @@ import { useGameIcon, useItemMeta } from "../lib/useGame";
 export function ItemIcon({ id, trinket = false }: { id: number | null; trinket?: boolean }) {
   return id === null ? (
     <span className="it">
-      <span className="ic empty" />
+      <span className="ic vacant" />
     </span>
   ) : (
     <ItemIconImage id={id} trinket={trinket} />
@@ -30,7 +32,7 @@ function ItemIconImage({ id, trinket }: { id: number; trinket: boolean }) {
 export function SpellIcon({ id, name }: { id: number | null; name?: string | null }) {
   return id === null ? (
     <span className="it">
-      <span className="ic empty" />
+      <span className="ic vacant" />
     </span>
   ) : (
     <SpellIconImage id={id} name={name} />

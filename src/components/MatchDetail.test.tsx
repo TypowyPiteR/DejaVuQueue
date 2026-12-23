@@ -4,6 +4,7 @@ import { api } from "../api";
 import { resetAssetCache } from "../lib/assets";
 import { resetGameCache } from "../lib/game";
 import type { MatchPlayerDetail, PlayerStats } from "../types";
+import historyCss from "../styles/history.css?raw";
 import { MatchDetail } from "./MatchDetail";
 
 const matchPlayerDetail = vi.mocked(api.matchPlayerDetail);
@@ -166,5 +167,34 @@ describe("MatchDetail", () => {
     const container = setup(null);
 
     await waitFor(() => expect(container.querySelector(".mx")).toBeNull());
+  });
+
+  it("pusty slot przedmiotu ma ten sam rozmiar co slot z ikoną", async () => {
+    // Prawdziwy arkusz: reguła `.history .empty` daje odstęp komunikatom „nic nie znaleziono”,
+    // a slot nie może jej łapać — był przez to węższy i wyższy od ikon.
+    const style = document.createElement("style");
+    style.textContent = historyCss;
+    document.head.append(style);
+    try {
+      matchPlayerDetail.mockResolvedValue(detail);
+      const { container } = render(
+        <div className="history">
+          <MatchDetail gameId={9} puuid="p1" />
+        </div>,
+      );
+      await waitFor(() => expect(container.querySelectorAll(".items .ic").length).toBe(7));
+      const slots = Array.from(container.querySelectorAll<HTMLElement>(".items .it"));
+      const vacant = slots.filter((slot) => !slot.hasAttribute("data-tip"));
+      const filled = slots.filter((slot) => slot.hasAttribute("data-tip"));
+      expect(vacant).toHaveLength(2);
+      expect(filled.length).toBeGreaterThan(0);
+      const box = (slot: HTMLElement) => {
+        const style = getComputedStyle(slot.querySelector<HTMLElement>(".ic")!);
+        return `${style.padding} | ${style.width} | ${style.height}`;
+      };
+      for (const slot of vacant) expect(box(slot)).toBe(box(filled[0]));
+    } finally {
+      style.remove();
+    }
   });
 });
