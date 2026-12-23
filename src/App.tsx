@@ -97,7 +97,7 @@ export default function App() {
   const screen: Screen = tab === "settings" ? "settings" : view;
 
   // Nowy mecz albo właśnie zakończony wraca do zakładki „Gra” — także z ustawień [D2] — ale tylko
-  // przy włączonym „Wzbudzaniu przy znalezieniu gry”. Bez niego aplikacja nie ściąga użytkownika
+  // przy włączonej opcji „Wzbudź aplikację po wykryciu gry”. Bez niej aplikacja nie ściąga użytkownika
   // z miejsca, w którym jest; rdzeń zostawia wtedy także otwartą „Historię”.
   const wakeOnGame = appState?.wakeOnGame ?? false;
   const seen = useRef<{ now: number | null; postgame: number | null }>({ now: null, postgame: null });

@@ -166,7 +166,7 @@ pub struct AppState {
     pub problem: Option<Problem>,
     /// Mecz bieżącego ekranu; `None`, gdy żadnego nie ma (np. po uniku w wyborze postaci).
     pub game_id: Option<i64>,
-    /// „Wzbudzanie przy znalezieniu gry”: przy wyłączonej opcji nowy mecz nie ściąga
+    /// „Wzbudź aplikację po wykryciu gry”: przy wyłączonej opcji nowy mecz nie ściąga
     /// użytkownika z „Historii” ani z ustawień.
     pub wake_on_game: bool,
 }
@@ -216,7 +216,7 @@ pub struct SettingsView {
     pub setup_done: bool,
     /// Język interfejsu: wybrany w ustawieniach albo język systemu.
     pub language: crate::texts::Lang,
-    /// „Wzbudzanie przy znalezieniu gry”: okno samo się pokazuje i dostaje fokus.
+    /// „Wzbudź aplikację po wykryciu gry”: okno samo się pokazuje i dostaje fokus.
     pub wake_on_game: bool,
     /// Wersja tego programu.
     pub version: String,

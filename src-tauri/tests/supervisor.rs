@@ -156,7 +156,7 @@ struct Harness {
     creds: Arc<Mutex<Option<Credentials>>>,
     events: Collector,
     db: Arc<Db>,
-    /// Ustawienie „Wzbudzanie przy znalezieniu gry” — domyślnie wyłączone.
+    /// Ustawienie „Wzbudź aplikację po wykryciu gry” — domyślnie wyłączone.
     wake: Arc<AtomicBool>,
     /// Kanał wejść automatu — jak przyciski paska okna.
     input: InputSender,

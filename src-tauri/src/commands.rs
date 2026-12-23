@@ -43,8 +43,8 @@ pub struct Latest {
 /// Kanał do automatu stanów — tędy przyciski interfejsu podają mu wejścia.
 pub struct ToMachine(pub UnboundedSender<Input>);
 
-/// Czy przy znalezieniu gry okno ma się pokazać i dostać fokus (ustawienie „Wzbudzanie
-/// przy znalezieniu gry”); wspólne dla polecenia ustawień i automatu, bo zmienia się w trakcie.
+/// Czy przy znalezieniu gry okno ma się pokazać i dostać fokus (ustawienie „Wzbudź aplikację
+/// po wykryciu gry”); wspólne dla polecenia ustawień i automatu, bo zmienia się w trakcie.
 pub struct WakeOnGame(pub Arc<AtomicBool>);
 
 /// Ustawienia aplikacji i stan pierwszego uruchomienia.

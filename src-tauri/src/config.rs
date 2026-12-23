@@ -161,7 +161,7 @@ pub struct Config {
     /// Język interfejsu wybrany w ustawieniach; `None` — język systemu Windows.
     #[serde(deserialize_with = "optional_lang")]
     pub language: Option<Lang>,
-    /// „Wzbudzanie przy znalezieniu gry”: okno samo się pokazuje i dostaje fokus.
+    /// „Wzbudź aplikację po wykryciu gry”: okno samo się pokazuje i dostaje fokus.
     pub wake_on_game: bool,
 }
 

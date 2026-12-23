@@ -190,7 +190,7 @@ pub fn run() {
                 }
             }
 
-            // Okno pokazuje się samo tylko przy włączonym „Wzbudzaniu przy znalezieniu gry”;
+            // Okno pokazuje się samo tylko przy włączonej opcji „Wzbudź aplikację po wykryciu gry”;
             // w przeciwnym razie mecz tylko mignie przyciskiem okna na pasku zadań [D10] [D21].
             let show = handle.clone();
             handle.listen("show-window", move |_| tray::show_window(&show));
