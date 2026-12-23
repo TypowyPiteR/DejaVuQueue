@@ -349,15 +349,20 @@ fn plan_game(rng: &mut Rng, index: usize) -> GamePlan {
             deaths: rng.between(0, 20),
             assists: rng.between(0, 28),
             spells: (*rng.pick(&SPELLS), *rng.pick(&SPELLS)),
-            items: std::array::from_fn(|slot| {
-                if slot == 6 {
-                    *rng.pick(&TRINKETS)
-                } else if slot >= 3 && rng.chance(25) {
-                    0
-                } else {
-                    *rng.pick(&ITEMS)
-                }
-            }),
+            items: {
+                let mut items: [i64; 7] = std::array::from_fn(|slot| {
+                    if slot == 6 {
+                        *rng.pick(&TRINKETS)
+                    } else if slot >= 3 && rng.chance(25) {
+                        0
+                    } else {
+                        *rng.pick(&ITEMS)
+                    }
+                });
+                // Drugi rząd jak w grze: przedmioty od lewej, puste sloty na końcu.
+                items[3..6].sort_by_key(|id| *id == 0);
+                items
+            },
             perks: if aram {
                 [0; 6]
             } else {
@@ -925,6 +930,34 @@ mod tests {
         assert_eq!(record.players.len(), 10);
         assert!(record.players.iter().all(|player| player.kills.is_some()));
         assert!(record.players.iter().any(|player| player.perks.is_some()));
+    }
+
+    #[test]
+    fn planned_game_keeps_empty_item_slots_at_the_end_of_the_second_row() {
+        let mut rng = Rng::new(11);
+        let mut with_empty = 0;
+        for index in 0..500 {
+            for seat in &plan_game(&mut rng, index).seats {
+                let items = seat.items;
+                assert!(
+                    items[..3].iter().all(|id| *id != 0),
+                    "pierwszy rząd pełny: {items:?}"
+                );
+                assert_ne!(items[6], 0, "przedmiot dodatkowy zawsze jest: {items:?}");
+                // Pusty slot (0) w drugim rzędzie nie może mieć z prawej strony przedmiotu.
+                assert!(
+                    !items[3..6]
+                        .windows(2)
+                        .any(|pair| pair[0] == 0 && pair[1] != 0),
+                    "pusty slot tylko na końcu rzędu: {items:?}"
+                );
+                if items[3..6].contains(&0) {
+                    with_empty += 1;
+                }
+            }
+        }
+        // Puste sloty nadal się trafiają — reguła nie zniknęła przez przypadek.
+        assert!(with_empty > 0);
     }
 
     #[test]
