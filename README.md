@@ -21,8 +21,8 @@ version.*
 - **Game.** When a game is found, the screen lists allies and enemies with champion portraits, the
   number of matches you share, your win–loss balance against them and the last encounter; hover a
   card for the shared matches and your notes. The window does not jump in front of the game: only its
-  taskbar button flashes. If you prefer the window to come forward on its own, there is a setting for
-  it.
+  taskbar button flashes, and if you are in History or in the settings you stay there. If you prefer
+  the window to come forward on its own and switch to the game, there is a setting for it.
 - **Postgame.** After the game the screen stays until the next one. A dashed box on every card opens
   the note field; Enter saves and moves on, Esc discards. Text you have not saved is kept when the
   screen changes.
@@ -118,7 +118,8 @@ unreachable, a failed save), a dodged champion select and a full game. Without t
 demo has no game icons; the release screenshots are made from the built program by
 `scripts/release-shots.mjs`, which adds the icons of the demo data first. To steer the demo window
 yourself (for checks or screenshots), start the built program with `dejavu-queue.exe --demo
---demo-debug-port=9222` and use the [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/)
+--demo-debug-port=9222` (any port from 1024 to 65535; the demo then keeps its own browser profile,
+so it can run next to the real app) and use the [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/)
 on `http://127.0.0.1:9222/json`; outside the demo mode the port argument does nothing.
 
 ## Project layout
@@ -133,8 +134,9 @@ on `http://127.0.0.1:9222/json`; outside the demo mode the port argument does no
 ## Contributing
 
 Pull requests are welcome from forks: one change per branch, CI green, and the maintainer reviews
-and squash-merges. If you change the interface, update the screenshots here. The rules and the
-commands are in [CONTRIBUTING.md](CONTRIBUTING.md).
+and squash-merges. The screenshots are made from the built program at every release, so there is
+nothing to update by hand when the interface changes. The rules and the commands are in
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Security
 

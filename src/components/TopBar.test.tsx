@@ -71,6 +71,27 @@ describe("TopBar", () => {
     expect(onTab.mock.calls).toEqual([["history"], ["settings"], ["game"]]);
   });
 
+  it("podpowiedź zakładki wraca tylko wtedy, gdy podpis jest ukryty (wąskie okno)", () => {
+    const media = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    Object.defineProperty(window, "matchMedia", { configurable: true, value: media });
+    try {
+      // Przy widocznym podpisie nazwa nie potrzebuje podpowiedzi; zębatka ma własną (z wersją).
+      const { unmount } = render(<TopBar tab="game" clientConnected {...noActions} />);
+      expect(screen.getByRole("button", { name: "Gra" })).not.toHaveAttribute("title");
+      expect(screen.getByRole("button", { name: "Historia" })).not.toHaveAttribute("title");
+      expect(screen.getByRole("button", { name: "Ustawienia" })).toHaveAttribute("title", "Ustawienia");
+      unmount();
+
+      // Poniżej 860 px zostają same ikony — podpowiedź znów je nazywa.
+      media.mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+      render(<TopBar tab="game" clientConnected {...noActions} />);
+      expect(screen.getByRole("button", { name: "Gra" })).toHaveAttribute("title", "Gra");
+      expect(screen.getByRole("button", { name: "Historia" })).toHaveAttribute("title", "Historia");
+    } finally {
+      Reflect.deleteProperty(window, "matchMedia");
+    }
+  });
+
   it("aktywna jest dokładnie jedna zakładka", () => {
     const { rerender } = render(<TopBar tab="history" clientConnected {...noActions} />);
     expect(screen.getByRole("button", { name: "Historia" })).toHaveClass("on");

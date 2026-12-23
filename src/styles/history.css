@@ -665,10 +665,6 @@ button.m-row {
 
 /* Runy w dwóch liniach kółek (cztery ścieżki głównej, dwie dodatkowe), w rozmiarze przedmiotów;
    kamień szczytowy ma złoty pierścień — w grze jest większy, tu miejsce jest jedno */
-.history .mx-runes {
-  gap: 4px;
-}
-
 .history .mx-runes .mx-line {
   gap: 4px;
 }

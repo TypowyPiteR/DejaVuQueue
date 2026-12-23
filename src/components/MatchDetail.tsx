@@ -100,13 +100,16 @@ export function MatchDetail({ gameId, puuid }: { gameId: number; puuid: string }
                 <RuneIcon key={index} id={id} name={perkName(id)} keystone={index === 0} />
               ))}
             </div>
-            <div className="mx-line">
-              {runes.slice(4).map((id, index) => (
-                <RuneIcon key={index + 4} id={id} name={perkName(id)} />
-              ))}
-              {/* Plakietka tylko wtedy, gdy gracz zdobył pierwszą krew. */}
-              {firstBlood && <span className="mt badge">{t("history.stat.firstBlood")}</span>}
-            </div>
+            {/* Druga linia tylko wtedy, gdy ma co pokazać: runy dodatkowe albo plakietkę
+                pierwszej krwi (ta tylko wtedy, gdy gracz ją zdobył). */}
+            {(runes.length > 4 || firstBlood) && (
+              <div className="mx-line">
+                {runes.slice(4).map((id, index) => (
+                  <RuneIcon key={index + 4} id={id} name={perkName(id)} />
+                ))}
+                {firstBlood && <span className="mt badge">{t("history.stat.firstBlood")}</span>}
+              </div>
+            )}
           </>
         )}
       </div>

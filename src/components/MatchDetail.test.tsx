@@ -141,7 +141,14 @@ describe("MatchDetail", () => {
     expect(tips).toEqual(["Błyskotel", "Skupienie absolutne"]);
     // Nazwy nie stoją już wprost w rozwiniętym meczu.
     expect(runes.querySelectorAll(".mx-names")).toHaveLength(0);
-    for (const rune of runes.querySelectorAll(".it.rune .ic")) expect(rune).toHaveClass("ic");
+    // Runy to kółka z etykietą dostępności (czytnik ekranu nie widzi dymka); pierwsza to kamień szczytowy.
+    const circles = Array.from(runes.querySelectorAll(".it.rune"));
+    expect(circles).toHaveLength(2);
+    expect(circles[0]).toHaveClass("keystone");
+    expect(circles[1].classList.contains("keystone")).toBe(false);
+    expect(circles[0]).toHaveAttribute("role", "img");
+    expect(circles[0]).toHaveAttribute("aria-label", "Błyskotel");
+    expect(circles[1]).toHaveAttribute("aria-label", "Skupienie absolutne");
     // Ikona każdej runy jest proszona jako rodzaj „perk”.
     expect(api.assetUrl).toHaveBeenCalledWith("perk", 8005);
     expect(api.assetUrl).toHaveBeenCalledWith("perk", 8008);

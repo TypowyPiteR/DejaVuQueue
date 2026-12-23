@@ -9,9 +9,9 @@
 // Użycie: node scripts/release-shots.mjs <program.exe> <katalog-docelowy>
 
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { release, tmpdir, userInfo } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { release, userInfo } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const [, , programArg, outArg] = process.argv;
@@ -28,8 +28,7 @@ if (!existsSync(program)) {
 mkdirSync(outDir, { recursive: true });
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const PORT = 9333;
-const profile = join(tmpdir(), `dejavu-queue-shots-webview-${process.pid}`);
-const profileName = profile.split(/[\\/]/).pop();
+const exeName = basename(program);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -94,16 +93,19 @@ async function putIcons(dataDir) {
   const fileOf = new Map(Object.values(championList.data).map((entry) => [Number(entry.key), entry.image.full]));
   const images = `${DATA_DRAGON}/cdn/${version}/img`;
   const jobs = [];
-  const missing = [];
+  // Rzeczy, których źródło nie ma (np. przedmiot usunięty z gry) — tylko zgłaszane.
+  const notes = [];
+  // Ikony, których nie udało się pobrać.
+  const failed = [];
   for (const id of pools.champions) {
     const file = fileOf.get(id);
     if (file) jobs.push([join("champion", `${id}.png`), `${images}/champion/${file}`]);
-    else missing.push(`champion ${id}: brak na Data Dragon`);
+    else notes.push(`champion ${id}: brak na Data Dragon`);
   }
   for (const id of pools.spells) {
     const name = SPELL_IMAGES[id];
     if (name) jobs.push([join("spell", `${id}.png`), `${images}/spell/${name}.png`]);
-    else missing.push(`spell ${id}: nieznana nazwa pliku`);
+    else notes.push(`spell ${id}: nieznana nazwa pliku`);
   }
   for (const id of pools.items) {
     jobs.push([join("item", `${id}.png`), `${images}/item/${id}.png`]);
@@ -112,20 +114,24 @@ async function putIcons(dataDir) {
   // Ścieżka bierze się z jego listy run, tylko całkowicie małymi literami (w liście jest
   // „Styles/Domination/…”, w magazynie „styles/domination/…”). Gdy ich nie uda się pobrać, kółka
   // run w demo pokazują literę nazwy — tak działa program bez ikony.
-  const perkList = await fetchJson(`${COMMUNITY_DRAGON}/v1/perks.json`);
-  const perkIcon = new Map(perkList.map((perk) => [perk.id, perk.iconPath]));
+  // Niedostępna lista run nie kosztuje ikon z Data Dragon.
+  let perkIcon = new Map();
+  try {
+    const perkList = await fetchJson(`${COMMUNITY_DRAGON}/v1/perks.json`);
+    perkIcon = new Map(perkList.map((perk) => [perk.id, perk.iconPath]));
+  } catch (problem) {
+    notes.push(`lista run: ${problem.message}`);
+  }
   for (const id of pools.perks) {
     const path = perkIcon.get(id);
     if (!path) {
-      missing.push(`perk ${id}: brak na liście run`);
+      if (perkIcon.size > 0) notes.push(`perk ${id}: brak na liście run`);
       continue;
     }
     const relative = path.replace("/lol-game-data/assets/", "").toLowerCase();
     jobs.push([join("perk", `${id}.png`), `${COMMUNITY_DRAGON}/${relative}`]);
   }
   const pending = jobs.filter(([relative]) => !existsSync(join(dataDir, "ikony", relative)));
-  // Zwraca liczbę błędów pobierania; rzeczy, których w Data Dragon po prostu nie ma, są tylko
-  // zgłaszane (np. przedmiot usunięty z gry).
   await inParallel(pending, async ([relative, url]) => {
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(20_000) });
@@ -134,13 +140,13 @@ async function putIcons(dataDir) {
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, Buffer.from(await response.arrayBuffer()));
     } catch (problem) {
-      missing.push(`${relative.replace(/\\/g, "/")}: ${problem.message}`);
+      failed.push(`${relative.replace(/\\/g, "/")}: ${problem.message}`);
     }
   });
-  const unavailable = missing.filter((line) => /brak na Data Dragon|brak na liście run|nieznana nazwa|HTTP 40[34]$/.test(line)).length;
-  console.log(`ikony: ${pending.length - missing.length} z ${pending.length} pobrane, wstawione do ${join(dataDir, "ikony")}`);
-  for (const line of missing) console.warn(`  brak: ${line}`);
-  return missing.length - unavailable;
+  console.log(`ikony: ${pending.length - failed.length} z ${pending.length} pobrane, wstawione do ${join(dataDir, "ikony")}`);
+  for (const line of notes) console.warn(`  brak: ${line}`);
+  for (const line of failed) console.warn(`  nie pobrano: ${line}`);
+  return failed.length;
 }
 
 // --- Program i okno -------------------------------------------------------------------
@@ -149,15 +155,20 @@ let child = null;
 let exited = null;
 let output = "";
 
-function startApp() {
-  removeProfile();
+async function startApp() {
+  // Port zajęty przez coś innego (np. zostawione demo z portem) oznaczałoby sterowanie cudzym oknem.
+  try {
+    await fetch(`http://127.0.0.1:${PORT}/json`, { signal: AbortSignal.timeout(1000) });
+    throw new Error(`port ${PORT} już odpowiada — coś innego go używa (zostawione demo z portem?).`);
+  } catch (problem) {
+    if (/już odpowiada/.test(problem.message)) throw problem;
+  }
   output = "";
   // Portu nie przekazuje zmienna środowiskowa WebView2 (na runnerze GitHuba jest pomijana), tylko
-  // sam program: w trybie demo rozumie `--demo-debug-port=<liczba>` i dodaje go do argumentów
-  // swojej przeglądarki. Profil przeglądarki idzie zmienną — ta działa wszędzie.
+  // sam program: w trybie demo rozumie `--demo-debug-port=<liczba>`, dodaje go do argumentów
+  // swojej przeglądarki i daje jej wtedy własny profil (w folderze danych demo).
   child = spawn(program, ["--demo", `--demo-debug-port=${PORT}`], {
     stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, WEBVIEW2_USER_DATA_FOLDER: profile },
   });
   // Wyjście programu (ostatnie 4 KB) — do diagnozy, gdy okno nie wstanie.
   for (const stream of [child.stdout, child.stderr]) {
@@ -166,7 +177,27 @@ function startApp() {
     });
   }
   exited = new Promise((done) => child.once("exit", () => done(true)));
+  child.once("error", (problem) => {
+    output += `\nnie udało się uruchomić programu: ${problem.message}`;
+  });
 }
+
+// Zabija program z całym drzewem procesów (WebView2) — także przy przerwaniu przebiegu.
+function killChild() {
+  if (!child || child.exitCode !== null) return;
+  try {
+    execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", timeout: 20_000 });
+  } catch {
+    /* już nie działa */
+  }
+}
+for (const signal of ["SIGINT", "SIGBREAK", "SIGHUP", "SIGTERM"]) {
+  process.on(signal, () => {
+    killChild();
+    process.exit(130);
+  });
+}
+process.on("exit", killChild);
 
 // Co wiadomo o programie, który nie wystawił okna: czy żyje, co wypisał, czy słucha portu.
 async function diagnose(lastError) {
@@ -182,7 +213,7 @@ async function diagnose(lastError) {
     ["port", "netstat", ["-ano"], new RegExp(`:${PORT}\\b`)],
   ]) {
     try {
-      const text = execFileSync(command, args, { encoding: "utf8" });
+      const text = execFileSync(command, args, { encoding: "utf8", timeout: 20_000 });
       const hits = text.split(/\r?\n/).filter((line) => pattern.test(line));
       lines.push(`${label}: ${hits.length === 0 ? "brak" : hits.slice(0, 8).join(" | ")}`);
     } catch (problem) {
@@ -204,8 +235,10 @@ async function diagnose(lastError) {
       ["-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | ForEach-Object { $_.CommandLine }"],
       { encoding: "utf8" },
     );
-    const ours = text.split(/\r?\n/).filter((line) => line.includes(profileName));
-    lines.push(`przeglądarka programu: ${ours.length} procesy z profilem ${profileName}`);
+    const ours = text
+      .split(/\r?\n/)
+      .filter((line) => line.includes(`--webview-exe-name=${exeName}`));
+    lines.push(`przeglądarka programu: ${ours.length} procesy`);
     for (const line of ours.slice(0, 2)) lines.push(`  ${line.trim().slice(0, 700)}`);
   } catch (problem) {
     lines.push(`przeglądarka programu: nie udało się odczytać (${problem.message.split("\n")[0]})`);
@@ -219,7 +252,7 @@ async function diagnose(lastError) {
     "HKCU\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2",
   ]) {
     try {
-      const text = execFileSync("reg", ["query", key], { encoding: "utf8" }).trim();
+      const text = execFileSync("reg", ["query", key], { encoding: "utf8", timeout: 20_000 }).trim();
       lines.push(`polityki ${key}:\n${text.split(/\r?\n/).slice(0, 16).join("\n")}`);
     } catch {
       lines.push(`polityki ${key}: brak`);
@@ -254,7 +287,7 @@ if ($h -eq [IntPtr]::Zero) { exit 1 }
 $r = New-Object WinSize+RECT
 [void][WinSize]::GetWindowRect($h, [ref]$r)
 "$($r.Left),$($r.Top),$($r.Right - $r.Left),$($r.Bottom - $r.Top)"`;
-  return execFileSync("powershell", ["-NoProfile", "-Command", script], { encoding: "utf8" })
+  return execFileSync("powershell", ["-NoProfile", "-Command", script], { encoding: "utf8", timeout: 20_000 })
     .trim()
     .split(",")
     .map(Number);
@@ -276,7 +309,7 @@ if ($h -eq [IntPtr]::Zero) { exit 1 }
 $r = New-Object WinSize+RECT
 [void][WinSize]::GetWindowRect($h, [ref]$r)
 [void][WinSize]::MoveWindow($h, ${left}, ${top}, ${width}, ${height}, $true)`;
-  execFileSync("powershell", ["-NoProfile", "-Command", script], { stdio: "ignore" });
+  execFileSync("powershell", ["-NoProfile", "-Command", script], { stdio: "ignore", timeout: 20_000 });
 }
 
 // Rozciąga okno, gdy jego zawartość jest mniejsza niż w konfiguracji. Rozmiar z konfiguracji to
@@ -304,20 +337,15 @@ async function fitWindow() {
 }
 
 async function stopApp() {
-  if (!child) return;
-  try {
-    await run(() => window.__TAURI_INTERNALS__?.invoke("quit") ?? true);
-  } catch {
-    /* okno już zamknięte albo protokół niedostępny */
+  if (child) {
+    // Zamknięcie przez sam program; gdy okno nie odpowiada, zostaje zabite.
+    await Promise.race([
+      run(() => window.__TAURI_INTERNALS__?.invoke("quit") ?? true, undefined, 5000).catch(() => {}),
+      sleep(5000),
+    ]);
+    if (!(await Promise.race([exited, sleep(5000).then(() => false)]))) killChild();
+    await Promise.race([exited, sleep(5000)]);
   }
-  if (!(await Promise.race([exited, sleep(8000).then(() => false)]))) {
-    try {
-      execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
-    } catch {
-      /* już nie działa */
-    }
-  }
-  await Promise.race([exited, sleep(5000)]);
   child = null;
   if (ws) {
     try {
@@ -327,21 +355,7 @@ async function stopApp() {
     }
     ws = null;
   }
-  removeProfile();
 }
-
-// Profil przeglądarki trzymają jeszcze przez chwilę procesy WebView2 po zamknięciu okna, więc
-// kasowanie jest powtarzane; to, co zostanie, nie szkodzi (katalog tymczasowy z numerem procesu).
-async function removeProfile() {
-  for (let i = 0; i < 12 && existsSync(profile); i++) {
-    try {
-      rmSync(profile, { recursive: true, force: true });
-    } catch {
-      await sleep(500);
-    }
-  }
-}
-
 // Czeka, aż okno wystawi stronę do sterowania (port debugowania WebView2). Gdy nie wstaje,
 // błąd niesie diagnozę: co z programem, co z portem i co wypisał.
 async function waitForPage(limitMs) {
@@ -377,31 +391,51 @@ async function connect() {
     ws.onopen = ok;
     ws.onerror = fail;
   });
+  // Zerwane połączenie kończy wszystkie oczekiwania — przebieg nie może wisieć.
+  const drop = (reason) => {
+    for (const [id, settle] of pending) {
+      pending.delete(id);
+      settle.reject(new Error(reason));
+    }
+    pending.clear();
+  };
+  ws.addEventListener("close", () => drop("połączenie z oknem zerwane"));
+  ws.addEventListener("error", () => drop("połączenie z oknem: błąd"));
   ws.addEventListener("message", (event) => {
     const message = JSON.parse(event.data);
-    const wait = pending.get(message.id);
-    if (wait) {
+    const settle = pending.get(message.id);
+    if (settle) {
       pending.delete(message.id);
-      wait(message);
+      clearTimeout(settle.timer);
+      settle.resolve(message);
     }
   });
 }
 
-function call(method, params) {
-  return new Promise((ok, fail) => {
-    if (!ws || ws.readyState !== 1) return fail(new Error("połączenie z oknem zamknięte"));
+// Jedno zapytanie do okna z limitem czasu: okno, które nie odpowiada, kończy przebieg błędem.
+function call(method, params, timeoutMs = 30_000) {
+  return new Promise((resolve, reject) => {
+    if (!ws || ws.readyState !== 1) return reject(new Error("połączenie z oknem zamknięte"));
     const id = nextId++;
-    pending.set(id, ok);
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error(`okno nie odpowiedziało w ${Math.round(timeoutMs / 1000)} s (${method})`));
+    }, timeoutMs);
+    pending.set(id, { resolve, reject, timer });
     ws.send(JSON.stringify({ id, method, params }));
   });
 }
 
-async function run(body, arg) {
-  const reply = await call("Runtime.evaluate", {
-    expression: `(${body})(${JSON.stringify(arg) ?? ""})`,
-    awaitPromise: true,
-    returnByValue: true,
-  });
+async function run(body, arg, timeoutMs) {
+  const reply = await call(
+    "Runtime.evaluate",
+    {
+      expression: `(${body})(${JSON.stringify(arg) ?? ""})`,
+      awaitPromise: true,
+      returnByValue: true,
+    },
+    timeoutMs,
+  );
   if (reply.result?.exceptionDetails) {
     throw new Error("Błąd w oknie: " + JSON.stringify(reply.result.exceptionDetails).slice(0, 300));
   }
@@ -424,11 +458,13 @@ async function waitFor(condition, what, limitMs = 150_000) {
       return false;
     },
     [condition, limitMs],
+    limitMs + 15_000,
   );
   if (!ready) throw new Error(`Czas minął: ${what}.`);
 }
 
-async function shot(name) {
+// `expected` — selektor tego, co ma być na ekranie tuż przed zrzutem (cykl demo sam zmienia ekrany).
+async function shot(name, expected) {
   // Kursor poza kartami: najechanie otwiera dymek „Games together” i podświetla kartę, a po
   // rozciągnięciu okna kursor systemowy maszyny potrafi trafić na kartę. Neutralne miejsce to
   // pustka paska okna między nazwą programu a zakładkami.
@@ -452,7 +488,9 @@ async function shot(name) {
     return true;
   });
   await sleep(250);
-  const reply = await call("Page.captureScreenshot", { format: "png" });
+  const shown = await run((selector) => Boolean(document.querySelector(selector)), expected);
+  if (!shown) throw new Error(`przed zrzutem nie ma na ekranie „${expected}” — ${name}`);
+  const reply = await call("Page.captureScreenshot", { format: "png" }, 30_000);
   const file = join(outDir, name);
   writeFileSync(file, Buffer.from(reply.result.data, "base64"));
   console.log(`zrzut: ${file}`);
@@ -461,7 +499,7 @@ async function shot(name) {
 // --- Przebieg ----------------------------------------------------------------------------
 
 async function attempt() {
-  startApp();
+  await startApp();
   await waitForPage(Number(process.env.DEJAVU_SHOTS_PAGE_WAIT_MS ?? 45_000));
   const dataDir = join(dirname(program), "dane-demo");
   for (let i = 0; i < 30 && !existsSync(dataDir); i++) await sleep(200);
@@ -474,6 +512,7 @@ async function attempt() {
   }
   await connect();
   await fitWindow();
+  await waitFor(`document.querySelector(".app .dqwin, .app, .dqwin .app")`, "pierwszy ekran aplikacji", 30_000);
 
   // Język: systemowy bywa polski, a zrzuty mają być po angielsku, jak README.
   await run(async () => {
@@ -488,6 +527,7 @@ async function attempt() {
     for (let i = 0; i < 40 && document.documentElement.lang !== "en"; i++) {
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
+    if (document.documentElement.lang !== "en") throw new Error("Język interfejsu nie przełączył się na angielski.");
   });
   await call("Page.reload");
   await sleep(1500);
@@ -510,7 +550,7 @@ async function attempt() {
     "ekran „Game” z poznanymi postaciami",
   );
   await sleep(2500);
-  await shot("screenshot-game.png");
+  await shot("screenshot-game.png", ".app.now .pcard");
 
   // 2. „Postgame”: ekran po meczu ze statystykami (K/D/A zamiast myślników).
   await waitFor(
@@ -518,50 +558,74 @@ async function attempt() {
     "ekran „Postgame”",
   );
   await sleep(1200);
-  await shot("screenshot-postgame.png");
+  await shot("screenshot-postgame.png", ".app.post .pcard");
 
   // 3. „History”: strona gracza z rozwiniętym meczem (wyposażenie, zaklęcia, runy).
   await waitFor(`document.querySelector(".status")`, "stan spoczynku po meczu");
   const opened = await run(async () => {
-    document.querySelectorAll(".dqtab")[1].click();
-    for (let i = 0; i < 100 && !document.querySelector(".history .prow"); i++) {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    }
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const historyOpen = () => Boolean(document.querySelector(".app.history"));
+    // Strona gracza ładuje się po kliknięciu: czekamy na nagłówek tego gracza, bo wiersze
+    // poprzedniego zostają w dokumencie, dopóki nowa strona nie przyjdzie.
+    const showPlayer = async (player) => {
+      const name = player.querySelector(".n")?.textContent;
+      player.click();
+      for (let i = 0; i < 100 && document.querySelector(".history .dhead .name")?.textContent !== name; i++) {
+        if (!historyOpen()) return false;
+        await pause(100);
+      }
+      for (let i = 0; i < 100 && !document.querySelector(".history .match, .history .detail .empty"); i++) {
+        if (!historyOpen()) return false;
+        await pause(100);
+      }
+      return historyOpen();
+    };
+    const expand = async (row) => {
+      row.click();
+      for (let i = 0; i < 40 && row.isConnected && !row.closest(".match").querySelector(".mx-stats"); i++) {
+        await pause(150);
+      }
+      return Boolean(row.closest(".match")?.querySelector(".mx-stats"));
+    };
     // Do zrzutu mecz z kompletnym wyposażeniem, jeśli taki jest; inaczej dowolny.
     const suitable = (row) => {
       const match = row.closest(".match");
       return Boolean(match.querySelector(".mx-stats")) && !match.querySelector(".items .ic.vacant");
     };
+    document.querySelectorAll(".dqtab")[1].click();
+    for (let i = 0; i < 100 && !document.querySelector(".history .prow"); i++) await pause(200);
     const fallback = [];
     for (const player of Array.from(document.querySelectorAll(".history .prow")).slice(0, 40)) {
-      player.click();
-      for (let i = 0; i < 50 && !document.querySelector(".history button.m-row"); i++) {
-        await new Promise((resolve) => setTimeout(resolve, 200));
-      }
+      if (!(await showPlayer(player))) return null;
       const rows = Array.from(document.querySelectorAll(".history button.m-row")).filter((row) =>
         /Solo|Blind/.test(row.querySelector(".m-queue")?.textContent ?? ""),
       );
       for (const row of rows) {
+        if (!(await expand(row))) continue;
+        if (suitable(row)) return { full: true };
+        fallback.push({
+          name: player.querySelector(".n")?.textContent,
+          testId: row.closest(".match").dataset.testid,
+        });
         row.click();
-        for (let i = 0; i < 40 && !row.closest(".match").querySelector(".mx-stats"); i++) {
-          await new Promise((resolve) => setTimeout(resolve, 150));
-        }
-        if (suitable(row)) return true;
-        fallback.push(row);
-        row.click();
-        await new Promise((resolve) => setTimeout(resolve, 150));
+        await pause(150);
       }
     }
-    if (fallback.length > 0) {
-      fallback[0].click();
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      return true;
-    }
-    return false;
+    if (fallback.length === 0) return null;
+    // Meczu z kompletnym wyposażeniem nie było: pierwszy z rozwiniętych, otwarty od nowa
+    // (po nazwie gracza i identyfikatorze meczu — stare wiersze już nie istnieją).
+    const again = fallback[0];
+    const player = Array.from(document.querySelectorAll(".history .prow")).find(
+      (node) => node.querySelector(".n")?.textContent === again.name,
+    );
+    if (!player || !(await showPlayer(player))) return null;
+    const row = document.querySelector(`.history .match[data-testid="${again.testId}"] button.m-row`);
+    return row && (await expand(row)) ? { full: false } : null;
   });
   if (!opened) throw new Error("W „History” nie znalazł się gracz z meczem Solo/Duo albo Blind Pick do rozwinięcia.");
+  if (!opened.full) console.warn("„History”: mecz z kompletnym wyposażeniem nie znaleziony, zrzut z pierwszym rozwiniętym.");
   await sleep(900);
-  await shot("screenshot-history.png");
+  await shot("screenshot-history.png", ".app.history .match.open .mx-stats");
 
   // 4. „Settings”.
   await run(async () => {
@@ -569,7 +633,7 @@ async function attempt() {
     await new Promise((resolve) => setTimeout(resolve, 700));
     return true;
   });
-  await shot("screenshot-settings.png");
+  await shot("screenshot-settings.png", ".app.settings");
   return withoutIcons;
 }
 

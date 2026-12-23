@@ -1,4 +1,5 @@
-// Kwadratowe ikony z dymkiem: przedmioty i zaklęcia (dymek zawiera samą nazwę).
+// Ikony z dymkiem: przedmioty i zaklęcia w kwadratach, runy w kółkach (dymek zawiera samą
+// nazwę). Nazwa jest też etykietą dostępności — dymek widzi tylko ten, kto widzi i ma mysz.
 // Pusty slot ma klasę `vacant`, nie `empty`: `.history .empty` to odstęp komunikatów
 // „nic nie znaleziono” i slot łapał go zamiast mieć rozmiar ikony.
 
@@ -22,7 +23,7 @@ function ItemIconImage({ id, trinket }: { id: number; trinket: boolean }) {
   const meta = useItemMeta(id);
   const tip = meta?.name ?? (trinket ? t("history.itemTrinket") : t("history.item"));
   return (
-    <span className={trinket ? "it trinket" : "it"} data-tip={tip}>
+    <span className={trinket ? "it trinket" : "it"} data-tip={tip} role="img" aria-label={tip}>
       <span className={trinket ? "ic trinket" : "ic"}>{src ? <img src={src} alt="" /> : null}</span>
     </span>
   );
@@ -43,7 +44,7 @@ function SpellIconImage({ id, name }: { id: number; name?: string | null }) {
   const { t } = useTranslation();
   const src = useGameIcon("spell", id);
   return (
-    <span className="it" data-tip={name ?? t("history.spell")}>
+    <span className="it" data-tip={name ?? t("history.spell")} role="img" aria-label={name ?? t("history.spell")}>
       <span className="ic">{src ? <img src={src} alt="" /> : null}</span>
     </span>
   );
@@ -57,7 +58,12 @@ export function RuneIcon({ id, name, keystone = false }: { id: number; name: str
   const letter = name ? Array.from(name)[0] : null;
   const inside = src ? <img src={src} alt="" /> : (letter ? <span className="k">{letter}</span> : null);
   return (
-    <span className={keystone ? "it rune keystone" : "it rune"} data-tip={name ?? t("history.rune", { id })}>
+    <span
+      className={keystone ? "it rune keystone" : "it rune"}
+      data-tip={name ?? t("history.rune", { id })}
+      role="img"
+      aria-label={name ?? t("history.rune", { id })}
+    >
       <span className="ic">{inside}</span>
     </span>
   );

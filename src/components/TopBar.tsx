@@ -2,10 +2,29 @@
 // (ikona z podpisem; w wąskim oknie sama ikona) | przyciski okna. Zakładki są rozłączne — aktywna
 // jest dokładnie jedna.
 
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Problem, Tab } from "../types";
 import { IconClose, IconGear, IconHistory, IconMax, IconMin, IconSwords } from "./ui/Icons";
 import { Mark } from "./ui/Mark";
+
+/** Wąskie okno (ten sam próg co w base.css: podpisy zakładek znikają poniżej 860 px). */
+function useNarrowLayout() {
+  const [narrow, setNarrow] = useState(() =>
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(max-width: 859px)").matches,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia("(max-width: 859px)");
+    const update = () => setNarrow(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+  return narrow;
+}
 
 export function TopBar({
   tab,
@@ -31,6 +50,8 @@ export function TopBar({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
+  // Przy widocznym podpisie zakładka nie potrzebuje podpowiedzi; w wąskim oknie zostaje sama ikona.
+  const narrow = useNarrowLayout();
   // Stan klienta w podpowiedzi kropki: klient nie odpowiada to coś innego niż klient wyłączony.
   const clientTitle = clientConnected
     ? t("topbar.clientConnected")
@@ -64,7 +85,7 @@ export function TopBar({
           className={tabClass("game")}
           aria-label={t("topbar.game")}
           aria-pressed={tab === "game"}
-          title={t("topbar.game")}
+          title={narrow ? t("topbar.game") : undefined}
           onClick={() => onTab("game")}
         >
           <span className="ic">
@@ -77,7 +98,7 @@ export function TopBar({
           className={tabClass("history")}
           aria-label={t("topbar.history")}
           aria-pressed={tab === "history"}
-          title={t("topbar.history")}
+          title={narrow ? t("topbar.history") : undefined}
           onClick={() => onTab("history")}
         >
           <span className="ic">
