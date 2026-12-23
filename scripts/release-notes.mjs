@@ -4,7 +4,8 @@
 //
 // Użycie: node scripts/release-notes.mjs <tag> [--previous <poprzedni-tag>] [--changes <plik>]
 //   --changes  tematy commitów od poprzedniego tagu (jedna linia na commit); do opisu trafiają
-//              tylko feat: i fix:
+//              tylko feat: i fix: o rzeczach widocznych w programie — bez poprawek po recenzji,
+//              skryptu zrzutów i samych danych demo
 //   brak --previous oznacza pierwsze wydanie
 
 import { readFileSync } from "node:fs";
@@ -33,9 +34,13 @@ function whatsNew() {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
+  // Zmiany, których użytkownik wydania nie zobaczy: poprawki po recenzji, skrypt zrzutów, dane demo.
+  const internal = /^(review findings|the (release )?screenshot script|the demo )/;
   const visible = subjects
     .filter((subject) => /^(feat|fix)(\([^)]*\))?!?:\s/.test(subject))
     .map((subject) => subject.replace(/^(feat|fix)(\([^)]*\))?!?:\s*/, ""))
+    .filter((subject) => !internal.test(subject))
+    .map((subject) => subject.charAt(0).toUpperCase() + subject.slice(1))
     .filter((subject, index, all) => all.indexOf(subject) === index);
   if (visible.length > 0) return visible.map((subject) => `- ${subject}`).join("\n");
   return previous ? `Nothing changed in the program since \`${previous}\`.` : "This is the first release.";
