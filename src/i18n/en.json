@@ -126,7 +126,8 @@
         "waiting": "Waiting for a game to start",
         "off": "League of Legends client is not running",
         "unreachable": "Cannot connect to the League of Legends client",
-        "failure": "Something went wrong"
+        "failure": "Something went wrong",
+        "queued": "Waiting in the queue"
       }
     },
     "history": {

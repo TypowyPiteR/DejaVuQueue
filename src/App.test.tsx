@@ -101,6 +101,21 @@ describe("App", () => {
     expect(screen.queryByRole("region", { name: "Ustawienia" })).toBeNull();
   });
 
+  it("faza kolejki od rdzenia zamienia czekanie na „Czekam w kolejce”", async () => {
+    render(<App />);
+    await screen.findByText("Czekam na rozpoczęcie gry");
+
+    emit.state({ ...idle, phase: "Matchmaking" });
+    expect(await screen.findByText("Czekam w kolejce")).toBeInTheDocument();
+
+    // Mecz znaleziony i czekający na zaakceptowanie to nadal kolejka.
+    emit.state({ ...idle, phase: "ReadyCheck" });
+    await waitFor(() => expect(screen.getByText("Czekam w kolejce")).toBeInTheDocument());
+
+    emit.state({ ...idle, phase: "Lobby" });
+    expect(await screen.findByText("Czekam na rozpoczęcie gry")).toBeInTheDocument();
+  });
+
   it("zakładki są rozłączne: z ustawień „Historia” pokazuje historię, ponowne kliknięcie aktywnej nic nie robi", async () => {
     render(<App />);
     await screen.findByText("Czekam na rozpoczęcie gry");
@@ -181,6 +196,20 @@ describe("App", () => {
 
     await waitFor(() => expect(saveNote).toHaveBeenCalledWith("p1", 3, "Notatka przed ustawieniami"));
     expect(await screen.findByRole("region", { name: "Ustawienia" })).toBeInTheDocument();
+  });
+
+  it("wejście do kolejki kończy „Koniec gry”: zostaje ekran „Czekam w kolejce”", async () => {
+    getPostgame.mockResolvedValue(postgameView);
+    getAppState.mockResolvedValue({ ...idle, view: "postgame" });
+    render(<App />);
+    expect(await screen.findByTestId("note-add-p1")).toBeInTheDocument();
+
+    await act(async () => {
+      emit.state({ ...idle, view: "now", gameId: null, phase: "Matchmaking" });
+    });
+
+    expect(await screen.findByText("Czekam w kolejce")).toBeInTheDocument();
+    expect(screen.queryByTestId("note-add-p1")).toBeNull();
   });
 
   it("unik meczu w wyborze postaci zbiera karty z ekranu „Teraz”", async () => {

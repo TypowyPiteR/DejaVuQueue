@@ -7,22 +7,29 @@ import { PlayerCard } from "./PlayerCard";
 import { IconAlert } from "./ui/Icons";
 import { Mark } from "./ui/Mark";
 
-type Idle = "waiting" | "off" | "unreachable" | "failure";
+type Idle = "waiting" | "queued" | "off" | "unreachable" | "failure";
 
-type StatusKey = "now.status.waiting" | "now.status.off" | "now.status.unreachable" | "now.status.failure";
+type StatusKey = "now.status.waiting" | "now.status.queued" | "now.status.off" | "now.status.unreachable" | "now.status.failure";
 
 const CAPTION: Record<Idle, StatusKey> = {
   waiting: "now.status.waiting",
+  queued: "now.status.queued",
   off: "now.status.off",
   unreachable: "now.status.unreachable",
   failure: "now.status.failure",
 };
 
-/** Który ekran stanu pokazać: błąd działania, klient niedostępny, klient wyłączony, czekanie. */
-function idleState(problem: Problem | null, clientConnected: boolean): Idle {
+/** Klient szuka gry albo czeka na zaakceptowanie znalezionego meczu. */
+function inQueue(phase: string | null | undefined): boolean {
+  return phase === "Matchmaking" || phase === "ReadyCheck";
+}
+
+/** Który ekran stanu pokazać: błąd działania, klient niedostępny, klient wyłączony, kolejka, czekanie. */
+function idleState(problem: Problem | null, clientConnected: boolean, phase: string | null | undefined): Idle {
   if (problem?.kind === "failure") return "failure";
   if (problem?.kind === "unreachable") return "unreachable";
-  return clientConnected ? "waiting" : "off";
+  if (!clientConnected) return "off";
+  return inQueue(phase) ? "queued" : "waiting";
 }
 
 /** Ekran stanu: ikona, duży napis i — przy problemie — jego komunikat. */
@@ -33,7 +40,8 @@ function Status({ state, detail }: { state: Idle; detail?: string }) {
       {state === "failure" ? (
         <IconAlert className="status-icon" />
       ) : (
-        <Mark className="status-mark" strike={state !== "waiting"} />
+        // Przekreślenie — stan „nieczynny”: klient nie działa; w kolejce i na czekaniu klient działa.
+        <Mark className="status-mark" strike={state === "off" || state === "unreachable"} />
       )}
       <div className="status-caption">{t(CAPTION[state])}</div>
       {detail && <div className="status-detail">{detail}</div>}
@@ -52,11 +60,14 @@ export function Now({
   view,
   clientConnected,
   problem,
+  phase,
 }: {
   view: NowView | null;
   clientConnected: boolean;
   /** Problem zgłoszony przez rdzeń; decyduje, który ekran stanu pokazać w spoczynku. */
   problem: Problem | null;
+  /** Faza klienta wg rdzenia: w kolejce spoczynek mówi o tym zamiast o czekaniu na grę. */
+  phase?: string | null;
 }) {
   const { t } = useTranslation();
   const cards = (players: NowPlayer[], enemy: boolean) =>
@@ -85,7 +96,7 @@ export function Now({
       )}
       {!view && (
         <Status
-          state={idleState(problem, clientConnected)}
+          state={idleState(problem, clientConnected, phase)}
           detail={problem?.kind === "failure" || problem?.kind === "unreachable" ? problem.text : undefined}
         />
       )}

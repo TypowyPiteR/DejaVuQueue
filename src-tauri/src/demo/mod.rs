@@ -799,8 +799,11 @@ pub async fn play(
         pause(4).await;
         demo.publish_full_match(&plan);
 
-        // „Koniec gry” zostaje do następnego meczu [D20].
+        // „Koniec gry” zostaje do wejścia użytkownika do kolejki [D20, zgłoszenie 9, pkt 9]: wtedy
+        // znika, a ekran „Teraz” mówi „Czekam w kolejce”.
         pause(16).await;
+        demo.set_phase("Matchmaking");
+        pause(6).await;
         demo.set_phase("Lobby");
         pause(4).await;
     }

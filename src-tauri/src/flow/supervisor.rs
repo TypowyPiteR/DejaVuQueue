@@ -288,10 +288,13 @@ impl<S: Source> Supervisor<S> {
             live.lcu = Some(source.clone());
             live.account = None;
             self.apply(&mut live, Input::Connected).await;
-            // Faza może nie wywołać żadnego efektu (np. „Lobby”), a interfejs ma ją znać od razu.
+            // Faza gry nie zawsze wywołuje efekt (np. „ChampSelect” tylko czyta sesję), a interfejs
+            // ma ją znać od razu; zmianę fazy spoczynku podaje sam automat.
             if let Ok(phase) = phase {
                 self.apply(&mut live, Input::Phase(phase)).await;
-                self.emit_state(&live);
+                if live.machine.phase().is_some_and(is_in_game_phase) {
+                    self.emit_state(&live);
+                }
             }
 
             loop {
@@ -319,7 +322,11 @@ impl<S: Source> Supervisor<S> {
                                 Ok(phase) => {
                                     let before = live.machine.phase().map(str::to_string);
                                     self.apply(&mut live, Input::Phase(phase)).await;
-                                    if live.machine.phase() != before.as_deref() {
+                                    // Jak przy połączeniu: stan fazy gry wysyła supervisor,
+                                    // zmianę fazy spoczynku — sam automat.
+                                    if live.machine.phase() != before.as_deref()
+                                        && live.machine.phase().is_some_and(is_in_game_phase)
+                                    {
                                         self.emit_state(&live);
                                     }
                                 }

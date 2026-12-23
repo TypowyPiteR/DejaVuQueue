@@ -71,6 +71,30 @@ describe("Now", () => {
     expect(document.querySelector(".status.off")).not.toBeNull();
   });
 
+  it("w kolejce mówi o tym zamiast czekać na grę — także przy meczu do zaakceptowania", () => {
+    for (const phase of ["Matchmaking", "ReadyCheck"]) {
+      const { unmount } = render(<Now view={null} clientConnected problem={null} phase={phase} />);
+
+      expect(screen.getByText("Czekam w kolejce")).toBeInTheDocument();
+      expect(screen.queryByText("Czekam na rozpoczęcie gry")).toBeNull();
+      // Klient działa: znak bez przekreślenia, jak przy czekaniu (sama kreska ogona).
+      expect(document.querySelectorAll(".status.queued svg path")).toHaveLength(1);
+      unmount();
+    }
+    // Fazy spoza kolejki zostają przy czekaniu.
+    render(<Now view={null} clientConnected problem={null} phase="Lobby" />);
+    expect(screen.getByText("Czekam na rozpoczęcie gry")).toBeInTheDocument();
+  });
+
+  it("błąd działania jest ważniejszy niż kolejka", () => {
+    render(
+      <Now view={null} clientConnected problem={{ kind: "failure", text: "Błąd bazy danych: database is locked" }} phase="Matchmaking" />,
+    );
+
+    expect(screen.getByText("Coś poszło nie tak")).toBeInTheDocument();
+    expect(screen.queryByText("Czekam w kolejce")).toBeNull();
+  });
+
   it("klient niedostępny: napis i powód", () => {
     render(
       <Now view={null} clientConnected={false} problem={{ kind: "unreachable", text: "Klient League odrzucił poświadczenia" }} />,

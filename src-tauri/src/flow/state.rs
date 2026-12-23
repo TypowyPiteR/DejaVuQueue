@@ -192,18 +192,28 @@ impl Machine {
             // Uzupełnianie braków się skończyło: baza mogła się zmienić, ekran idzie od nowa.
             Input::BackfillDone => vec![Effect::EmitState],
             Input::Problem(_) | Input::AccountMissing => Vec::new(),
-            // Po dziesięciu minutach mecz zostaje szkieletem; dokończy go uzupełnianie braków [D15].
+            // Po dziesięciu minutach mecz zostaje szkieletem; dokończy go uzupełnianie braków [D15]
+            // — także gdy ekran już go nie pokazuje (np. po wejściu użytkownika do kolejki).
             Input::StatsFailed(game_id) => {
+                let mut effects = vec![Effect::StartBackfill];
                 if self.current_game == Some(game_id) {
                     self.stats_done = true;
                     self.stats_running = None;
-                    vec![Effect::StartBackfill, Effect::EmitState]
-                } else {
-                    Vec::new()
+                    effects.push(Effect::EmitState);
                 }
+                effects
             }
             // Ekranu pierwszego uruchomienia nie da się opuścić paskiem okna.
-            Input::OpenHistory if self.view != View::Setup => self.show(View::History),
+            Input::OpenHistory if self.view != View::Setup => {
+                // „Koniec gry” kończy się też na otwarciu „Historia” [D20]: zakończony mecz przestaje
+                // być bieżący, więc po powrocie do „Gra” ekran „Teraz” jest w spoczynku.
+                let ended = self.view == View::Postgame;
+                let effects = self.show(View::History);
+                if ended {
+                    self.current_game = None;
+                }
+                effects
+            }
             Input::CloseHistory if self.view != View::Setup => self.show(View::Now),
             Input::OpenHistory | Input::CloseHistory => Vec::new(),
             Input::LanguageChanged => vec![Effect::EmitState],
@@ -279,14 +289,28 @@ impl Machine {
 
             // Lobby, Matchmaking, ReadyCheck, None — spoczynek [D19].
             _ => {
+                let queued = matches!(phase.as_str(), "Matchmaking" | "ReadyCheck");
+                let changed = self.phase.as_deref() != Some(phase.as_str());
                 self.phase = Some(phase);
                 // Także przy otwartej „Historii”: po jej zamknięciu uniknięty mecz nie może być
                 // bieżącym meczem.
                 if self.current_game.is_some() && !self.game_started {
                     // Unik w wyborze postaci: ten mecz się nie odbył — jego szkielet ma zniknąć z bazy.
-                    let dodged = self.current_game.unwrap_or(0);
+                    let dodged = self.current_game.take().unwrap_or(0);
+                    return vec![Effect::ForgetGame(dodged), Effect::EmitState];
+                }
+                // Wejście do kolejki kończy ekran „Koniec gry” [zgłoszenie 9, pkt 9]: użytkownik gra
+                // dalej, a zakończony mecz przestaje być bieżący — nie może pokazać się na „Teraz”
+                // jak trwający. Zapytania o jego statystyki biegną dalej w tle.
+                if queued && self.view == View::Postgame {
+                    self.view = View::Now;
                     self.current_game = None;
-                    vec![Effect::ForgetGame(dodged), Effect::EmitState]
+                    return vec![Effect::ShowView(View::Now)];
+                }
+                // Zmiana fazy w spoczynku też dociera do interfejsu: po wyjściu z kolejki ekran
+                // wraca do „Czekam na rozpoczęcie gry”.
+                if changed {
+                    vec![Effect::EmitState]
                 } else {
                     Vec::new()
                 }
@@ -572,6 +596,78 @@ mod tests {
             machine.step(Input::CloseHistory),
             [Effect::ShowView(View::Now)]
         );
+    }
+
+    #[test]
+    fn entering_the_queue_ends_the_postgame_screen() {
+        // Zgłoszenie 9, pkt 9: użytkownik wszedł do kolejki — „Koniec gry” znika, a zakończony
+        // mecz przestaje być bieżący (nie może pokazać się na „Teraz” jak trwający).
+        for phase in ["Matchmaking", "ReadyCheck"] {
+            let mut machine = finished_game();
+
+            assert_eq!(
+                machine.step(Input::Phase(phase.into())),
+                [Effect::ShowView(View::Now)]
+            );
+            assert_eq!(machine.view(), View::Now);
+            assert_eq!(machine.current_game(), None);
+            assert_eq!(machine.phase(), Some(phase));
+
+            // Powiadomienia o statystykach tego meczu już nie zmieniają ekranu…
+            assert!(machine.step(Input::FullMatchSaved(1)).is_empty());
+            // …ale nieudane pytania nadal uruchamiają uzupełnianie braków, żeby mecz został
+            // dokończony [D15].
+            assert_eq!(machine.step(Input::StatsFailed(1)), [Effect::StartBackfill]);
+        }
+    }
+
+    #[test]
+    fn queue_phase_moves_no_other_screen() {
+        // W spoczynku wejście do kolejki zmienia tylko stan (interfejs pokazuje „Czekam w kolejce”).
+        let mut machine = Machine::new(true);
+        assert_eq!(
+            machine.step(Input::Phase("Matchmaking".into())),
+            [Effect::EmitState]
+        );
+        assert_eq!(machine.view(), View::Now);
+
+        let mut machine = finished_game();
+        machine.step(Input::OpenHistory);
+        // W „Historia” zmienia się tylko stan, nie ekran.
+        assert_eq!(
+            machine.step(Input::Phase("Matchmaking".into())),
+            [Effect::EmitState]
+        );
+        assert_eq!(machine.view(), View::History);
+    }
+
+    #[test]
+    fn leaving_the_queue_is_told_to_the_interface() {
+        // Po wyjściu z kolejki ekran wraca do „Czekam na rozpoczęcie gry”: zmiana fazy w spoczynku
+        // też idzie do interfejsu; powtórzona faza — nie.
+        let mut machine = Machine::new(true);
+        machine.step(Input::Phase("Matchmaking".into()));
+
+        assert_eq!(
+            machine.step(Input::Phase("Lobby".into())),
+            [Effect::EmitState]
+        );
+        assert!(machine.step(Input::Phase("Lobby".into())).is_empty());
+    }
+
+    #[test]
+    fn history_opened_from_postgame_ends_the_game_as_current() {
+        // Po „Historia” zamkniętej przyciskiem „Gra” ekran „Teraz” jest w spoczynku: zakończony
+        // mecz nie pokazuje się jak trwający.
+        let mut machine = finished_game();
+
+        machine.step(Input::OpenHistory);
+        assert_eq!(machine.current_game(), None);
+        assert_eq!(
+            machine.step(Input::CloseHistory),
+            [Effect::ShowView(View::Now)]
+        );
+        assert!(machine.step(Input::FullMatchSaved(1)).is_empty());
     }
 
     #[test]
