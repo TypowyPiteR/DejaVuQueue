@@ -48,7 +48,19 @@ export default function App() {
         unlisteners.push(unlisten);
       }
     };
-    api.onAppState(setAppState).then(keep);
+    // Reakcja na stan zapada w chwili zdarzenia, w kolejności zdarzeń. Stan „bez bieżącego meczu”
+    // zbiera karty tylko wtedy, gdy przyszedł po widoku „Teraz”; efekt reakcji na zmianę stanu
+    // działałby z opóźnieniem i na wolnej maszynie zbierał karty z nowszego zdarzenia.
+    let events = 0;
+    api.onAppState((state) => {
+      events += 1;
+      setAppState(state);
+      if (state.gameId === null) setNow(null);
+      if (state.view === "setup") {
+        setNow(null);
+        setPostgame(null);
+      }
+    }).then(keep);
     api.onNow(setNow).then(keep);
     api.onPostgame(setPostgame).then(keep);
     // „Ustawienia” z menu zasobnika otwierają zakładkę ustawień.
@@ -63,9 +75,15 @@ export default function App() {
     // Sprawdzanie w tle znalazło nową wersję: zębatka dostaje znacznik.
     api.onUpdateAvailable(setUpdateVersion).then(keep);
     api.getPendingUpdate().then((version) => setUpdateVersion((current) => current ?? version));
-    // Stan sprzed subskrypcji — zdarzenia mogły przyjść przed uruchomieniem interfejsu.
-    api.getAppState().then((state) => setAppState((current) => current ?? state));
-    api.getNow().then((view) => setNow((current) => current ?? view));
+    // Stan sprzed subskrypcji — zdarzenia mogły przyjść przed uruchomieniem interfejsu. Widok
+    // „Teraz” bierze się tylko do stanu z meczem: po uniku rdzeń nie wysyła pustego widoku, choć
+    // pamięta ostatni. Gdy po subskrypcji przyszedł już stan od rdzenia, odczyt nic nie zmienia.
+    api.getAppState().then(async (state) => {
+      const view = await api.getNow();
+      const outdated = events > 0;
+      setAppState((current) => current ?? state);
+      setNow((current) => current ?? (outdated || state?.gameId === null ? null : view));
+    });
     api.getPostgame().then((view) => setPostgame((current) => current ?? view));
     return () => {
       disposed = true;
@@ -73,16 +91,10 @@ export default function App() {
     };
   }, []);
 
-  // Stan bez bieżącego meczu (np. unik w wyborze postaci) zbiera karty, choć rdzeń nie przysyła
-  // nowego widoku „Teraz”.
+  // Aktywna zakładka ustawień zależy tylko od widoku w stanie (czyszczenie kart i „Koniec gry”
+  // odbywa się w chwili zdarzenia, wyżej).
   const previousView = useRef<View | null>(null);
   useEffect(() => {
-    if (appState?.gameId === null) setNow(null);
-    // Powrót do pierwszego uruchomienia („Usuń wszystkie dane”): rdzeń nie ma już żadnego meczu.
-    if (appState?.view === "setup") {
-      setNow(null);
-      setPostgame(null);
-    }
     // „Historia” otwarta z menu zasobnika jest widoczna, także gdy były otwarte ustawienia —
     // przy wejściu do „Historii”, nie przy każdym stanie z tym samym widokiem (nowy mecz,
     // zmiana fazy): ustawienia otwarte nad „Historią” zostają.

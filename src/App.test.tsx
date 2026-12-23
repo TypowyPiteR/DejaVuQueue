@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
@@ -227,6 +227,44 @@ describe("App", () => {
     });
     expect(await screen.findByText("Czekam na rozpoczęcie gry")).toBeInTheDocument();
     expect(screen.queryByText("TwojNick#EUNE", { selector: ".name" })).toBeNull();
+  });
+
+  it("stan bez meczu zbiera karty tylko wtedy, gdy przyszedł po widoku „Teraz”", async () => {
+    // Kolejność zdarzeń decyduje: czyszczenie zapada w chwili zdarzenia, nie w efekcie reakcji
+    // na stan — efekt z opóźnieniem zbierał na wolnej maszynie karty z nowszego zdarzenia
+    // (tak padło na CI 2026-12-23).
+    render(<App />);
+    await screen.findByText("Czekam na rozpoczęcie gry");
+
+    await act(async () => {
+      emit.state({ ...idle, phase: "Lobby", gameId: null });
+      emit.state({ ...idle, phase: "ChampSelect", gameId: 2 });
+      emit.now(nowView);
+    });
+    expect(await screen.findByText("TwojNick#EUNE", { selector: ".name" })).toBeInTheDocument();
+
+    // Unik po widoku „Teraz”: nowszy stan bez meczu zbiera karty.
+    await act(async () => {
+      emit.now(nowView);
+      emit.state({ ...idle, phase: "Lobby", gameId: null });
+    });
+    await waitFor(() => expect(screen.queryByText("TwojNick#EUNE", { selector: ".name" })).toBeNull());
+  });
+
+  it("stan sprzed subskrypcji: bez meczu nie pokazuje zapamiętanych kart, z meczem — pokazuje", async () => {
+    // Po uniku rdzeń pamięta ostatni widok „Teraz”, a stan mówi, że meczu nie ma.
+    getAppState.mockResolvedValue({ ...idle, gameId: null });
+    getNow.mockResolvedValue(nowView);
+    render(<App />);
+    await screen.findByText("Czekam na rozpoczęcie gry");
+    await waitFor(() => expect(getNow).toHaveBeenCalled());
+    expect(screen.queryByText("TwojNick#EUNE", { selector: ".name" })).toBeNull();
+
+    // Stan z meczem i jego widok sprzed subskrypcji: karty od razu.
+    cleanup();
+    getAppState.mockResolvedValue({ ...idle, phase: "ChampSelect", gameId: 2 });
+    render(<App />);
+    expect(await screen.findByText("TwojNick#EUNE", { selector: ".name" })).toBeInTheDocument();
   });
 
   it("ustawienia nie kończą ekranu „Koniec gry”", async () => {
