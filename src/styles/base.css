@@ -130,12 +130,14 @@ button {
   align-items: stretch;
 }
 
-/* Zakładki: równej szerokości (najszerszy podpis), każda ikona z podpisem */
+/* Zakładki: każda szeroka na swoją treść (ikona, podpis, stały margines), a między nimi zawsze
+   ten sam odstęp. Równych kolumn nie może być — rozciągałyby „Gra” do szerokości „Ustawień”,
+   więc „Gra” odstawałoby, a „Historia” kleiłoby się do „Ustawień”. */
 .dqtabs {
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: 1fr;
+  --tab-gap: 8px;
+  display: flex;
   align-items: stretch;
+  gap: var(--tab-gap);
 }
 
 .dqctl.dqtab .ic {
@@ -159,7 +161,7 @@ button {
 .dqctl.dqtab {
   width: auto;
   min-width: 46px;
-  padding: 0 12px;
+  padding: 0 14px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -173,8 +175,12 @@ button {
   border-bottom: 2px solid var(--gold);
 }
 
-/* Wąskie okno: same ikony, jak przed podpisami */
+/* Wąskie okno: same ikony po 46 px, stykające się jak przed podpisami */
 @media (max-width: 859px) {
+  .dqtabs {
+    --tab-gap: 0px;
+  }
+
   .dqctl.dqtab {
     padding: 0;
   }

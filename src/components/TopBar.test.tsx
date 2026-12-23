@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -90,6 +91,39 @@ describe("TopBar", () => {
     } finally {
       Reflect.deleteProperty(window, "matchMedia");
     }
+  });
+
+  it("zakładki są szerokie na swoją treść i oddalone o ten sam odstęp", () => {
+    // Równe kolumny rozciągałyby każdą zakładkę do najdłuższego podpisu: „Gra” odstawałoby,
+    // a „Historia” kleiłoby się do „Ustawień”. jsdom odrzuca cały arkusz paska, więc sprawdzana
+    // jest sama reguła zakładek: jej tekst i układ, który z niej wynika.
+    const rule = (selector: string) => {
+      const escaped = selector.replace(/[.*]/g, "\\$&");
+      const match = baseCss.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`));
+      return match?.[1] ?? "";
+    };
+    const baseCss = readFileSync("src/styles/base.css", "utf8");
+    expect(baseCss.length).toBeGreaterThan(1000);
+    const strip = rule(".dqtabs");
+    expect(strip).toContain("display: flex;");
+    expect(strip).not.toMatch(/grid/);
+    expect(strip).toMatch(/--tab-gap:\s*8px;/);
+    expect(strip).toContain("gap: var(--tab-gap);");
+    expect(rule(".dqctl.dqtab")).not.toMatch(/flex:\s*1/);
+
+    const style = document.createElement("style");
+    style.textContent = `.dqtabs {${strip}}`;
+    document.head.append(style);
+    try {
+      render(<TopBar tab="game" clientConnected {...noActions} />);
+      expect(getComputedStyle(document.querySelector<HTMLElement>(".dqtabs")!).display).toBe("flex");
+    } finally {
+      style.remove();
+    }
+
+    // W wąskim oknie zostają same ikony po 46 px, stykające się jak przed podpisami.
+    const narrow = baseCss.slice(baseCss.indexOf("@media (max-width: 859px)"));
+    expect(narrow).toMatch(/\.dqtabs\s*\{\s*--tab-gap:\s*0px;/);
   });
 
   it("aktywna jest dokładnie jedna zakładka", () => {
