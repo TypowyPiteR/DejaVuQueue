@@ -65,9 +65,9 @@ impl Default for Timing {
     }
 }
 
-/// Ile razy z rzędu program czeka na konto klienta, który już odpowiada, a jeszcze się nie
-/// loguje (zgłoszenie 9, pkt 4). Po tym milknie do następnej zmiany fazy — pytania do klienta
-/// nie mogą iść bez końca.
+/// Ile przerw między pytaniami o konto wytrzyma program, gdy klient już odpowiada, a jeszcze się
+/// nie loguje (zgłoszenie 9, pkt 4): pytań jest o jedno więcej. Po tym milknie do następnej
+/// zmiany fazy — pytania do klienta nie mogą iść bez końca.
 pub const ACCOUNT_RETRIES: u8 = 12;
 
 /// Ile razy z rzędu odczyt sesji może zostać powtórzony, zanim aplikacja przestanie pytać
@@ -128,6 +128,11 @@ struct Live<S> {
     stats_tasks: Vec<StatsTask>,
     /// Czy uzupełnianie braków właśnie działa w tle (naraz jedno).
     backfill_running: bool,
+    /// Zadanie uzupełniania braków i jego znacznik przerwania: czekanie na konto klienta trwa
+    /// do minuty, więc zniknięcie klienta musi je przerwać, żeby po ponownym połączeniu nie
+    /// został po nim błąd ani przejęte miejsce.
+    backfill_task: Option<JoinHandle<()>>,
+    backfill_cancelled: Arc<AtomicBool>,
     /// Klient jeszcze się nie loguje: uzupełnianie braków ruszy od nowa przy następnej zmianie
     /// fazy (zgłoszenie 9, pkt 4).
     account_pending: bool,
@@ -160,6 +165,8 @@ impl<S> Live<S> {
             last_session_load: None,
             stats_tasks: Vec::new(),
             backfill_running: false,
+            backfill_task: None,
+            backfill_cancelled: Arc::new(AtomicBool::new(false)),
             account_pending: false,
             filtered: Arc::new(Filtered::new()),
             problem: None,
@@ -376,6 +383,16 @@ impl<S: Source> Supervisor<S> {
             self.set_problem(live, Some(Problem::failure(text.clone())));
             return;
         }
+        if matches!(input, Input::ClientGone) {
+            // Połączenie z klientem zniknęło: uzupełnianie braków (także czekanie na konto) z tego
+            // połączenia przerywa — po ponownym połączeniu rusza od nowa.
+            live.backfill_cancelled.store(true, Ordering::Relaxed);
+            if let Some(task) = live.backfill_task.take() {
+                task.abort();
+            }
+            live.backfill_running = false;
+            live.account_pending = false;
+        }
         if matches!(input, Input::BackfillDone) {
             live.backfill_running = false;
         }
@@ -516,18 +533,24 @@ impl<S: Source> Supervisor<S> {
         };
         live.backfill_running = true;
         live.account_pending = false;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        live.backfill_cancelled = Arc::clone(&cancelled);
         let db = self.db.clone();
         let input = self.input.clone();
         let filtered = live.filtered.clone();
         let known = live.account.clone();
         let account_wait = self.timing.account_wait;
-        tokio::spawn(async move {
+        live.backfill_task = Some(tokio::spawn(async move {
             let account = match known {
                 Some(current) => Ok(Some(account_of(&current))),
                 None => wait_for_account(&lcu, account_wait)
                     .await
                     .map(|found| found.map(|current| account_of(&current))),
             };
+            // Klient zniknął w trakcie (przerwanie zadania): wynik tego połączenia niczego nie zmienia.
+            if cancelled.load(Ordering::Relaxed) {
+                return;
+            }
             let (reported, missing) = match account {
                 Ok(Some(account)) => (
                     backfill_missing_filtered(&lcu, &db, &account, &filtered)
@@ -548,7 +571,7 @@ impl<S: Source> Supervisor<S> {
             if let Err(error) = reported {
                 let _ = input.send(Input::Problem(error.to_string()));
             }
-        });
+        }));
     }
 
     /// Umawia kolejną próbę odczytu sesji przy następnym tyknięciu — najwyżej
@@ -770,7 +793,7 @@ async fn next_event(feed: Option<&mut Box<dyn EventFeed>>) -> Option<LcuEvent> {
 /// Komunikat ekranu „klient niedostępny”: przy błędzie połączenia sam szczegół techniczny,
 /// bo napis nad nim mówi już o braku połączenia.
 /// Czeka na konto klienta, który już odpowiada, a jeszcze się nie loguje (404 na pytanie o konto):
-/// pyta co `wait`, najwyżej [`ACCOUNT_RETRIES`] razy. `Ok(None)` — klient nadal bez konta, a to
+/// pyta co `wait`, łącznie [`ACCOUNT_RETRIES`] + 1 razy. `Ok(None)` — klient nadal bez konta, a to
 /// nie jest błąd; inne błędy (klient zniknął, odrzucił poświadczenia) wracają do zgłoszenia.
 async fn wait_for_account<S: Source>(
     lcu: &S,

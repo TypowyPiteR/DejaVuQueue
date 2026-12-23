@@ -398,15 +398,107 @@ async fn client_that_never_logs_in_is_asked_a_bounded_number_of_times() {
         problems(&harness).first()
     );
 
-    // Zmiana fazy: klient zalogowany, program pyta o konto od nowa.
+    // Zmiana fazy: klient już zalogowany, program pyta o konto od nowa i uzupełnia braki.
+    harness
+        .mock
+        .set(ME_PATH, fixture("current-summoner.json"))
+        .await;
     harness.mock.set_phase("Matchmaking").await;
     wait_hits(&harness, ME_PATH, asked + 1).await;
+    wait_hits(
+        &harness,
+        "/lol-match-history/v1/products/lol/current-summoner/matches",
+        1,
+    )
+    .await;
     assert!(
         problems(&harness).is_empty(),
         "{:?}",
         problems(&harness).first()
     );
     harness.task.abort();
+}
+
+/// Klient znika, gdy program czeka na jego zalogowanie, i wraca już zalogowany (uwaga recenzenta
+/// do zgłoszenia 9, pkt 4). Czekanie z tamtego połączenia przerywa: po powrocie klienta
+/// uzupełnianie braków rusza od nowa i żaden błąd nie zostaje po starym połączeniu.
+#[tokio::test]
+async fn client_restarted_while_the_login_was_awaited_is_backfilled_after_it_returns() {
+    const INDEX: &str = "/lol-match-history/v1/products/lol/current-summoner/matches";
+    let mut routes = base_routes();
+    routes.retain(|(path, _)| path != ME_PATH);
+    let mock = MockLcu::start(routes).await;
+    mock.set_phase("Lobby").await;
+    let creds = Arc::new(Mutex::new(Some(Credentials {
+        port: mock.port,
+        token: mock.token.clone(),
+    })));
+    let db = Arc::new(open_in_memory().unwrap());
+    let events = Collector::default();
+    let wake = Arc::new(AtomicBool::new(false));
+    // Długie przerwy między pytaniami o konto: stare zadanie na pewno śpi, gdy klient znika.
+    let timing = Timing {
+        account_wait: Duration::from_millis(300),
+        ..timing()
+    };
+    let supervisor = Supervisor::new(db, Arc::new(events.clone()))
+        .with_timing(timing)
+        .with_websocket(true)
+        .with_wake_on_game(wake);
+    let source = creds.clone();
+    let task = tokio::spawn(supervisor.run(Arc::new(move || source.lock().unwrap().clone())));
+    events
+        .first("app-state", |state| state["clientConnected"] == json!(true))
+        .await;
+
+    // Program czeka na konto (pyta ponownie)…
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while mock.hit_count(ME_PATH) < 2 {
+        assert!(Instant::now() < deadline, "brak pytań o konto");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // …a klient znika w czasie tego czekania.
+    mock.stop().await;
+    *creds.lock().unwrap() = None;
+    events
+        .first("app-state", |state| {
+            state["clientConnected"] == json!(false)
+        })
+        .await;
+
+    // Klient wraca — już zalogowany.
+    let restarted = MockLcu::start(base_routes()).await;
+    restarted.set_phase("Lobby").await;
+    *creds.lock().unwrap() = Some(Credentials {
+        port: restarted.port,
+        token: restarted.token.clone(),
+    });
+    events
+        .first("app-state", |state| state["clientConnected"] == json!(true))
+        .await;
+
+    // Uzupełnianie braków pyta o historię u nowego klienta…
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while restarted.hit_count(INDEX) < 1 {
+        assert!(
+            Instant::now() < deadline,
+            "nowy klient nie został zapytany o historię: {}",
+            restarted.hit_count(INDEX)
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // …a po starym połączeniu nie zostaje zgłoszony błąd.
+    assert!(
+        events
+            .matching("app-state", &|state: &Value| !state["problem"].is_null())
+            .is_empty(),
+        "zgłoszony problem: {:?}",
+        events
+            .matching("app-state", &|state: &Value| !state["problem"].is_null())
+            .first()
+    );
+    task.abort();
+    restarted.stop().await;
 }
 
 #[tokio::test]

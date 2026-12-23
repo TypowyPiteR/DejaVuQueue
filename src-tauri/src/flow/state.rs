@@ -343,6 +343,13 @@ impl Machine {
         // kończy też „Koniec gry”, jak każdy nowy mecz.
         if let Some(outside) = outside_of(&session) {
             let mut effects = Vec::new();
+            let game_id = session.game_data.game_id;
+            if self.current_game == Some(game_id) {
+                // Szkielet tego meczu z pierwszego odczytu (puste listy graczy): mecz jest poza
+                // zakresem, więc szkielet ma zniknąć i przestać być bieżącym meczem.
+                self.current_game = None;
+                effects.push(Effect::ForgetGame(game_id));
+            }
             if self.view == View::Postgame {
                 self.view = View::Now;
                 self.current_game = None;
@@ -562,6 +569,23 @@ mod tests {
         assert_eq!(machine.outside(), Some(Outside::Training));
         assert_eq!(machine.current_game(), None);
         assert_eq!(machine.view(), View::Now);
+    }
+
+    #[test]
+    fn a_game_that_turns_out_to_be_outside_scope_forgets_its_skeleton() {
+        // Pierwszy odczyt sesji miał puste listy (szkielet zapisany), kolejny — samego użytkownika:
+        // mecz jest poza zakresem, więc jego szkielet ma zniknąć i przestać być bieżącym meczem.
+        let mut machine = Machine::new(true);
+        machine.step(Input::Phase("ChampSelect".into()));
+        machine.step(game("ChampSelect", "CLASSIC", 0, 11, Vec::new()));
+        assert!(machine.current_game().is_some());
+
+        let effects = machine.step(game("ChampSelect", "CLASSIC", 0, 11, vec![member("ja")]));
+
+        assert!(effects.contains(&Effect::ForgetGame(7)), "{effects:?}");
+        assert!(effects.contains(&Effect::EmitState), "{effects:?}");
+        assert_eq!(machine.current_game(), None);
+        assert_eq!(machine.outside(), Some(Outside::Alone));
     }
 
     #[test]
