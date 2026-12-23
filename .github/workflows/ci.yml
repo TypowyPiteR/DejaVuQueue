@@ -1,7 +1,7 @@
-# Continuous integration for pull requests and pushes to main, in three parallel jobs:
-#   Frontend (npm)           — type check, translation check, interface tests, interface build
-#   Core (cargo)             — formatting, static analysis, core tests
-#   Build (portable program) — the release build, on pushes to main only (it takes the longest)
+# Ciągła integracja dla pull requestów i wypchnięć na main, w trzech równoległych zadaniach:
+#   Frontend (npm)           — sprawdzanie typów, tłumaczeń, testy interfejsu, budowa interfejsu
+#   Core (cargo)             — formatowanie, analiza statyczna, testy rdzenia
+#   Build (portable program) — budowa wydania, tylko przy wypchnięciu na main (trwa najdłużej)
 name: CI
 
 on:
@@ -57,7 +57,7 @@ jobs:
 
   build:
     name: Build (portable program)
-    # A pull request gets the two checks above; the program is built from main.
+    # Pull request dostaje dwa powyższe sprawdzenia; program buduje się z main.
     if: github.event_name == 'push'
     runs-on: windows-latest
     timeout-minutes: 60
