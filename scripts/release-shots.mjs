@@ -36,6 +36,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // --- Ikony z Data Dragon -------------------------------------------------------------
 
 const DATA_DRAGON = "https://ddragon.leagueoflegends.com";
+const COMMUNITY_DRAGON = "https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default";
 // Nazwy plików zaklęć przywoływacza w Data Dragon; id spoza tabeli są pomijane ze stosownym
 // komunikatem.
 const SPELL_IMAGES = {
@@ -107,10 +108,20 @@ async function putIcons(dataDir) {
   for (const id of pools.items) {
     jobs.push([join("item", `${id}.png`), `${images}/item/${id}.png`]);
   }
-  // Runy: Data Dragon nie ma ich w wersjonowanym katalogu; gdy ich nie udostępnia, kółka run w demo
-  // pokazują literę nazwy — tak działa program bez ikony.
+  // Runy: Data Dragon ich nie udostępnia, więc idą z CommunityDragon — lustra danych gry.
+  // Ścieżka bierze się z jego listy run, tylko całkowicie małymi literami (w liście jest
+  // „Styles/Domination/…”, w magazynie „styles/domination/…”). Gdy ich nie uda się pobrać, kółka
+  // run w demo pokazują literę nazwy — tak działa program bez ikony.
+  const perkList = await fetchJson(`${COMMUNITY_DRAGON}/v1/perks.json`);
+  const perkIcon = new Map(perkList.map((perk) => [perk.id, perk.iconPath]));
   for (const id of pools.perks) {
-    jobs.push([join("perk", `${id}.png`), `${DATA_DRAGON}/cdn/img/perk-icon/${id}.png`]);
+    const path = perkIcon.get(id);
+    if (!path) {
+      missing.push(`perk ${id}: brak na liście run`);
+      continue;
+    }
+    const relative = path.replace("/lol-game-data/assets/", "").toLowerCase();
+    jobs.push([join("perk", `${id}.png`), `${COMMUNITY_DRAGON}/${relative}`]);
   }
   const pending = jobs.filter(([relative]) => !existsSync(join(dataDir, "ikony", relative)));
   // Zwraca liczbę błędów pobierania; rzeczy, których w Data Dragon po prostu nie ma, są tylko
@@ -126,7 +137,7 @@ async function putIcons(dataDir) {
       missing.push(`${relative.replace(/\\/g, "/")}: ${problem.message}`);
     }
   });
-  const unavailable = missing.filter((line) => /brak na Data Dragon|nieznana nazwa|HTTP 40[34]$/.test(line)).length;
+  const unavailable = missing.filter((line) => /brak na Data Dragon|brak na liście run|nieznana nazwa|HTTP 40[34]$/.test(line)).length;
   console.log(`ikony: ${pending.length - missing.length} z ${pending.length} pobrane, wstawione do ${join(dataDir, "ikony")}`);
   for (const line of missing) console.warn(`  brak: ${line}`);
   return missing.length - unavailable;
@@ -138,33 +149,15 @@ let child = null;
 let exited = null;
 let output = "";
 
-// Port debugowania WebView2 można przekazać dwiema drogami. Zmienna środowiskowa działa na
-// zwykłym komputerze; na runnerze GitHuba WebView2 pomija ją (przełącznik nie trafiał do wiersza
-// poleceń przeglądarki), więc tam zostaje druga droga: polityka rejestru bieżącego użytkownika.
-const DEBUG_ARG = `--remote-debugging-port=${PORT}`;
-const POLICY_KEY = "HKCU\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments";
-
-function setRegistryRoute(enabled) {
-  const args = enabled
-    ? ["add", POLICY_KEY, "/v", "*", "/t", "REG_SZ", "/d", DEBUG_ARG, "/f"]
-    : ["delete", POLICY_KEY, "/v", "*", "/f"];
-  try {
-    execFileSync("reg", args, { stdio: "ignore" });
-  } catch {
-    /* kasowanie wartości, której nie ma, też się nie udaje */
-  }
-}
-
-function startApp(route) {
+function startApp() {
   removeProfile();
   output = "";
-  setRegistryRoute(route === "registry");
-  const env = { ...process.env, WEBVIEW2_USER_DATA_FOLDER: profile };
-  // Znacznik w wierszu poleceń przeglądarki mówi, czy zmienna środowiskowa w ogóle działa.
-  if (route === "environment") env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `${DEBUG_ARG} --dejavu-queue-shots=1`;
-  child = spawn(program, ["--demo"], {
+  // Portu nie przekazuje zmienna środowiskowa WebView2 (na runnerze GitHuba jest pomijana), tylko
+  // sam program: w trybie demo rozumie `--demo-debug-port=<liczba>` i dodaje go do argumentów
+  // swojej przeglądarki. Profil przeglądarki idzie zmienną — ta działa wszędzie.
+  child = spawn(program, ["--demo", `--demo-debug-port=${PORT}`], {
     stdio: ["ignore", "pipe", "pipe"],
-    env,
+    env: { ...process.env, WEBVIEW2_USER_DATA_FOLDER: profile },
   });
   // Wyjście programu (ostatnie 4 KB) — do diagnozy, gdy okno nie wstanie.
   for (const stream of [child.stdout, child.stderr]) {
@@ -379,8 +372,8 @@ async function shot(name) {
 
 // --- Przebieg ----------------------------------------------------------------------------
 
-async function attempt(route) {
-  startApp(route);
+async function attempt() {
+  startApp();
   await waitForPage(Number(process.env.DEJAVU_SHOTS_PAGE_WAIT_MS ?? 45_000));
   const dataDir = join(dirname(program), "dane-demo");
   for (let i = 0; i < 30 && !existsSync(dataDir); i++) await sleep(200);
@@ -491,24 +484,18 @@ async function attempt(route) {
   return withoutIcons;
 }
 
-// Kolejne drogi przekazania portu; pierwsza, przy której okno wystawi stronę, wygrywa.
-const routes = process.env.DEJAVU_SHOTS_ROUTE
-  ? [process.env.DEJAVU_SHOTS_ROUTE]
-  : ["environment", "registry"];
-const routeName = { environment: "zmienna środowiskowa", registry: "polityka rejestru" };
+// Dwie próby: okno demo raz na jakiś czas nie wstaje od razu.
 let failed = null;
 let result = null;
-let used = null;
-for (const route of routes) {
-  console.log(`próba: port debugowania przez ${routeName[route] ?? route}`);
+for (const number of [1, 2]) {
+  console.log(`próba ${number}`);
   try {
-    result = await attempt(route);
+    result = await attempt();
     failed = null;
-    used = route;
     break;
   } catch (problem) {
     failed = problem;
-    console.error(`próba przez ${routeName[route] ?? route}: ${problem.message}`);
+    console.error(`próba ${number}: ${problem.message}`);
     if (ws) {
       try {
         ws.close();
@@ -521,10 +508,8 @@ for (const route of routes) {
     await stopApp();
   }
 }
-setRegistryRoute(false);
 if (failed) {
   console.error(`Zrzuty się nie udały: ${failed.message}`);
   process.exit(1);
 }
-console.log(`okno wystawiło stronę przez ${routeName[used] ?? used}`);
 console.log(result === 0 ? "gotowe" : "gotowe (część ikon gry nie została pobrana)");

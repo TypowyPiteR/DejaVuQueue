@@ -20,6 +20,7 @@
         "center": true,
         "visible": false,
         "decorations": false,
+        "create": false,
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu"
       }
     ],

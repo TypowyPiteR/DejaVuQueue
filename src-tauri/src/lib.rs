@@ -34,6 +34,14 @@ use flow::source::{LiveSource, Source};
 use flow::supervisor::Supervisor;
 use lcu::finder::{Credentials, find_client};
 
+/// Port debugowania przeglądarki okna z argumentu `--demo-debug-port=<liczba>` (1024–65535).
+/// Wołane tylko w trybie demo: tam są same dane przykładowe, więc sterowanie oknem nic nie ujawnia.
+fn debug_port(args: impl IntoIterator<Item = String>) -> Option<u16> {
+    args.into_iter()
+        .find_map(|argument| argument.strip_prefix("--demo-debug-port=")?.parse().ok())
+        .filter(|port: &u16| *port >= 1024)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Po aktualizacji: najpierw czekamy, aż stary program się zakończy (trzyma on swój plik
@@ -63,6 +71,26 @@ pub fn run() {
     builder
         .setup(move |app| {
             let handle = app.handle().clone();
+
+            // Okno z konfiguracji (ma `create: false`) tworzy tu ta sama para wywołań, której Tauri
+            // używa dla okien tworzonych automatycznie — tylko tutaj, bo w trybie demo dostaje ono
+            // port debugowania do sterowania oknem przy zrzutach wydania.
+            if let Some(window) = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|window| window.label == "main")
+            {
+                let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), window)?;
+                if demo && let Some(port) = debug_port(std::env::args()) {
+                    builder = builder.additional_browser_args(&format!(
+                        "{} --remote-debugging-port={port}",
+                        window.additional_browser_args.clone().unwrap_or_default(),
+                    ));
+                }
+                builder.build()?;
+            }
 
             let exe_dir = std::env::current_exe()?
                 .parent()
@@ -243,4 +271,26 @@ fn start<S: Source>(
         supervisor.run(creds_source).await;
     });
     input
+}
+
+#[cfg(test)]
+mod tests {
+    use super::debug_port;
+
+    fn args(values: &[&str]) -> impl Iterator<Item = String> {
+        std::iter::once("dejavu-queue.exe".to_string())
+            .chain(values.iter().map(|value| value.to_string()))
+    }
+
+    #[test]
+    fn debug_port_comes_only_from_a_sound_demo_argument() {
+        assert_eq!(
+            debug_port(args(&["--demo", "--demo-debug-port=9333"])),
+            Some(9333)
+        );
+        assert_eq!(debug_port(args(&["--demo"])), None);
+        assert_eq!(debug_port(args(&["--demo-debug-port=80"])), None);
+        assert_eq!(debug_port(args(&["--demo-debug-port=abc"])), None);
+        assert_eq!(debug_port(args(&["--demo-debug-port=70000"])), None);
+    }
 }
