@@ -2,21 +2,22 @@
 
 import type { CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
-import type { NowPlayer, NowView, Problem } from "../types";
+import type { NowPlayer, NowView, Outside, Problem } from "../types";
 import { PlayerCard } from "./PlayerCard";
 import { IconAlert } from "./ui/Icons";
 import { Mark } from "./ui/Mark";
 
-type Idle = "waiting" | "queued" | "off" | "unreachable" | "failure";
+type Idle = "waiting" | "queued" | "off" | "unreachable" | "failure" | `outside-${Outside}`;
 
-type StatusKey = "now.status.waiting" | "now.status.queued" | "now.status.off" | "now.status.unreachable" | "now.status.failure";
-
-const CAPTION: Record<Idle, StatusKey> = {
+const CAPTION: Record<Idle, string> = {
   waiting: "now.status.waiting",
   queued: "now.status.queued",
   off: "now.status.off",
   unreachable: "now.status.unreachable",
   failure: "now.status.failure",
+  "outside-training": "now.status.outsideTraining",
+  "outside-alone": "now.status.outsideAlone",
+  "outside-tft": "now.status.outsideTft",
 };
 
 /** Klient szuka gry albo czeka na zaakceptowanie znalezionego meczu. */
@@ -24,11 +25,18 @@ function inQueue(phase: string | null | undefined): boolean {
   return phase === "Matchmaking" || phase === "ReadyCheck";
 }
 
-/** Który ekran stanu pokazać: błąd działania, klient niedostępny, klient wyłączony, kolejka, czekanie. */
-function idleState(problem: Problem | null, clientConnected: boolean, phase: string | null | undefined): Idle {
+/** Który ekran stanu pokazać: błąd działania, klient niedostępny, klient wyłączony, mecz poza
+ *  zakresem, kolejka, czekanie. */
+function idleState(
+  problem: Problem | null,
+  clientConnected: boolean,
+  phase: string | null | undefined,
+  outside: Outside | null | undefined,
+): Idle {
   if (problem?.kind === "failure") return "failure";
   if (problem?.kind === "unreachable") return "unreachable";
   if (!clientConnected) return "off";
+  if (outside) return `outside-${outside}`;
   return inQueue(phase) ? "queued" : "waiting";
 }
 
@@ -61,6 +69,7 @@ export function Now({
   clientConnected,
   problem,
   phase,
+  outside,
 }: {
   view: NowView | null;
   clientConnected: boolean;
@@ -68,6 +77,9 @@ export function Now({
   problem: Problem | null;
   /** Faza klienta wg rdzenia: w kolejce spoczynek mówi o tym zamiast o czekaniu na grę. */
   phase?: string | null;
+  /** Mecz poza zakresem u klienta (trening, mecz bez innych graczy, TFT): spoczynek mówi, że go
+   *  nie zapisuje. */
+  outside?: Outside | null;
 }) {
   const { t } = useTranslation();
   const cards = (players: NowPlayer[], enemy: boolean) =>
@@ -96,7 +108,7 @@ export function Now({
       )}
       {!view && (
         <Status
-          state={idleState(problem, clientConnected, phase)}
+          state={idleState(problem, clientConnected, phase, outside)}
           detail={problem?.kind === "failure" || problem?.kind === "unreachable" ? problem.text : undefined}
         />
       )}

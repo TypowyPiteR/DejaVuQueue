@@ -127,7 +127,10 @@
         "off": "League of Legends client is not running",
         "unreachable": "Cannot connect to the League of Legends client",
         "failure": "Something went wrong",
-        "queued": "Waiting in the queue"
+        "queued": "Waiting in the queue",
+        "outsideTraining": "Training is not recorded",
+        "outsideAlone": "Games without other players are not recorded",
+        "outsideTft": "Teamfight Tactics is not recorded"
       }
     },
     "history": {

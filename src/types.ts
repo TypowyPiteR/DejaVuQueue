@@ -5,6 +5,9 @@ export type View = "setup" | "now" | "postgame" | "history";
 /** Zakładki w pasku okna: ekran gry („Teraz” / „Koniec gry”), historia i ustawienia. */
 export type Tab = "game" | "history" | "settings";
 
+/** Mecz poza zakresem [D17], który trwa u klienta: ekran „Teraz” mówi o nim zamiast czekać na grę. */
+export type Outside = "training" | "alone" | "tft";
+
 export interface AppState {
   clientConnected: boolean;
   phase: string | null;
@@ -18,6 +21,7 @@ export interface AppState {
   gameId: number | null;
   /** „Wzbudź aplikację po wykryciu gry”: wyłączone zostawia użytkownika w „Historii” i w ustawieniach. */
   wakeOnGame: boolean;
+  outside: Outside | null;
 }
 
 /** Problem zgłoszony przez rdzeń: klient niedostępny albo nieudana operacja. */

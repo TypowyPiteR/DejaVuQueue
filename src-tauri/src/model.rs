@@ -175,6 +175,9 @@ pub struct AppState {
     /// „Wzbudź aplikację po wykryciu gry”: przy wyłączonej opcji nowy mecz nie ściąga
     /// użytkownika z „Historii” ani z ustawień.
     pub wake_on_game: bool,
+    /// Mecz poza zakresem [D17], który trwa u klienta (trening, mecz bez innych graczy, TFT):
+    /// ekran „Teraz” mówi o nim zamiast czekać na grę.
+    pub outside: Option<crate::matches::Outside>,
 }
 
 /// Problem zgłaszany w stanie aplikacji: klient niedostępny albo nieudana operacja.

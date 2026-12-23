@@ -9,6 +9,7 @@ use crate::db::players::count_known;
 use crate::error::{AppError, AppResult};
 use crate::lcu::raw::{CurrentSummoner, FullMatch, GameflowSession, Summoner};
 use crate::model::{MatchPlayerRecord, MatchRecord};
+use serde::{Deserialize, Serialize};
 
 /// Mapa Teamfight Tactics — tych gier nie zapisujemy [D17].
 pub const TFT_MAP_ID: i64 = 22;
@@ -26,13 +27,36 @@ impl MatchRecord {
     }
 }
 
-/// [D17]: zapisywany jest mecz, w którym oprócz użytkownika gra choć jeden człowiek
-/// (boty nie mają `puuid`), poza TFT. Lista graczy bywa jeszcze pusta — wtedy mecz traktujemy
-/// jako zapisywany, a decyzję potwierdza pełny mecz (`merge_full_match`).
-pub fn is_recorded_game(session: &GameflowSession) -> bool {
+/// Mecz w fazie gry, którego program nie zapisuje [D17] — i dlaczego; do napisu na ekranie „Teraz”.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Outside {
+    /// Narzędzie treningowe: samotny trening.
+    Training,
+    /// Poza użytkownikiem nie gra w nim żaden człowiek (na przykład własna gra z samymi botami).
+    Alone,
+    /// Teamfight Tactics.
+    Tft,
+}
+
+/// Narzędzie treningowe: tryb gry i kolejka u klienta.
+const PRACTICE_MODE: &str = "PRACTICETOOL";
+const PRACTICE_QUEUE: i64 = 4000;
+
+/// [D17]: zapisywany jest mecz, w którym oprócz użytkownika gra choć jeden człowiek (boty nie mają
+/// `puuid`), poza TFT i treningiem. Lista graczy bywa jeszcze pusta — wtedy mecz traktujemy jako
+/// zapisywany, a decyzję potwierdza pełny mecz (`merge_full_match`). `Some` mówi, dlaczego mecz
+/// zapisywany nie jest; sesja bez meczu (identyfikator 0, np. stare lobby) nie ma powodu.
+pub fn outside_of(session: &GameflowSession) -> Option<Outside> {
     let game = &session.game_data;
-    if game.queue.map_id == TFT_MAP_ID || game.game_id == 0 {
-        return false;
+    if game.game_id == 0 {
+        return None;
+    }
+    if game.queue.map_id == TFT_MAP_ID {
+        return Some(Outside::Tft);
+    }
+    if game.game_mode == PRACTICE_MODE || game.queue.id == PRACTICE_QUEUE {
+        return Some(Outside::Training);
     }
     let humans = game
         .team_one
@@ -40,7 +64,17 @@ pub fn is_recorded_game(session: &GameflowSession) -> bool {
         .chain(&game.team_two)
         .filter(|player| !player.puuid.is_empty())
         .count();
-    (game.team_one.is_empty() && game.team_two.is_empty()) || humans >= 2
+    if (game.team_one.is_empty() && game.team_two.is_empty()) || humans >= 2 {
+        None
+    } else {
+        Some(Outside::Alone)
+    }
+}
+
+/// Czy mecz z sesji jest zapisywany — czyli ma identyfikator i nie jest poza zakresem
+/// ([`outside_of`]).
+pub fn is_recorded_game(session: &GameflowSession) -> bool {
+    session.game_data.game_id != 0 && outside_of(session).is_none()
 }
 
 /// Arena [D17], [D18]: klient wkłada wszystkich graczy do jednej listy (`teamOne`) i nie podaje

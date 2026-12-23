@@ -2,7 +2,7 @@
 //! Supervisor (zadanie 9) podaje wejścia i wykonuje efekty.
 
 use crate::lcu::raw::GameflowSession;
-use crate::matches::is_recorded_game;
+use crate::matches::{Outside, is_recorded_game, outside_of};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -101,6 +101,9 @@ pub struct Machine {
     roster_reloads: u8,
     stats_running: Option<i64>,
     stats_done: bool,
+    /// Mecz w fazie gry poza zakresem [D17] (trening, mecz bez innych graczy, TFT): ekran „Teraz”
+    /// mówi o nim zamiast czekać na grę [zgłoszenie 9, pkt 2].
+    outside: Option<Outside>,
     /// „Wzbudź aplikację po wykryciu gry”: wspólne z ustawieniami, bo zmienia się w trakcie.
     /// Bez niego nowy mecz nie ściąga użytkownika z otwartej „Historii”.
     wake_on_game: Arc<AtomicBool>,
@@ -120,6 +123,7 @@ impl Machine {
             stats_running: None,
             stats_done: false,
             wake_on_game: Arc::new(AtomicBool::new(true)),
+            outside: None,
         }
     }
 
@@ -146,6 +150,11 @@ impl Machine {
         self.phase.as_deref()
     }
 
+    /// Mecz poza zakresem, który trwa u klienta, jeśli jakiś trwa.
+    pub fn outside(&self) -> Option<Outside> {
+        self.outside
+    }
+
     /// Podaje wejście i zwraca efekty do wykonania; sam nie dotyka plików ani sieci.
     pub fn step(&mut self, input: Input) -> Vec<Effect> {
         match input {
@@ -164,6 +173,7 @@ impl Machine {
             Input::ClientGone => {
                 self.connected = false;
                 self.phase = None;
+                self.outside = None;
                 let mut effects = Vec::new();
                 if self.stats_running.take().is_some() {
                     effects.push(Effect::StopStats);
@@ -292,6 +302,8 @@ impl Machine {
                 let queued = matches!(phase.as_str(), "Matchmaking" | "ReadyCheck");
                 let changed = self.phase.as_deref() != Some(phase.as_str());
                 self.phase = Some(phase);
+                // Gra poza zakresem się skończyła: jej napis znika ze stanu.
+                let ended = self.outside.take().is_some();
                 // Także przy otwartej „Historii”: po jej zamknięciu uniknięty mecz nie może być
                 // bieżącym meczem.
                 if self.current_game.is_some() && !self.game_started {
@@ -308,8 +320,8 @@ impl Machine {
                     return vec![Effect::ShowView(View::Now)];
                 }
                 // Zmiana fazy w spoczynku też dociera do interfejsu: po wyjściu z kolejki ekran
-                // wraca do „Czekam na rozpoczęcie gry”.
-                if changed {
+                // wraca do „Czekam na rozpoczęcie gry”, a po grze poza zakresem znika jej napis.
+                if changed || ended {
                     vec![Effect::EmitState]
                 } else {
                     Vec::new()
@@ -319,13 +331,30 @@ impl Machine {
     }
 
     fn on_session(&mut self, session: GameflowSession) -> Vec<Effect> {
-        // Sesja spoza gry (stare lobby z identyfikatorem poprzedniego meczu) nie rozpoczyna meczu.
-        if !is_recorded_game(&session) || !is_in_game_phase(&session.phase) {
+        // Odczyt sesji, który zaczął się przed unikiem albo powrotem do lobby, może dojść po nim
+        // z przestarzałą fazą: ostatnia faza maszyny mówi wtedy, że gry nie ma. Sesja spoza gry
+        // (stare lobby z identyfikatorem poprzedniego meczu) nie rozpoczyna meczu.
+        if !self.phase.as_deref().is_some_and(is_in_game_phase) || !is_in_game_phase(&session.phase)
+        {
             return Vec::new();
         }
-        // Odczyt sesji, który zaczął się przed unikiem albo powrotem do lobby, może dojść po nim
-        // z przestarzałą fazą: ostatnia faza maszyny mówi wtedy, że gry nie ma.
-        if !self.phase.as_deref().is_some_and(is_in_game_phase) {
+        // Mecz poza zakresem [D17] — trening, mecz bez innych graczy, TFT: nic z niego nie jest
+        // zapisywane, ale ekran „Teraz” mówi o nim zamiast czekać na grę [zgłoszenie 9, pkt 2];
+        // kończy też „Koniec gry”, jak każdy nowy mecz.
+        if let Some(outside) = outside_of(&session) {
+            let mut effects = Vec::new();
+            if self.view == View::Postgame {
+                self.view = View::Now;
+                self.current_game = None;
+                effects.push(Effect::ShowView(View::Now));
+            }
+            if self.outside != Some(outside) {
+                self.outside = Some(outside);
+                effects.push(Effect::EmitState);
+            }
+            return effects;
+        }
+        if !is_recorded_game(&session) {
             return Vec::new();
         }
         let game_id = session.game_data.game_id;
@@ -355,6 +384,7 @@ impl Machine {
         self.roster_reloads = 0;
         self.stats_running = None;
         self.stats_done = false;
+        self.outside = None;
         self.game_started = !matches!(
             session.phase.as_str(),
             "ChampSelect" | "None" | "Lobby" | "Matchmaking" | "ReadyCheck"
@@ -437,6 +467,124 @@ mod tests {
             [Effect::ShowView(View::Postgame), Effect::StartStats(1)]
         );
         machine
+    }
+
+    /// Sesja meczu o podanym trybie gry, kolejce, mapie i składzie pierwszej listy.
+    fn game(
+        phase: &str,
+        game_mode: &str,
+        queue_id: i64,
+        map_id: i64,
+        team_one: Vec<TeamPlayer>,
+    ) -> Input {
+        Input::Session(Box::new(GameflowSession {
+            phase: phase.into(),
+            game_data: GameflowGameData {
+                game_id: 7,
+                game_mode: game_mode.into(),
+                queue: QueueInfo {
+                    id: queue_id,
+                    description: String::new(),
+                    map_id,
+                },
+                team_one,
+                team_two: Vec::new(),
+            },
+        }))
+    }
+
+    #[test]
+    fn a_game_outside_scope_is_named_on_the_idle_screen() {
+        // Zgłoszenie 9, pkt 2: trening, mecz bez innych graczy i TFT nie są zapisywane [D17],
+        // ale ekran „Teraz” mówi o tym zamiast „Czekam na rozpoczęcie gry”.
+        for (game_mode, queue_id, map_id, expected) in [
+            ("PRACTICETOOL", 4000, 11, Some(Outside::Training)),
+            ("CLASSIC", 0, 11, Some(Outside::Alone)),
+            ("CLASSIC", 1090, 22, Some(Outside::Tft)),
+        ] {
+            let mut machine = Machine::new(true);
+            machine.step(Input::Phase("ChampSelect".into()));
+
+            let effects = machine.step(game(
+                "ChampSelect",
+                game_mode,
+                queue_id,
+                map_id,
+                vec![member("ja")],
+            ));
+
+            assert_eq!(
+                effects,
+                [Effect::EmitState],
+                "{game_mode}, kolejka {queue_id}"
+            );
+            assert_eq!(machine.outside(), expected);
+            assert_eq!(machine.view(), View::Now);
+            assert!(machine.current_game().is_none());
+            // Kolejny odczyt tej samej gry w innej fazie gry: stan bez zmian.
+            machine.step(Input::Phase("InProgress".into()));
+            assert!(
+                machine
+                    .step(game(
+                        "InProgress",
+                        game_mode,
+                        queue_id,
+                        map_id,
+                        vec![member("ja")]
+                    ))
+                    .is_empty()
+            );
+            assert_eq!(machine.outside(), expected);
+
+            // Koniec takiej gry: napis znika.
+            assert_eq!(
+                machine.step(Input::Phase("Lobby".into())),
+                [Effect::EmitState]
+            );
+            assert_eq!(machine.outside(), None);
+        }
+    }
+
+    #[test]
+    fn a_game_outside_scope_ends_the_postgame_screen() {
+        let mut machine = finished_game();
+
+        let effects = machine.step(game(
+            "ChampSelect",
+            "PRACTICETOOL",
+            4000,
+            11,
+            vec![member("ja")],
+        ));
+
+        assert_eq!(show_views(&effects), [View::Now]);
+        assert!(effects.contains(&Effect::EmitState));
+        assert_eq!(machine.outside(), Some(Outside::Training));
+        assert_eq!(machine.current_game(), None);
+        assert_eq!(machine.view(), View::Now);
+    }
+
+    #[test]
+    fn recorded_games_are_not_outside_scope() {
+        // Arena (wszyscy w jednej liście), normalny mecz i mecz z pustymi listami są zapisywane.
+        for (game_mode, queue_id, map_id, team_one) in [
+            (
+                "CHERRY",
+                1700,
+                30,
+                vec![member("ja"), member("a"), member("b")],
+            ),
+            ("KIWI", 450, 12, vec![member("ja"), member("a")]),
+            ("CLASSIC", 420, 11, Vec::new()),
+        ] {
+            let mut machine = Machine::new(true);
+            machine.step(Input::Phase("ChampSelect".into()));
+
+            machine.step(game("ChampSelect", game_mode, queue_id, map_id, team_one));
+
+            assert_eq!(machine.outside(), None, "{game_mode}");
+            assert!(machine.current_game().is_some(), "{game_mode}");
+        }
     }
 
     fn show_views(effects: &[Effect]) -> Vec<View> {

@@ -682,6 +682,7 @@ impl<S: Source> Supervisor<S> {
             problem: live.problem.clone(),
             game_id: live.machine.current_game(),
             wake_on_game: self.wake_on_game.load(Ordering::Relaxed),
+            outside: live.machine.outside(),
         };
         self.emitter.emit("app-state", &json(&state));
     }

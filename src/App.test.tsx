@@ -12,7 +12,7 @@ const openHistory = vi.mocked(api.openHistory);
 const closeHistory = vi.mocked(api.closeHistory);
 const saveNote = vi.mocked(api.saveNote);
 
-const idle: AppState = { clientConnected: true, phase: "Lobby", view: "now", setupDone: true, demo: true, problem: null, gameId: null, wakeOnGame: false };
+const idle: AppState = { clientConnected: true, phase: "Lobby", view: "now", setupDone: true, demo: true, problem: null, gameId: null, wakeOnGame: false, outside: null };
 const settings: SettingsView = {
   autostart: true,
   checkUpdates: true,
@@ -114,6 +114,19 @@ describe("App", () => {
 
     emit.state({ ...idle, phase: "Lobby" });
     expect(await screen.findByText("Czekam na rozpoczęcie gry")).toBeInTheDocument();
+  });
+
+  it("trening u klienta: ekran mówi, że go nie zapisuje, i wraca do czekania po nim", async () => {
+    render(<App />);
+    await screen.findByText("Czekam na rozpoczęcie gry");
+
+    emit.state({ ...idle, phase: "ChampSelect", outside: "training" });
+    expect(await screen.findByText("Nie zapisuję treningu")).toBeInTheDocument();
+    expect(screen.queryByText("Czekam na rozpoczęcie gry")).toBeNull();
+
+    emit.state({ ...idle, phase: "Lobby" });
+    expect(await screen.findByText("Czekam na rozpoczęcie gry")).toBeInTheDocument();
+    expect(screen.queryByText("Nie zapisuję treningu")).toBeNull();
   });
 
   it("zakładki są rozłączne: z ustawień „Historia” pokazuje historię, ponowne kliknięcie aktywnej nic nie robi", async () => {

@@ -98,6 +98,32 @@ describe("Now", () => {
     expect(screen.queryByText("Czekam w kolejce")).toBeNull();
   });
 
+  it("mecz poza zakresem: mówi, że go nie zapisuje, zamiast czekać na grę", () => {
+    // Zgłoszenie 9, pkt 2: trening, mecz bez innych graczy i TFT nie są zapisywane [D17].
+    const captions = [
+      ["training", "Nie zapisuję treningu"],
+      ["alone", "Nie zapisuję gry bez innych graczy"],
+      ["tft", "Nie zapisuję Teamfight Tactics"],
+    ] as const;
+    for (const [outside, caption] of captions) {
+      const { unmount } = render(<Now view={null} clientConnected problem={null} phase="ChampSelect" outside={outside} />);
+
+      expect(screen.getByText(caption)).toBeInTheDocument();
+      expect(screen.queryByText("Czekam na rozpoczęcie gry")).toBeNull();
+      expect(document.querySelector(`.status.outside-${outside}`)).not.toBeNull();
+      // Klient działa: znak bez przekreślenia.
+      expect(document.querySelectorAll(`.status.outside-${outside} svg path`)).toHaveLength(1);
+      unmount();
+    }
+  });
+
+  it("stan klienta jest ważniejszy niż mecz poza zakresem", () => {
+    render(<Now view={null} clientConnected={false} problem={null} phase="ChampSelect" outside="training" />);
+
+    expect(screen.getByText("Klient League nie jest uruchomiony")).toBeInTheDocument();
+    expect(screen.queryByText("Nie zapisuję treningu")).toBeNull();
+  });
+
   it("klient niedostępny: napis i powód", () => {
     render(
       <Now view={null} clientConnected={false} problem={{ kind: "unreachable", text: "Klient League odrzucił poświadczenia" }} />,

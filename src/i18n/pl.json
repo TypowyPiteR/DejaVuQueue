@@ -135,7 +135,10 @@
         "off": "Klient League nie jest uruchomiony",
         "unreachable": "Nie można połączyć się z klientem League",
         "failure": "Coś poszło nie tak",
-        "queued": "Czekam w kolejce"
+        "queued": "Czekam w kolejce",
+        "outsideTraining": "Nie zapisuję treningu",
+        "outsideAlone": "Nie zapisuję gry bez innych graczy",
+        "outsideTft": "Nie zapisuję Teamfight Tactics"
       }
     },
     "history": {

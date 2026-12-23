@@ -121,6 +121,9 @@ const ROW_RUNES: [i64; 64] = [
 ];
 
 /// Ścieżki run: Precyzja, Dominacja, Magia, Wytrzymałość, Inspiracja.
+/// Identyfikator treningu w demo — spoza zakresu identyfikatorów meczów (`4_000_000_000 + …`).
+const TRAINING_GAME_ID: i64 = 3_000_000_000;
+
 const STYLES: [i64; 5] = [8000, 8100, 8200, 8300, 8400];
 
 const CHAMPIONS: [i64; 48] = [
@@ -643,6 +646,9 @@ struct DemoState {
     matches: HashMap<i64, FullMatch>,
     /// Klient działa, ale nie odpowiada (do pokazania ekranu „klient niedostępny”).
     unreachable: bool,
+    /// Trwa narzędzie treningowe: mecz poza zakresem [D17], ekran „Teraz” mówi o tym
+    /// [zgłoszenie 9, pkt 2].
+    training: bool,
 }
 
 /// Scenariusz demo: trzyma bieżącą fazę, sesję i gotowe mecze oraz ogłasza zmiany fazy.
@@ -707,7 +713,15 @@ impl Demo {
             state.plan = Some(plan.clone());
             state.picks_known = 0;
             state.matches.remove(&plan.game_id);
+            state.training = false;
         }
+        self.set_phase("ChampSelect");
+    }
+
+    /// Narzędzie treningowe w wyborze postaci: mecz poza zakresem [D17] — ekran „Teraz” mówi,
+    /// że go nie zapisuje [zgłoszenie 9, pkt 2].
+    pub fn start_training(&self) {
+        self.lock().training = true;
         self.set_phase("ChampSelect");
     }
 
@@ -807,6 +821,39 @@ pub async fn play(
         pause(6).await;
         demo.set_phase("Lobby");
         pause(4).await;
+
+        // Narzędzie treningowe poza zakresem [D17, zgłoszenie 9, pkt 2]: ekran „Teraz” mówi, że go
+        // nie zapisuje, zamiast czekać na grę.
+        demo.start_training();
+        pause(5).await;
+        demo.set_phase("InProgress");
+        pause(4).await;
+        demo.set_phase("Lobby");
+        pause(3).await;
+    }
+}
+
+/// Sesja narzędzia treningowego jak u klienta: sam użytkownik na pierwszej liście, tryb gry
+/// `PRACTICETOOL`, kolejka 4000 — mecz poza zakresem [D17].
+fn training_session(phase: &str) -> GameflowSession {
+    let owner = owner();
+    GameflowSession {
+        phase: phase.to_string(),
+        game_data: GameflowGameData {
+            game_id: TRAINING_GAME_ID,
+            game_mode: "PRACTICETOOL".into(),
+            queue: QueueInfo {
+                id: 4000,
+                description: "Narzędzie treningowe".into(),
+                map_id: 11,
+            },
+            team_one: vec![TeamPlayer {
+                puuid: owner.puuid,
+                summoner_id: owner.summoner_id,
+                champion_id: 0,
+            }],
+            team_two: Vec::new(),
+        },
     }
 }
 
@@ -862,6 +909,9 @@ impl Source for DemoSource {
     /// Jak u klienta: bez gry (faza `None`) nie ma sesji.
     async fn session(&self) -> AppResult<GameflowSession> {
         let state = self.demo.lock();
+        if state.training {
+            return Ok(training_session(&state.phase));
+        }
         let plan = state
             .plan
             .as_ref()

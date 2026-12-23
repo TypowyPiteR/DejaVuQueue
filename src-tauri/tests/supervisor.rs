@@ -1207,3 +1207,51 @@ async fn demo_scenario_drives_the_real_supervisor() {
     );
     task.abort();
 }
+
+/// Zgłoszenie 9, pkt 2: mecz poza zakresem [D17] (tu narzędzie treningowe) niczego nie zapisuje,
+/// a stan aplikacji mówi o nim — ekran „Teraz” pokazuje napis zamiast czekać na grę.
+#[tokio::test]
+async fn a_training_game_is_not_saved_and_is_named_in_the_state() {
+    let harness = start(true).await;
+    let mut training: Value = serde_json::from_slice(&new_game_session("ChampSelect")).unwrap();
+    training["gameData"]["gameId"] = json!(777);
+    training["gameData"]["gameMode"] = json!("PRACTICETOOL");
+    training["gameData"]["queue"]["id"] = json!(4000);
+    let everyone = training["gameData"]["teamOne"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(training["gameData"]["teamTwo"].as_array().unwrap())
+        .find(|player| player["puuid"] == json!(ME))
+        .cloned()
+        .expect("właściciel w sesji");
+    training["gameData"]["teamOne"] = json!([everyone]);
+    training["gameData"]["teamTwo"] = json!([]);
+    harness
+        .mock
+        .set(SESSION_PATH, serde_json::to_vec(&training).unwrap())
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+
+    let state = harness
+        .events
+        .first("app-state", |state| state["outside"] == json!("training"))
+        .await;
+    assert_eq!(state["view"], json!("now"));
+    assert!(state["gameId"].is_null());
+
+    // Nic z tego meczu nie trafia do bazy ani na ekran.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!has_match(&harness.db.lock().unwrap(), 777).unwrap());
+    assert_eq!(harness.events.count("now"), 0);
+
+    // Koniec treningu: napis znika.
+    harness.mock.set_phase("Lobby").await;
+    harness
+        .events
+        .first("app-state", |state| {
+            state["phase"] == json!("Lobby") && state["outside"].is_null()
+        })
+        .await;
+    harness.task.abort();
+}
