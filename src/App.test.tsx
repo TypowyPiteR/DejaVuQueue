@@ -12,7 +12,7 @@ const openHistory = vi.mocked(api.openHistory);
 const closeHistory = vi.mocked(api.closeHistory);
 const saveNote = vi.mocked(api.saveNote);
 
-const idle: AppState = { clientConnected: true, phase: "Lobby", view: "now", setupDone: true, demo: true, problem: null, gameId: null };
+const idle: AppState = { clientConnected: true, phase: "Lobby", view: "now", setupDone: true, demo: true, problem: null, gameId: null, wakeOnGame: false };
 const settings: SettingsView = {
   autostart: true,
   checkUpdates: true,
@@ -135,7 +135,23 @@ describe("App", () => {
     expect(await screen.findByText("Czekam na rozpoczęcie gry")).toBeInTheDocument();
   });
 
-  it("start gry przy otwartych ustawieniach wraca do ekranu gry", async () => {
+  it("przy włączonym wzbudzaniu start gry zamyka ustawienia i wraca do ekranu gry", async () => {
+    getAppState.mockResolvedValue({ ...idle, wakeOnGame: true });
+    render(<App />);
+    await screen.findByText("Czekam na rozpoczęcie gry");
+    await userEvent.click(screen.getByRole("button", { name: "Ustawienia" }));
+    await screen.findByRole("region", { name: "Ustawienia" });
+
+    await act(async () => {
+      emit.state({ ...idle, phase: "ChampSelect", gameId: 2, wakeOnGame: true });
+      emit.now(nowView);
+    });
+
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Ustawienia" })).toBeNull());
+    expect(await screen.findByText("TwojNick#EUNE", { selector: ".name" })).toBeInTheDocument();
+  });
+
+  it("bez wzbudzania start gry nie zamyka ustawień", async () => {
     render(<App />);
     await screen.findByText("Czekam na rozpoczęcie gry");
     await userEvent.click(screen.getByRole("button", { name: "Ustawienia" }));
@@ -146,8 +162,10 @@ describe("App", () => {
       emit.now(nowView);
     });
 
-    await waitFor(() => expect(screen.queryByRole("region", { name: "Ustawienia" })).toBeNull());
-    expect(await screen.findByText("TwojNick#EUNE", { selector: ".name" })).toBeInTheDocument();
+    // Mecz jest znany aplikacji, a użytkownik zostaje tam, gdzie był.
+    await waitFor(() => expect(getNow).toHaveBeenCalled());
+    expect(screen.getByRole("region", { name: "Ustawienia" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Ustawienia" })).toHaveClass("on");
   });
 
   it("niezapisana notatka z „Koniec gry” jest zapisywana przy przejściu do ustawień", async () => {
@@ -236,6 +254,25 @@ describe("App", () => {
     expect(await screen.findByPlaceholderText("Szukaj gracza")).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Ustawienia" })).toBeNull();
     expect(screen.getByRole("button", { name: "Historia" })).toHaveClass("on");
+  });
+
+  it("ustawienia otwarte nad „Historią” zostają przy kolejnym stanie aplikacji", async () => {
+    render(<App />);
+    await screen.findByText("Czekam na rozpoczęcie gry");
+    await act(async () => {
+      emit.state({ ...idle, view: "history" });
+    });
+    await screen.findByPlaceholderText("Szukaj gracza");
+    await userEvent.click(screen.getByRole("button", { name: "Ustawienia" }));
+    await screen.findByRole("region", { name: "Ustawienia" });
+
+    // Nowy mecz przy wyłączonym wzbudzaniu: rdzeń zostaje na „Historii” i wysyła nowy stan.
+    await act(async () => {
+      emit.state({ ...idle, view: "history", phase: "ChampSelect", gameId: 2 });
+    });
+
+    expect(screen.getByRole("region", { name: "Ustawienia" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Ustawienia" })).toHaveClass("on");
   });
 
   it("ekranu pierwszego uruchomienia nie da się opuścić paskiem okna", async () => {

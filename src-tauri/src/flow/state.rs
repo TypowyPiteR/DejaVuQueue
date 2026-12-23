@@ -4,6 +4,8 @@
 use crate::lcu::raw::GameflowSession;
 use crate::matches::is_recorded_game;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Fazy, w których sesja opisuje mecz, który naprawdę trwa lub się odbył.
 const IN_GAME_PHASES: [&str; 5] = [
@@ -96,6 +98,9 @@ pub struct Machine {
     roster_reloads: u8,
     stats_running: Option<i64>,
     stats_done: bool,
+    /// „Wzbudzanie przy znalezieniu gry”: wspólne z ustawieniami, bo zmienia się w trakcie.
+    /// Bez niego nowy mecz nie ściąga użytkownika z otwartej „Historii”.
+    wake_on_game: Arc<AtomicBool>,
 }
 
 impl Machine {
@@ -111,7 +116,14 @@ impl Machine {
             roster_reloads: 0,
             stats_running: None,
             stats_done: false,
+            wake_on_game: Arc::new(AtomicBool::new(true)),
         }
+    }
+
+    /// Podaje ustawienie „Wzbudzanie przy znalezieniu gry” (domyślnie włączone).
+    pub fn with_wake_on_game(mut self, wake: Arc<AtomicBool>) -> Self {
+        self.wake_on_game = wake;
+        self
     }
 
     pub fn view(&self) -> View {
@@ -322,9 +334,16 @@ impl Machine {
         self.phase = Some(session.phase.clone());
 
         let mut effects = vec![Effect::SaveSkeleton(game_id)];
+        let staying_in_history =
+            self.view == View::History && !self.wake_on_game.load(Ordering::Relaxed);
         if self.view == View::Setup {
             // Start aplikacji w trakcie gry: mecz jest zapisywany, ale ekran pierwszego uruchomienia
             // zostaje aż do jego dokończenia.
+            effects.push(Effect::EmitState);
+        } else if staying_in_history {
+            // Bez wzbudzania otwarta „Historia” zostaje: mecz tylko mignie przyciskiem okna.
+            // „Gra” otwarta ręcznie pokazuje go jak zwykle.
+            effects.push(Effect::GameFound);
             effects.push(Effect::EmitState);
         } else {
             self.view = View::Now;
@@ -425,13 +444,62 @@ mod tests {
         assert_eq!(machine.view(), View::Now);
     }
 
-    #[test]
-    fn game_detected_while_history_is_open_switches_to_now() {
+    /// Automat z meczem 1 w toku i z ustawieniem „Wzbudzanie przy znalezieniu gry”.
+    fn in_game_waking(wake: bool) -> Machine {
         let mut machine = in_game();
+        machine.wake_on_game = Arc::new(AtomicBool::new(wake));
+        machine
+    }
+
+    #[test]
+    fn a_new_game_leaves_the_history_open_unless_waking_is_on() {
+        // Wzbudzanie wyłączone: otwarta „Historia” zostaje, mecz tylko sygnalizuje przyciskiem.
+        let mut machine = in_game_waking(false);
+        machine.step(Input::OpenHistory);
+
+        let effects = machine.step(session("ChampSelect", 2));
+
+        assert!(effects.contains(&Effect::GameFound));
+        assert!(!effects.contains(&Effect::ShowView(View::Now)));
+        assert_eq!(machine.view(), View::History);
+        assert_eq!(machine.current_game(), Some(2));
+        // „Gra” otwarta ręcznie pokazuje ten mecz.
         assert_eq!(
-            machine.step(Input::OpenHistory),
-            [Effect::ShowView(View::History)]
+            machine.step(Input::CloseHistory),
+            [Effect::ShowView(View::Now)]
         );
+
+        // Wzbudzanie włączone: jak dotąd — nowy mecz przestawia ekran na „Teraz”.
+        let mut machine = in_game_waking(true);
+        machine.step(Input::OpenHistory);
+
+        let effects = machine.step(session("ChampSelect", 2));
+
+        assert!(effects.contains(&Effect::ShowView(View::Now)));
+        assert!(effects.contains(&Effect::GameFound));
+        assert_eq!(machine.view(), View::Now);
+    }
+
+    #[test]
+    fn the_waking_setting_is_read_when_the_game_comes() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut machine = in_game();
+        machine.wake_on_game = flag.clone();
+        machine.step(Input::OpenHistory);
+        // Ustawienie zmienione po otwarciu „Historii” działa przy najbliższym meczu.
+        flag.store(true, Ordering::Relaxed);
+
+        machine.step(session("ChampSelect", 2));
+
+        assert_eq!(machine.view(), View::Now);
+    }
+
+    #[test]
+    fn without_waking_a_new_game_still_takes_over_other_screens() {
+        // Chroniona jest tylko „Historia”: z „Teraz” i z „Koniec gry” nowy mecz pokazuje się jak dotąd.
+        let mut machine = in_game_waking(false);
+        machine.step(Input::Phase("EndOfGame".into()));
+        assert_eq!(machine.view(), View::Postgame);
 
         let effects = machine.step(session("ChampSelect", 2));
 

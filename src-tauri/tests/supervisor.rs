@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use dejavu_queue_lib::db::matches::{get_match, has_match};
 use dejavu_queue_lib::db::{Db, open_in_memory};
-use dejavu_queue_lib::flow::supervisor::{Emitter, Supervisor, Timing};
+use dejavu_queue_lib::flow::state::Input;
+use dejavu_queue_lib::flow::supervisor::{Emitter, InputSender, Supervisor, Timing};
 use dejavu_queue_lib::lcu::finder::Credentials;
 use dejavu_queue_lib::lcu::ws::ReconnectPolicy;
 use dejavu_queue_lib::model::MatchRecord;
@@ -157,6 +158,8 @@ struct Harness {
     db: Arc<Db>,
     /// Ustawienie „Wzbudzanie przy znalezieniu gry” — domyślnie wyłączone.
     wake: Arc<AtomicBool>,
+    /// Kanał wejść automatu — jak przyciski paska okna.
+    input: InputSender,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -195,6 +198,7 @@ async fn start_with(websocket: bool, extra: Vec<(String, Vec<u8>)>) -> Harness {
         .with_websocket(websocket)
         .with_wake_on_game(wake.clone());
     let source = creds.clone();
+    let input = supervisor.input();
     let task = tokio::spawn(supervisor.run(Arc::new(move || source.lock().unwrap().clone())));
 
     let harness = Harness {
@@ -203,6 +207,7 @@ async fn start_with(websocket: bool, extra: Vec<(String, Vec<u8>)>) -> Harness {
         events,
         db,
         wake,
+        input,
         task,
     };
     harness
@@ -229,6 +234,7 @@ async fn start_with_token(token: &str) -> Harness {
         .with_websocket(true)
         .with_wake_on_game(wake.clone());
     let source = creds.clone();
+    let input = supervisor.input();
     let task = tokio::spawn(supervisor.run(Arc::new(move || source.lock().unwrap().clone())));
 
     Harness {
@@ -237,6 +243,7 @@ async fn start_with_token(token: &str) -> Harness {
         events,
         db,
         wake,
+        input,
         task,
     }
 }
@@ -665,6 +672,46 @@ async fn wake_setting_raises_the_window_when_a_game_is_found() {
         .await;
     assert_eq!(harness.events.count("show-window"), 1);
     assert_eq!(harness.events.count("game-found"), 0);
+    harness.task.abort();
+}
+
+#[tokio::test]
+async fn without_waking_a_found_game_leaves_the_history_open() {
+    let harness = start(true).await;
+    harness.input.send(Input::OpenHistory).unwrap();
+    harness
+        .events
+        .first("app-state", |state| state["view"] == json!("history"))
+        .await;
+
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+    // Mecz jest znany aplikacji (szkielet do zapisania, sygnał przyciskiem), a widok zostaje.
+    harness
+        .events
+        .first("app-state", |state| {
+            state["gameId"] == json!(NEW_GAME) && state["view"] == json!("history")
+        })
+        .await;
+    assert_eq!(harness.events.count("game-found"), 1);
+    assert_eq!(harness.events.count("show-window"), 0);
+    // Żaden stan aplikacji nie ogłasza innego widoku niż „Historia” od jej otwarcia.
+    let views = harness
+        .events
+        .matching("app-state", &|state| state["gameId"] == json!(NEW_GAME));
+    assert!(!views.is_empty());
+    assert!(views.iter().all(|state| state["view"] == json!("history")));
+
+    // „Gra” otwarta ręcznie pokazuje nowy mecz.
+    harness.input.send(Input::CloseHistory).unwrap();
+    let now = harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+    assert_eq!(now["gameId"], json!(NEW_GAME));
     harness.task.abort();
 }
 

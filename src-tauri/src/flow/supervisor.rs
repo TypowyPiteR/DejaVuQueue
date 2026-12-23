@@ -132,9 +132,9 @@ struct StatsTask {
 }
 
 impl<S> Live<S> {
-    fn new(setup_done: bool) -> Self {
+    fn new(setup_done: bool, wake_on_game: Arc<AtomicBool>) -> Self {
         Self {
-            machine: Machine::new(setup_done),
+            machine: Machine::new(setup_done).with_wake_on_game(wake_on_game),
             connected: false,
             creds: None,
             lcu: None,
@@ -219,7 +219,7 @@ impl<S: Source> Supervisor<S> {
         let (discarded, spare) = unbounded_channel();
         let mut receiver = std::mem::replace(&mut self.receiver, spare);
         drop(discarded);
-        let mut live = Live::new(self.setup_done);
+        let mut live = Live::new(self.setup_done, self.wake_on_game.clone());
         let mut tick = time::interval(self.timing.tick);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
@@ -645,6 +645,7 @@ impl<S: Source> Supervisor<S> {
             demo: self.demo,
             problem: live.problem.clone(),
             game_id: live.machine.current_game(),
+            wake_on_game: self.wake_on_game.load(Ordering::Relaxed),
         };
         self.emitter.emit("app-state", &json(&state));
     }

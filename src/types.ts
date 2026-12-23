@@ -16,6 +16,8 @@ export interface AppState {
   problem: Problem | null;
   /** Mecz bieżącego ekranu; brak, gdy żadnego nie ma (np. po uniku w wyborze postaci). */
   gameId: number | null;
+  /** „Wzbudzanie przy znalezieniu gry”: wyłączone zostawia użytkownika w „Historii” i w ustawieniach. */
+  wakeOnGame: boolean;
 }
 
 /** Problem zgłoszony przez rdzeń: klient niedostępny albo nieudana operacja. */

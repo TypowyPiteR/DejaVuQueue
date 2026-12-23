@@ -166,6 +166,9 @@ pub struct AppState {
     pub problem: Option<Problem>,
     /// Mecz bieżącego ekranu; `None`, gdy żadnego nie ma (np. po uniku w wyborze postaci).
     pub game_id: Option<i64>,
+    /// „Wzbudzanie przy znalezieniu gry”: przy wyłączonej opcji nowy mecz nie ściąga
+    /// użytkownika z „Historii” ani z ustawień.
+    pub wake_on_game: bool,
 }
 
 /// Problem zgłaszany w stanie aplikacji: klient niedostępny albo nieudana operacja.

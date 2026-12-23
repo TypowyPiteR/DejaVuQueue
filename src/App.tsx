@@ -75,6 +75,7 @@ export default function App() {
 
   // Stan bez bieżącego meczu (np. unik w wyborze postaci) zbiera karty, choć rdzeń nie przysyła
   // nowego widoku „Teraz”.
+  const previousView = useRef<View | null>(null);
   useEffect(() => {
     if (appState?.gameId === null) setNow(null);
     // Powrót do pierwszego uruchomienia („Usuń wszystkie dane”): rdzeń nie ma już żadnego meczu.
@@ -82,8 +83,11 @@ export default function App() {
       setNow(null);
       setPostgame(null);
     }
-    // „Historia” otwarta z menu zasobnika jest widoczna, także gdy były otwarte ustawienia.
-    if (appState?.view === "history") setSettingsTab(false);
+    // „Historia” otwarta z menu zasobnika jest widoczna, także gdy były otwarte ustawienia —
+    // przy wejściu do „Historii”, nie przy każdym stanie z tym samym widokiem (nowy mecz,
+    // zmiana fazy): ustawienia otwarte nad „Historią” zostają.
+    if (appState?.view === "history" && previousView.current !== "history") setSettingsTab(false);
+    previousView.current = appState?.view ?? null;
   }, [appState]);
 
   const view: View = appState?.view ?? "now";
@@ -92,15 +96,18 @@ export default function App() {
   const tab: Tab = settingsTab && view !== "setup" ? "settings" : view === "history" ? "history" : "game";
   const screen: Screen = tab === "settings" ? "settings" : view;
 
-  // Nowy mecz albo właśnie zakończony mecz wraca do zakładki „Gra” — także z ustawień [D2].
+  // Nowy mecz albo właśnie zakończony wraca do zakładki „Gra” — także z ustawień [D2] — ale tylko
+  // przy włączonym „Wzbudzaniu przy znalezieniu gry”. Bez niego aplikacja nie ściąga użytkownika
+  // z miejsca, w którym jest; rdzeń zostawia wtedy także otwartą „Historię”.
+  const wakeOnGame = appState?.wakeOnGame ?? false;
   const seen = useRef<{ now: number | null; postgame: number | null }>({ now: null, postgame: null });
   useEffect(() => {
     const current = { now: now?.gameId ?? null, postgame: postgame?.gameId ?? null };
     const gameStarted = current.now !== null && current.now !== seen.current.now;
     const gameEnded = current.postgame !== null && current.postgame !== seen.current.postgame;
     seen.current = current;
-    if (gameStarted || gameEnded) setSettingsTab(false);
-  }, [now, postgame]);
+    if ((gameStarted || gameEnded) && wakeOnGame) setSettingsTab(false);
+  }, [now, postgame, wakeOnGame]);
 
   const selectTab = (picked: Tab) => {
     // Aktywna zakładka nie przełącza się sama sobą.
