@@ -29,6 +29,7 @@ mkdirSync(outDir, { recursive: true });
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const PORT = 9333;
 const profile = join(tmpdir(), `dejavu-queue-shots-webview-${process.pid}`);
+const profileName = profile.split(/[\\/]/).pop();
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -65,6 +66,7 @@ function demoPools() {
     champions: pool("CHAMPIONS"),
     spells: pool("SPELLS"),
     items: [...pool("ITEMS"), ...pool("TRINKETS")],
+    perks: [...pool("KEYSTONES"), ...pool("ROW_RUNES")],
   };
 }
 
@@ -104,6 +106,11 @@ async function putIcons(dataDir) {
   }
   for (const id of pools.items) {
     jobs.push([join("item", `${id}.png`), `${images}/item/${id}.png`]);
+  }
+  // Runy: Data Dragon nie ma ich w wersjonowanym katalogu; gdy ich nie udostępnia, kółka run w demo
+  // pokazują literę nazwy — tak działa program bez ikony.
+  for (const id of pools.perks) {
+    jobs.push([join("perk", `${id}.png`), `${DATA_DRAGON}/cdn/img/perk-icon/${id}.png`]);
   }
   const pending = jobs.filter(([relative]) => !existsSync(join(dataDir, "ikony", relative)));
   // Zwraca liczbę błędów pobierania; rzeczy, których w Data Dragon po prostu nie ma, są tylko
@@ -179,6 +186,19 @@ async function diagnose(lastError) {
     } catch (problem) {
       lines.push(`${host}: ${problem.cause?.code ?? problem.message}`);
     }
+  }
+  // Wiersz poleceń przeglądarki programu: czy przełącznik portu i nasz profil w ogóle do niej trafiły.
+  try {
+    const text = execFileSync(
+      "powershell",
+      ["-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | ForEach-Object { $_.CommandLine }"],
+      { encoding: "utf8" },
+    );
+    const ours = text.split(/\r?\n/).filter((line) => line.includes(profileName));
+    lines.push(`przeglądarka programu: ${ours.length} procesy z profilem ${profileName}`);
+    for (const line of ours.slice(0, 2)) lines.push(`  ${line.trim().slice(0, 700)}`);
+  } catch (problem) {
+    lines.push(`przeglądarka programu: nie udało się odczytać (${problem.message.split("\n")[0]})`);
   }
   lines.push(`sesja: ${process.env.SESSIONNAME ?? "?"}, użytkownik ${userInfo().username}, Windows ${release()}`);
   lines.push(`wyjście programu (koniec):\n${output.trim() || "(nic nie wypisał)"}`);
