@@ -70,6 +70,7 @@ export function Now({
   problem,
   phase,
   outside,
+  unknown,
 }: {
   view: NowView | null;
   clientConnected: boolean;
@@ -80,6 +81,9 @@ export function Now({
   /** Mecz poza zakresem u klienta (trening, mecz bez innych graczy, TFT): spoczynek mówi, że go
    *  nie zapisuje. */
   outside?: Outside | null;
+  /** Pierwszy stan od rdzenia jeszcze nie przyszedł: żaden ekran stanu nie pasuje, więc nic nie
+   *  pokazujemy (inaczej na starcie mignęłoby „Klient League nie jest uruchomiony”). */
+  unknown?: boolean;
 }) {
   const { t } = useTranslation();
   const cards = (players: NowPlayer[], enemy: boolean) =>
@@ -106,7 +110,7 @@ export function Now({
           </div>
         </div>
       )}
-      {!view && (
+      {!view && !unknown && (
         <Status
           state={idleState(problem, clientConnected, phase, outside)}
           detail={problem?.kind === "failure" || problem?.kind === "unreachable" ? problem.text : undefined}

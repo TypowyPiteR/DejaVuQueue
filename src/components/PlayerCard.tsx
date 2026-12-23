@@ -91,7 +91,8 @@ export function PlayerCard({
                 <span className="g">{summary.wins}</span> – <span className="r">{summary.losses}</span>
               </div>
             </Cell>
-            <Cell tip={t("common.tip.lastGame")} edge="right">
+            {/* Pole pokazuje godzinę albo liczbę gier, więc nie mówi o „czasie, jaki minął». */}
+            <Cell tip={t("common.tip.lastSharedGame")} edge="right">
               <div className="val">
                 {summary.lastAtMs === null
                   ? "—"

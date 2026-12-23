@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { MatchLine, NowPlayer, NowView, Summary } from "../types";
 import { Now } from "./Now";
 
@@ -182,44 +182,64 @@ describe("Now", () => {
   it("ostatni mecz: godzina dla dzisiejszych, nazwa od liczby gier dla trzech poprzednich", () => {
     // Zgłoszenie 9, pkt 10: w jednym dniu bywa dużo meczów, więc mecz z dziś ma godzinę; trzy
     // poprzednie gry użytkownika mają nazwę od liczby gier; dalsze — czas, jaki minął.
+    // Karta liczy „dziś” z prawdziwego zegara, więc zegar testu stoi na ustalonej chwili.
     const now = new Date(2026, 11, 23, 20, 0).getTime();
-    const day = 86_400_000;
-    const met = (name: string, lastAtMs: number, gamesSinceLast: number): NowPlayer => {
-      const lastMatch: MatchLine = { ...history.lastMatch, createdAtMs: lastAtMs, gamesSince: gamesSinceLast };
-      return {
-        ...player(`id-${name}`, name, false, true),
-        summary: { ...history.summary, lastAtMs, gamesSinceLast },
-        lastMatch,
-        recentMatches: [lastMatch],
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now);
+    try {
+      const day = 86_400_000;
+      const met = (name: string, lastAtMs: number, gamesSinceLast: number): NowPlayer => {
+        const lastMatch: MatchLine = { ...history.lastMatch, createdAtMs: lastAtMs, gamesSince: gamesSinceLast };
+        return {
+          ...player(`id-${name}`, name, false, true),
+          summary: { ...history.summary, lastAtMs, gamesSinceLast },
+          lastMatch,
+          recentMatches: [lastMatch],
+        };
       };
-    };
-    const cards: NowView = {
-      ...view,
-      enemies: [
-        met("Dzis1", new Date(2026, 11, 23, 14, 5).getTime(), 0),
-        met("Dzis2", new Date(2026, 11, 23, 9, 30).getTime(), 6),
-        met("Wczoraj1", now - day, 0),
-        met("Wczoraj2", now - day, 1),
-        met("Przedwczoraj", now - 2 * day, 2),
-        met("Stary", now - 9 * day, 12),
-      ],
-    };
+      const cards: NowView = {
+        ...view,
+        enemies: [
+          met("Dzis1", new Date(2026, 11, 23, 14, 5).getTime(), 0),
+          met("Dzis2", new Date(2026, 11, 23, 9, 30).getTime(), 6),
+          met("Wczoraj1", now - day, 0),
+          met("Wczoraj2", now - day, 1),
+          met("Przedwczoraj", now - 2 * day, 2),
+          met("Stary", now - 9 * day, 12),
+        ],
+      };
 
-    render(<Now view={cards} clientConnected problem={null} />);
+      render(<Now view={cards} clientConnected problem={null} />);
 
-    // Te sam napis ma dymek karty (lista wspólnych meczów), więc szukamy w polu karty.
-    const cell = (name: string) =>
-      within(screen.getByText(`${name}#EUNE`, { selector: ".name" }).closest(".pcard") as HTMLElement);
-    const value = (name: string, text: string) =>
-      expect(cell(name).getByText(text, { selector: ".cell .val" })).toBeInTheDocument();
-    value("Dzis1", "dziś, 14:05");
-    value("Dzis2", "dziś, 09:30");
-    value("Wczoraj1", "poprzedni mecz");
-    value("Wczoraj2", "2 mecze temu");
-    value("Przedwczoraj", "3 mecze temu");
-    value("Stary", "9 dni temu");
-    // Samo „dziś” nie mówi, o który z wielu meczów dnia chodzi.
-    expect(screen.queryByText("dziś", { exact: true })).toBeNull();
+      // Ten sam napis ma dymek karty (lista wspólnych meczów), więc szukamy w polu karty.
+      const cell = (name: string) =>
+        within(screen.getByText(`${name}#EUNE`, { selector: ".name" }).closest(".pcard") as HTMLElement);
+      const value = (name: string, text: string) =>
+        expect(cell(name).getByText(text, { selector: ".cell .val" })).toBeInTheDocument();
+      value("Dzis1", "dziś, 14:05");
+      value("Dzis2", "dziś, 09:30");
+      value("Wczoraj1", "poprzedni mecz");
+      value("Wczoraj2", "2 mecze temu");
+      value("Przedwczoraj", "3 mecze temu");
+      value("Stary", "9 dni temu");
+      // Pole mówi o wspólnym meczu, nie o czasie, jaki minął.
+      expect(cell("Dzis1").getByText("dziś, 14:05", { selector: ".cell .val" }).closest(".cell")).toHaveAttribute(
+        "data-tip",
+        "Ostatni wspólny mecz",
+      );
+      // Samo „dziś” nie mówi, o który z wielu meczów dnia chodzi.
+      expect(screen.queryByText("dziś", { exact: true })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("przed pierwszym stanem od rdzenia nie pokazuje żadnego ekranu stanu", () => {
+    // Na starcie „klient wyłączony” by mignęło na ułamek sekundy, zanim przyszedł pierwszy stan.
+    render(<Now view={null} clientConnected={false} problem={null} unknown />);
+
+    expect(document.querySelector(".now .status")).toBeNull();
+    expect(screen.queryByText("Klient League nie jest uruchomiony")).toBeNull();
   });
 
   it("pierwszy rząd karty daje polu czasu więcej miejsca, polom liczbowym mniej", () => {

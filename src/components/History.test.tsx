@@ -342,7 +342,8 @@ describe("History", () => {
     expect(cell("Mecze jako sojusznik / przeciwnik")).toHaveTextContent("4 / 0");
     expect(cell("Twój bilans zwycięstw i porażek")).toHaveTextContent("3 – 1");
     expect(cell("Średnie K/D/A gracza w meczach z Tobą")).toHaveTextContent("K/D/A9,0 / 4,8 / 7,8");
-    expect(cell("Czas od ostatniego meczu")).toHaveTextContent("dziś");
+    // Mecz z dziś ma godzinę (strefa czasu maszyny z testami jest dowolna, więc sama godzina nie jest sprawdzana).
+    expect(cell("Ostatni wspólny mecz")).toHaveTextContent(/^dziś, \d\d:\d\d$/);
     expect(within(detail).getByText("Wspólne mecze")).toBeInTheDocument();
     // Mecze od najnowszego; nie ma notatek bez gier — dwa mecze mają przycisk „+”.
     expect(addButtons()).toHaveLength(2);

@@ -15,8 +15,8 @@ export function Mark({ className, strike = false }: { className?: string; strike
       <circle cx="494.5" cy="494.5" r="235" />
       <path d="M561.7 561.7L738.4 738.4" />
       {/* Przekreślenie — znak stanu „nieczynny” na ekranie stanu; cieńsze od ścianki, żeby nie zlewało
-          się z nią i przecinało otwór czytelnie. */}
-      {strike && <path d="M300 704L724 280" strokeWidth="110" />}
+          się z nią i przecinało otwór czytelnie. Przechodzi przez środek pierścienia. */}
+      {strike && <path d="M282.5 706.5L706.5 282.5" strokeWidth="110" />}
     </svg>
   );
 }

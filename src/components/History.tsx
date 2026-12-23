@@ -517,7 +517,7 @@ function PlayerPanel({
             )}
           </span>
         </div>
-        <div className="cell" data-tip={t("common.tip.lastGame")}>
+        <div className="cell" data-tip={t("common.tip.lastSharedGame")}>
           <span className="val">{formatWhen(page.player.lastSeenMs)}</span>
         </div>
       </div>

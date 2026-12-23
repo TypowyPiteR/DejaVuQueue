@@ -107,6 +107,7 @@
         "relation": "Games as ally / opponent",
         "balance": "Your wins and losses",
         "lastGame": "Time since the last game",
+        "lastSharedGame": "Last game played together",
         "lastRelation": "Relation in the last game",
         "lastResult": "Your result in the last game",
         "lastKda": "Player's K/D/A in the last game",

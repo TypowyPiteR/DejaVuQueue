@@ -242,10 +242,11 @@ describe("App", () => {
     expect(screen.queryByText("TwojNick#EUNE", { selector: ".name" })).toBeNull();
   });
 
-  it("stan bez meczu zbiera karty tylko wtedy, gdy przyszedł po widoku „Teraz”", async () => {
-    // Kolejność zdarzeń decyduje: czyszczenie zapada w chwili zdarzenia, nie w efekcie reakcji
-    // na stan — efekt z opóźnieniem zbierał na wolnej maszynie karty z nowszego zdarzenia
-    // (tak padło na CI 2026-12-23).
+  it("karty zostają, gdy stan bez meczu przyszedł przed widokiem „Teraz”; unik po widoku je zbiera", async () => {
+    // Czyszczenie kart zapada w chwili zdarzenia, w kolejności zdarzeń (f99cee9). Sam wyścig —
+    // efekt reakcji na stan, który na wolnej maszynie wypada później i zbiera karty z nowszego
+    // zdarzenia — nie da się wyrazić w Testing Library, bo render i efekty zawsze idą w jednym
+    // `act`; ten test pilnuje zachowania, które po poprawce ma być widoczne.
     render(<App />);
     await screen.findByText("Czekam na rozpoczęcie gry");
 
@@ -258,10 +259,20 @@ describe("App", () => {
 
     // Unik po widoku „Teraz”: nowszy stan bez meczu zbiera karty.
     await act(async () => {
-      emit.now(nowView);
       emit.state({ ...idle, phase: "Lobby", gameId: null });
     });
     await waitFor(() => expect(screen.queryByText("TwojNick#EUNE", { selector: ".name" })).toBeNull());
+  });
+
+  it("przed pierwszym stanem od rdzenia nie miga „Klient League nie jest uruchomiony”", () => {
+    // Stan od rdzenia nie przyszedł: nie wiadomo jeszcze, czy klient działa, więc żaden ekran
+    // stanu nie pasuje (inaczej na starcie mignęłoby „klient wyłączony” z przekreślonym znakiem).
+    getAppState.mockReturnValue(new Promise(() => {}));
+
+    render(<App />);
+
+    expect(document.querySelector(".status")).toBeNull();
+    expect(screen.queryByText("Klient League nie jest uruchomiony")).toBeNull();
   });
 
   it("stan sprzed subskrypcji: bez meczu nie pokazuje zapamiętanych kart, z meczem — pokazuje", async () => {

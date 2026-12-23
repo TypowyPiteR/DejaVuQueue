@@ -195,7 +195,7 @@ export default function App() {
       />
       <div className="dqcontent">
         {shown === "now" && (
-          <Now view={now} clientConnected={appState?.clientConnected ?? false} problem={appState?.problem ?? null} phase={appState?.phase ?? null} outside={appState?.outside ?? null} />
+          <Now view={now} clientConnected={appState?.clientConnected ?? false} problem={appState?.problem ?? null} phase={appState?.phase ?? null} outside={appState?.outside ?? null} unknown={appState === null} />
         )}
         {shown === "postgame" &&
           (postgame ? (

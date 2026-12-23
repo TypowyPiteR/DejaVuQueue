@@ -115,6 +115,7 @@
         "relation": "Mecze jako sojusznik / przeciwnik",
         "balance": "Twój bilans zwycięstw i porażek",
         "lastGame": "Czas od ostatniego meczu",
+        "lastSharedGame": "Ostatni wspólny mecz",
         "lastRelation": "Relacja w ostatnim meczu",
         "lastResult": "Twój wynik w ostatnim meczu",
         "lastKda": "Statystyki gracza w ostatnim meczu",
