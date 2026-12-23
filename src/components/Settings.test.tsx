@@ -53,7 +53,7 @@ describe("Settings", () => {
     checkUpdate.mockResolvedValue("0.1.1");
     const onUpdateAvailable = vi.fn();
     render(<Settings onClose={onClose} onUpdateAvailable={onUpdateAvailable} />);
-    await screen.findByRole("switch", { name: "Uruchamiaj przy starcie systemu" });
+    await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
     expect(panel()).toHaveTextContent("Wersja 0.1.0");
 
     await userEvent.click(screen.getByRole("button", { name: "Sprawdź teraz" }));
@@ -65,7 +65,7 @@ describe("Settings", () => {
 
   it("gdy nowej wersji nie ma, panel to mówi", async () => {
     render(<Settings onClose={onClose} />);
-    await screen.findByRole("switch", { name: "Uruchamiaj przy starcie systemu" });
+    await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
 
     await userEvent.click(screen.getByRole("button", { name: "Sprawdź teraz" }));
 
@@ -75,7 +75,7 @@ describe("Settings", () => {
   it("błąd sprawdzania pokazuje komunikat", async () => {
     checkUpdate.mockRejectedValue("serwer aktualizacji odpowiedział kodem 404");
     render(<Settings onClose={onClose} />);
-    await screen.findByRole("switch", { name: "Uruchamiaj przy starcie systemu" });
+    await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
 
     await userEvent.click(screen.getByRole("button", { name: "Sprawdź teraz" }));
 
@@ -89,7 +89,7 @@ describe("Settings", () => {
       return () => {};
     });
     render(<Settings onClose={onClose} updateVersion="0.1.1" />);
-    await screen.findByRole("switch", { name: "Uruchamiaj przy starcie systemu" });
+    await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
 
     await userEvent.click(screen.getByRole("button", { name: "Pobierz i zainstaluj" }));
 
@@ -109,7 +109,7 @@ describe("Settings", () => {
   it("eksport zapisuje kopię danych i pokazuje, gdzie", async () => {
     exportZip.mockResolvedValue("D:\\kopie\\deja-queue-dane.zip");
     render(<Settings onClose={onClose} />);
-    await screen.findByRole("switch", { name: "Uruchamiaj przy starcie systemu" });
+    await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
 
     await userEvent.click(screen.getByRole("button", { name: "Eksportuj do pliku ZIP" }));
 
@@ -118,7 +118,7 @@ describe("Settings", () => {
 
   it("zamknięte okno eksportu nic nie zmienia", async () => {
     render(<Settings onClose={onClose} />);
-    await screen.findByRole("switch", { name: "Uruchamiaj przy starcie systemu" });
+    await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
 
     await userEvent.click(screen.getByRole("button", { name: "Eksportuj do pliku ZIP" }));
     await waitFor(() => expect(exportZip).toHaveBeenCalledTimes(1));
@@ -130,7 +130,7 @@ describe("Settings", () => {
   it("import wczytuje kopię i pokazuje wynik oraz kopię poprzedniej bazy", async () => {
     importZip.mockResolvedValue({ matches: 20, backupFile: "backup-20261222-161548.sqlite" });
     render(<Settings onClose={onClose} />);
-    await screen.findByRole("switch", { name: "Uruchamiaj przy starcie systemu" });
+    await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
 
     await userEvent.click(screen.getByRole("button", { name: "Importuj z pliku ZIP" }));
 
@@ -141,9 +141,9 @@ describe("Settings", () => {
 
   it("pokazuje ustawienia, a przełącznik autostartu zapisuje zmianę", async () => {
     render(<Settings onClose={onClose} />);
-    const autostart = await screen.findByRole("switch", { name: "Uruchamiaj przy starcie systemu" });
+    const autostart = await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
     expect(autostart).toBeChecked();
-    expect(screen.getByRole("switch", { name: "Automatyczne sprawdzanie aktualizacji" })).toBeChecked();
+    expect(screen.getByRole("switch", { name: "Automatycznie sprawdzaj dostępność aktualizacji" })).toBeChecked();
     expect(panel()).toHaveTextContent(settings.dataDir);
     expect(screen.queryByRole("button", { name: /Importuj historię/ })).toBeNull();
     expect(panel()).not.toHaveTextContent("Token GitHuba");
@@ -156,7 +156,7 @@ describe("Settings", () => {
 
   it("usuwanie danych wymaga potwierdzenia", async () => {
     render(<Settings onClose={onClose} />);
-    await screen.findByRole("switch", { name: "Uruchamiaj przy starcie systemu" });
+    await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
 
     await userEvent.click(screen.getByRole("button", { name: "Usuń wszystkie dane" }));
     expect(deleteAllData).not.toHaveBeenCalled();
@@ -167,7 +167,7 @@ describe("Settings", () => {
 
   it("zamknięcie potwierdzenia nie usuwa niczego", async () => {
     render(<Settings onClose={onClose} />);
-    await screen.findByRole("switch", { name: "Uruchamiaj przy starcie systemu" });
+    await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
 
     await userEvent.click(screen.getByRole("button", { name: "Usuń wszystkie dane" }));
     await userEvent.click(screen.getByRole("button", { name: "Anuluj" }));
@@ -179,7 +179,7 @@ describe("Settings", () => {
   it("wybrany folder przenosi dane i pokazuje nową ścieżkę", async () => {
     chooseDataDir.mockResolvedValue("D:\\Dane DejaVuQueue");
     render(<Settings onClose={onClose} />);
-    await screen.findByRole("switch", { name: "Uruchamiaj przy starcie systemu" });
+    await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
 
     await userEvent.click(screen.getByRole("button", { name: "Zmień…" }));
 
@@ -206,7 +206,7 @@ describe("Settings", () => {
 
   it("wzbudzanie okna jest domyślnie wyłączone, a przełącznik zapisuje zmianę", async () => {
     render(<Settings onClose={onClose} />);
-    const wake = await screen.findByRole("switch", { name: "Wzbudzanie przy znalezieniu gry" });
+    const wake = await screen.findByRole("switch", { name: "Wzbudź aplikację po wykryciu gry" });
     expect(wake).not.toBeChecked();
 
     await userEvent.click(wake);
@@ -218,11 +218,11 @@ describe("Settings", () => {
     importZip.mockResolvedValue({ matches: 20, backupFile: null });
     getSettings.mockResolvedValueOnce(settings).mockResolvedValue({ ...settings, language: "en" });
     render(<Settings onClose={onClose} />);
-    await screen.findByRole("switch", { name: "Uruchamiaj przy starcie systemu" });
+    await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
 
     await userEvent.click(screen.getByRole("button", { name: "Importuj z pliku ZIP" }));
 
-    expect(await screen.findByRole("switch", { name: "Launch at system startup" })).toBeInTheDocument();
+    expect(await screen.findByRole("switch", { name: "Launch the app together with Windows" })).toBeInTheDocument();
     expect(i18n.language).toBe("en");
     await act(async () => {
       await applyLanguage("pl");
@@ -231,7 +231,7 @@ describe("Settings", () => {
 
   it("Esc zamyka ustawienia", async () => {
     render(<Settings onClose={onClose} />);
-    await screen.findByRole("switch", { name: "Uruchamiaj przy starcie systemu" });
+    await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
 
     await userEvent.keyboard("{Escape}");
 
@@ -240,7 +240,7 @@ describe("Settings", () => {
 
   it("grupy ustawień i brak zbędnych podpowiedzi", async () => {
     render(<Settings onClose={onClose} />);
-    await screen.findByRole("switch", { name: "Uruchamiaj przy starcie systemu" });
+    await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
 
     const headings = within(panel()).getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
     expect(headings).toEqual(["Uruchamianie", "Język", "Dane", "Aktualizacje"]);

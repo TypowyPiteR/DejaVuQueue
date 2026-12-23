@@ -16,7 +16,7 @@ export interface AppState {
   problem: Problem | null;
   /** Mecz bieżącego ekranu; brak, gdy żadnego nie ma (np. po uniku w wyborze postaci). */
   gameId: number | null;
-  /** „Wzbudzanie przy znalezieniu gry”: wyłączone zostawia użytkownika w „Historii” i w ustawieniach. */
+  /** „Wzbudź aplikację po wykryciu gry”: wyłączone zostawia użytkownika w „Historii” i w ustawieniach. */
   wakeOnGame: boolean;
 }
 
@@ -222,7 +222,7 @@ export interface SettingsView {
   setupDone: boolean;
   /** Język interfejsu: wybrany w ustawieniach albo język systemu. */
   language: Lang;
-  /** „Wzbudzanie przy znalezieniu gry”: okno samo się pokazuje i dostaje fokus. */
+  /** „Wzbudź aplikację po wykryciu gry”: okno samo się pokazuje i dostaje fokus. */
   wakeOnGame: boolean;
   /** Wersja tego programu. */
   version: string;
