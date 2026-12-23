@@ -429,6 +429,20 @@ async function waitFor(condition, what, limitMs = 150_000) {
 }
 
 async function shot(name) {
+  // Kursor poza kartami: najechanie otwiera dymek „Games together” i podświetla kartę, a po
+  // rozciągnięciu okna kursor systemowy maszyny potrafi trafić na kartę. Neutralne miejsce to
+  // pustka paska okna między nazwą programu a zakładkami.
+  const park = await run(() => {
+    document.activeElement?.blur?.();
+    const brand = document.querySelector(".dqbrand")?.getBoundingClientRect();
+    const tabs = document.querySelector(".dqtabs")?.getBoundingClientRect();
+    return {
+      x: Math.round(((brand?.right ?? 0) + (tabs?.left ?? window.innerWidth)) / 2),
+      y: 22,
+    };
+  });
+  await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: park.x, y: park.y });
+  await sleep(350);
   // Znacznik „Demo” znika, a ścieżka folderu danych dostaje neutralny tekst — zrzut ma pokazać
   // program, a nie maszynę, na której go zrobiono.
   await run(() => {
