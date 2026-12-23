@@ -42,6 +42,8 @@ pub struct Timing {
     pub session_reload: Duration,
     /// Odstępy przed kolejnymi pytaniami o pełny mecz.
     pub stats_delays: Vec<Duration>,
+    /// Odstęp między pytaniami o konto klienta, który już odpowiada, a jeszcze się nie loguje.
+    pub account_wait: Duration,
     /// Polityka ponownych połączeń gniazda zdarzeń.
     pub reconnect: ReconnectPolicy,
 }
@@ -57,10 +59,16 @@ impl Default for Timing {
             tick: minute / 12,
             session_reload: Duration::from_secs(2),
             stats_delays,
+            account_wait: Duration::from_secs(5),
             reconnect: ReconnectPolicy::default(),
         }
     }
 }
+
+/// Ile razy z rzędu program czeka na konto klienta, który już odpowiada, a jeszcze się nie
+/// loguje (zgłoszenie 9, pkt 4). Po tym milknie do następnej zmiany fazy — pytania do klienta
+/// nie mogą iść bez końca.
+pub const ACCOUNT_RETRIES: u8 = 12;
 
 /// Ile razy z rzędu odczyt sesji może zostać powtórzony, zanim aplikacja przestanie pytać
 /// (klient nie zdążył zaktualizować sesji albo chwilowo nie odpowiada).
@@ -120,6 +128,9 @@ struct Live<S> {
     stats_tasks: Vec<StatsTask>,
     /// Czy uzupełnianie braków właśnie działa w tle (naraz jedno).
     backfill_running: bool,
+    /// Klient jeszcze się nie loguje: uzupełnianie braków ruszy od nowa przy następnej zmianie
+    /// fazy (zgłoszenie 9, pkt 4).
+    account_pending: bool,
     /// Mecze niepodlegające zapisowi (np. sami boty) — uzupełnianie nie pyta o nie ponownie.
     filtered: Arc<Filtered>,
     /// Problem zgłoszony interfejsowi: klient niedostępny albo nieudana operacja.
@@ -149,6 +160,7 @@ impl<S> Live<S> {
             last_session_load: None,
             stats_tasks: Vec::new(),
             backfill_running: false,
+            account_pending: false,
             filtered: Arc::new(Filtered::new()),
             problem: None,
         }
@@ -360,6 +372,14 @@ impl<S: Source> Supervisor<S> {
         if matches!(input, Input::BackfillDone) {
             live.backfill_running = false;
         }
+        if matches!(input, Input::AccountMissing) {
+            live.account_pending = true;
+        }
+        if matches!(input, Input::Phase(_)) && live.account_pending {
+            // Klient loguje się później, niż czekało uzupełnianie braków: zmiana fazy to znak, że
+            // konto już jest.
+            self.start_backfill(live);
+        }
         if matches!(input, Input::Phase(_)) {
             // Nowa faza: odczyty sesji rozpoczęte przed nią są przestarzałe, a licznik prób
             // startuje od nowa.
@@ -488,24 +508,33 @@ impl<S: Source> Supervisor<S> {
             return;
         };
         live.backfill_running = true;
+        live.account_pending = false;
         let db = self.db.clone();
         let input = self.input.clone();
         let filtered = live.filtered.clone();
         let known = live.account.clone();
+        let account_wait = self.timing.account_wait;
         tokio::spawn(async move {
             let account = match known {
-                Some(current) => Ok(account_of(&current)),
-                None => lcu
-                    .current_summoner()
+                Some(current) => Ok(Some(account_of(&current))),
+                None => wait_for_account(&lcu, account_wait)
                     .await
-                    .map(|current| account_of(&current)),
+                    .map(|found| found.map(|current| account_of(&current))),
             };
-            let reported = match account {
-                Ok(account) => backfill_missing_filtered(&lcu, &db, &account, &filtered)
-                    .await
-                    .map(|_| ()),
-                Err(error) => Err(error),
+            let (reported, missing) = match account {
+                Ok(Some(account)) => (
+                    backfill_missing_filtered(&lcu, &db, &account, &filtered)
+                        .await
+                        .map(|_| ()),
+                    false,
+                ),
+                // Klient nadal bez konta: nic do zrobienia, następna próba przy zmianie fazy.
+                Ok(None) => (Ok(()), true),
+                Err(error) => (Err(error), false),
             };
+            if missing {
+                let _ = input.send(Input::AccountMissing);
+            }
             // Koniec dopiero po zapisie: odświeżenie ekranu ma zobaczyć to, co uzupełnianie
             // zapisało. Najpierw koniec, dopiero problem: koniec kasuje zgłoszony wcześniej błąd.
             let _ = input.send(Input::BackfillDone);
@@ -732,6 +761,27 @@ async fn next_event(feed: Option<&mut Box<dyn EventFeed>>) -> Option<LcuEvent> {
 
 /// Komunikat ekranu „klient niedostępny”: przy błędzie połączenia sam szczegół techniczny,
 /// bo napis nad nim mówi już o braku połączenia.
+/// Czeka na konto klienta, który już odpowiada, a jeszcze się nie loguje (404 na pytanie o konto):
+/// pyta co `wait`, najwyżej [`ACCOUNT_RETRIES`] razy. `Ok(None)` — klient nadal bez konta, a to
+/// nie jest błąd; inne błędy (klient zniknął, odrzucił poświadczenia) wracają do zgłoszenia.
+async fn wait_for_account<S: Source>(
+    lcu: &S,
+    wait: Duration,
+) -> AppResult<Option<CurrentSummoner>> {
+    for _ in 0..ACCOUNT_RETRIES {
+        match lcu.current_summoner().await {
+            Ok(current) => return Ok(Some(current)),
+            Err(AppError::Lcu(LcuError::NotFound)) => tokio::time::sleep(wait).await,
+            Err(error) => return Err(error),
+        }
+    }
+    match lcu.current_summoner().await {
+        Ok(current) => Ok(Some(current)),
+        Err(AppError::Lcu(LcuError::NotFound)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn unreachable_text(error: &AppError) -> String {
     match error {
         AppError::Lcu(LcuError::Transport(detail)) => detail.clone(),

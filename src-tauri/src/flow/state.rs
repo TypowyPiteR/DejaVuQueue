@@ -54,6 +54,9 @@ pub enum Input {
     StatsFailed(i64),
     /// Uzupełnianie braków się skończyło — baza mogła się zmienić.
     BackfillDone,
+    /// Klient odpowiada, ale nie ma jeszcze zalogowanego konta: uzupełnianie braków wróci przy
+    /// następnej zmianie fazy (zgłoszenie 9, pkt 4).
+    AccountMissing,
     /// Zadanie w tle nie powiodło się (komunikat). Supervisor zapamiętuje je w stanie
     /// aplikacji i nie podaje automatu.
     Problem(String),
@@ -188,7 +191,7 @@ impl Machine {
             }
             // Uzupełnianie braków się skończyło: baza mogła się zmienić, ekran idzie od nowa.
             Input::BackfillDone => vec![Effect::EmitState],
-            Input::Problem(_) => Vec::new(),
+            Input::Problem(_) | Input::AccountMissing => Vec::new(),
             // Po dziesięciu minutach mecz zostaje szkieletem; dokończy go uzupełnianie braków [D15].
             Input::StatsFailed(game_id) => {
                 if self.current_game == Some(game_id) {

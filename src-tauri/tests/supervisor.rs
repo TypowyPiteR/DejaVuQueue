@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use dejavu_queue_lib::db::matches::{get_match, has_match};
 use dejavu_queue_lib::db::{Db, open_in_memory};
 use dejavu_queue_lib::flow::state::Input;
-use dejavu_queue_lib::flow::supervisor::{Emitter, InputSender, Supervisor, Timing};
+use dejavu_queue_lib::flow::supervisor::{
+    ACCOUNT_RETRIES, Emitter, InputSender, Supervisor, Timing,
+};
 use dejavu_queue_lib::lcu::finder::Credentials;
 use dejavu_queue_lib::lcu::ws::ReconnectPolicy;
 use dejavu_queue_lib::model::MatchRecord;
@@ -168,6 +170,7 @@ fn timing() -> Timing {
         tick: Duration::from_millis(40),
         session_reload: Duration::from_millis(10),
         stats_delays: vec![Duration::from_millis(30); 40],
+        account_wait: Duration::from_millis(10),
         reconnect: ReconnectPolicy {
             initial: Duration::from_millis(5),
             max: Duration::from_millis(20),
@@ -185,6 +188,11 @@ async fn start_with(websocket: bool, extra: Vec<(String, Vec<u8>)>) -> Harness {
     let mut routes = base_routes();
     routes.extend(extra);
     let mock = MockLcu::start(routes).await;
+    start_on(mock, websocket).await
+}
+
+/// Łączy supervisor z już uruchomionym klientem-atrapą i czeka na połączenie.
+async fn start_on(mock: MockLcu, websocket: bool) -> Harness {
     mock.set_phase("Lobby").await;
     let creds = Arc::new(Mutex::new(Some(Credentials {
         port: mock.port,
@@ -295,6 +303,107 @@ fn saved(db: &Db, game_id: i64) -> Option<MatchRecord> {
     db.lock()
         .ok()
         .and_then(|conn| get_match(&conn, game_id).ok().flatten())
+}
+
+/// Czeka (w czasie rzeczywistym), aż klient-atrapa dostanie co najmniej `count` żądań od `prefix`.
+async fn wait_hits(harness: &Harness, prefix: &str, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while harness.mock.hit_count(prefix) < count {
+        assert!(
+            Instant::now() < deadline,
+            "za mało żądań „{prefix}” w 8 s: {}",
+            harness.mock.hit_count(prefix)
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Stany aplikacji, w których zgłoszono jakikolwiek problem.
+fn problems(harness: &Harness) -> Vec<Value> {
+    harness
+        .events
+        .matching("app-state", &|state| !state["problem"].is_null())
+}
+
+/// Klient-atrapa bez zalogowanego konta: proces działa i odpowiada, ale na pytanie o konto
+/// mówi 404 — tak zachowuje się klient League, zanim użytkownik się zaloguje.
+async fn start_without_account() -> Harness {
+    let mut routes = base_routes();
+    routes.retain(|(path, _)| path != ME_PATH);
+    let mock = MockLcu::start(routes).await;
+    start_on(mock, true).await
+}
+
+/// Zgłoszenie 9, pkt 4: klient już odpowiada, ale jeszcze się nie loguje. To nie jest błąd
+/// działania: program czeka na konto, a po zalogowaniu uzupełnia braki.
+#[tokio::test]
+async fn client_still_logging_in_is_waited_for_and_not_reported() {
+    let harness = start_without_account().await;
+    const INDEX: &str = "/lol-match-history/v1/products/lol/current-summoner/matches";
+
+    tokio::time::sleep(timing().tick * 6).await;
+    assert!(
+        problems(&harness).is_empty(),
+        "klient bez zalogowanego konta nie jest błędem: {:?}",
+        problems(&harness).first()
+    );
+    wait_hits(&harness, ME_PATH, 2).await;
+
+    // Klient loguje się.
+    harness
+        .mock
+        .set(ME_PATH, fixture("current-summoner.json"))
+        .await;
+    wait_hits(&harness, INDEX, 1).await;
+    assert!(
+        problems(&harness).is_empty(),
+        "po zalogowaniu też żadnego problemu: {:?}",
+        problems(&harness).first()
+    );
+    harness.task.abort();
+}
+
+/// Klient, który się nie loguje: program pyta o konto w ograniczonej liczbie prób i z przerwami,
+/// potem milknie; następna zmiana fazy (klient zalogowany) uruchamia próbę od nowa.
+#[tokio::test]
+async fn client_that_never_logs_in_is_asked_a_bounded_number_of_times() {
+    let harness = start_without_account().await;
+
+    // Czeka, aż liczba pytań o konto przestanie rosnąć.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut asked = 0;
+    loop {
+        tokio::time::sleep(timing().account_wait * 4).await;
+        let now = harness.mock.hit_count(ME_PATH);
+        if now > 0 && now == asked {
+            break;
+        }
+        asked = now;
+        assert!(
+            Instant::now() < deadline,
+            "pytania o konto nie ustają: {now}"
+        );
+    }
+    assert!(
+        asked <= usize::from(ACCOUNT_RETRIES) + 1,
+        "pytań o konto: {asked}, a prób może być najwyżej {}",
+        ACCOUNT_RETRIES + 1
+    );
+    assert!(
+        problems(&harness).is_empty(),
+        "{:?}",
+        problems(&harness).first()
+    );
+
+    // Zmiana fazy: klient zalogowany, program pyta o konto od nowa.
+    harness.mock.set_phase("Matchmaking").await;
+    wait_hits(&harness, ME_PATH, asked + 1).await;
+    assert!(
+        problems(&harness).is_empty(),
+        "{:?}",
+        problems(&harness).first()
+    );
+    harness.task.abort();
 }
 
 #[tokio::test]
