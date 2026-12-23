@@ -658,7 +658,13 @@ button.m-row {
   border-style: dashed;
 }
 
-/* Zaklęcia w rozmiarze przedmiotów, jedno nad drugim */
+/* Zaklęcia w rozmiarze przedmiotów, obok siebie w jednej linii [zgłoszenie 8, pkt 7];
+   w poprzek wyśrodkowane, bo w poziomym układzie środek kolumny nie centruje sam z siebie */
+.history .mx-spells {
+  flex-direction: row;
+  align-items: center;
+}
+
 .history .mx-spells .it {
   width: 26px;
 }

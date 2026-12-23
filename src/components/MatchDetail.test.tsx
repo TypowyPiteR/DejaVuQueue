@@ -1,10 +1,10 @@
+import { readFileSync } from "node:fs";
 import { render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api";
 import { resetAssetCache } from "../lib/assets";
 import { resetGameCache } from "../lib/game";
 import type { MatchPlayerDetail, PlayerStats } from "../types";
-import historyCss from "../styles/history.css?raw";
 import { MatchDetail } from "./MatchDetail";
 
 const matchPlayerDetail = vi.mocked(api.matchPlayerDetail);
@@ -206,10 +206,41 @@ describe("MatchDetail", () => {
     await waitFor(() => expect(container.querySelector(".mx")).toBeNull());
   });
 
+  it("zaklęcia przywoływacza leżą obok siebie w jednej linii", async () => {
+    // Prawdziwy arkusz (import `?raw` jest w testach pusty): kolumna zaklęć ma biec w poziomie,
+    // a nie układać obu ikon jedną nad drugą.
+    const style = document.createElement("style");
+    style.textContent = readFileSync("src/styles/history.css", "utf8");
+    document.head.append(style);
+    try {
+      matchPlayerDetail.mockResolvedValue(detail);
+      // Jak na ekranie: rozwinięty mecz leży wewnątrz „Historia”.
+      const { container } = render(
+        <div className="history">
+          <MatchDetail gameId={9} puuid="p1" />
+        </div>,
+      );
+      await screen.findByText("Obrażenia");
+      const spells = container.querySelector<HTMLElement>(".mx-spells")!;
+      expect(getComputedStyle(spells).flexDirection).toBe("row");
+      expect(getComputedStyle(spells).gap).toBe("4px");
+      expect(spells.querySelectorAll(".it")).toHaveLength(2);
+      // Bez arkusza kolumna biegłaby w pionie — reguła jest więc potrzebna i działa.
+      expect(getComputedStyle(spells).display).toBe("flex");
+      // W poprzek wyśrodkowane jak pozostałe kolumny (w poziomym układzie środek nie robi tego sam).
+      expect(getComputedStyle(spells).alignItems).toBe("center");
+    } finally {
+      style.remove();
+    }
+  });
+
   it("pusty slot przedmiotu ma ten sam rozmiar co slot z ikoną", async () => {
     // Prawdziwy arkusz: reguła `.history .empty` daje odstęp komunikatom „nic nie znaleziono”,
     // a slot nie może jej łapać — był przez to węższy i wyższy od ikon.
     const style = document.createElement("style");
+    // Arkusz czytany z pliku: import `?raw` zwraca w testach pusty tekst, a wtedy test niczego nie sprawdza.
+    const historyCss = readFileSync("src/styles/history.css", "utf8");
+    expect(historyCss.length).toBeGreaterThan(1000);
     style.textContent = historyCss;
     document.head.append(style);
     try {

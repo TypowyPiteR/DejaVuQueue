@@ -1,5 +1,5 @@
 // Rozwinięty mecz w „Historia” w czterech kolumnach [zgłoszenie 5, pkt 11]: wyposażenie (dwa rzędy),
-// dwa zaklęcia jedno nad drugim, runy w dwóch liniach kółek (ścieżka główna, ścieżka dodatkowa)
+// dwa zaklęcia obok siebie, runy w dwóch liniach kółek (ścieżka główna, ścieżka dodatkowa)
 // i cztery pola statystyk w układzie 2 × 2; plakietka pierwszej krwi przy drugiej linii run.
 
 import { useEffect, useState } from "react";
