@@ -18,6 +18,7 @@ const ITEM_1001: &str = "/lol-game-data/assets/v1/items/1001.png";
 const PERKS: &str = "/lol-game-data/assets/v1/perks.json";
 const ELECTROCUTE: &str =
     "/lol-game-data/assets/v1/perk-images/Styles/Domination/Electrocute/Electrocute.png";
+const TASTE_OF_BLOOD: &str = "/lol-game-data/assets/v1/perk-images/Styles/Domination/TasteOfBlood/GreenTerror_TasteOfBlood.png";
 
 async fn setup(
     routes: Vec<(String, Vec<u8>)>,
@@ -130,33 +131,40 @@ async fn perk_icon_path_comes_from_the_perks_list_cached_in_the_database() {
     let (mock, lcu, _dir, cache, db) = setup(vec![
         (PERKS.to_string(), perks),
         (ELECTROCUTE.to_string(), PNG.to_vec()),
+        (TASTE_OF_BLOOD.to_string(), PNG.to_vec()),
     ])
     .await;
 
-    let path = cache
+    let first = cache
         .ensure(&lcu, &db, AssetKind::Perk, 8112)
         .await
         .unwrap();
 
     assert_eq!(mock.hit_count(ELECTROCUTE), 1);
-    assert_eq!(std::fs::read(&path).unwrap(), PNG);
-    assert!(
-        path.to_string_lossy()
-            .replace('\\', "/")
-            .ends_with("ikony/perk/8112.png")
-    );
+    assert_eq!(std::fs::read(&first).unwrap(), PNG);
     // Lista run jest w pamięci podręcznej: druga ikona nie pobiera jej ponownie.
-    cache
+    let second = cache
         .ensure(&lcu, &db, AssetKind::Perk, 8139)
         .await
-        .unwrap_err();
+        .unwrap();
+    assert_eq!(mock.hit_count(TASTE_OF_BLOOD), 1);
+    assert_eq!(std::fs::read(&second).unwrap(), PNG);
     assert_eq!(mock.hit_count(PERKS), 1);
-    // Runa spoza listy to NotFound.
+    for (path, id) in [(&first, 8112), (&second, 8139)] {
+        assert!(
+            path.to_string_lossy()
+                .replace('\\', "/")
+                .ends_with(&format!("ikony/perk/{id}.png"))
+        );
+    }
+    // Runa spoza listy to NotFound — bez żadnego zapytania o plik.
     let error = cache
         .ensure(&lcu, &db, AssetKind::Perk, 42)
         .await
         .unwrap_err();
     assert!(matches!(error, AppError::Lcu(LcuError::NotFound)));
+    assert_eq!(mock.hit_count(ELECTROCUTE), 1);
+    assert_eq!(mock.hit_count(TASTE_OF_BLOOD), 1);
 }
 
 #[tokio::test]

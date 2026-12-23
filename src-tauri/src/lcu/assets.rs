@@ -1,4 +1,4 @@
-//! Ikony z klienta League — postacie, przedmioty i zaklęcia — z pamięcią podręczną na dysku
+//! Ikony z klienta League — postacie, przedmioty, zaklęcia i runy — z pamięcią podręczną na dysku
 //! (`<katalog danych>\ikony\<rodzaj>\<id>.png`) i listami zasobów w bazie (tabela `game_data`).
 //! Wszystkie żądania są tylko do odczytu.
 

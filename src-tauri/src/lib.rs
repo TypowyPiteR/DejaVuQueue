@@ -35,8 +35,12 @@ use flow::supervisor::Supervisor;
 use lcu::finder::{Credentials, find_client};
 
 /// Port debugowania przeglądarki okna z argumentu `--demo-debug-port=<liczba>` (1024–65535).
-/// Wołane tylko w trybie demo: tam są same dane przykładowe, więc sterowanie oknem nic nie ujawnia.
-fn debug_port(args: impl IntoIterator<Item = String>) -> Option<u16> {
+/// Działa tylko w trybie demo: tam są same dane przykładowe, więc sterowanie oknem nic nie
+/// ujawnia; poza demo argument jest ignorowany.
+fn debug_port(demo: bool, args: impl IntoIterator<Item = String>) -> Option<u16> {
+    if !demo {
+        return None;
+    }
     args.into_iter()
         .find_map(|argument| argument.strip_prefix("--demo-debug-port=")?.parse().ok())
         .filter(|port: &u16| *port >= 1024)
@@ -72,30 +76,34 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
 
-            // Okno z konfiguracji (ma `create: false`) tworzy tu ta sama para wywołań, której Tauri
-            // używa dla okien tworzonych automatycznie — tylko tutaj, bo w trybie demo dostaje ono
-            // port debugowania do sterowania oknem przy zrzutach wydania.
-            if let Some(window) = app
-                .config()
-                .app
-                .windows
-                .iter()
-                .find(|window| window.label == "main")
-            {
-                let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), window)?;
-                if demo && let Some(port) = debug_port(std::env::args()) {
-                    builder = builder.additional_browser_args(&format!(
-                        "{} --remote-debugging-port={port}",
-                        window.additional_browser_args.clone().unwrap_or_default(),
-                    ));
-                }
-                builder.build()?;
-            }
-
             let exe_dir = std::env::current_exe()?
                 .parent()
                 .ok_or("program nie ma katalogu")?
                 .to_path_buf();
+
+            // Okno z konfiguracji (ma `create: false`) tworzy tu ta sama para wywołań, której Tauri
+            // używa dla okien tworzonych automatycznie — tylko tutaj, bo w trybie demo dostaje ono
+            // port debugowania do sterowania oknem przy zrzutach wydania.
+            let window = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|window| window.label == "main" && !window.create)
+                .ok_or("brak okna „main” z create: false w konfiguracji")?;
+            let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), window)?;
+            if let Some(port) = debug_port(demo, std::env::args()) {
+                // Własny profil przeglądarki: z portem demo ma inne argumenty niż prawdziwa
+                // aplikacja, a WebView2 odmawia współdzielenia profilu przy różnych argumentach
+                // — druga z nich nie wstałby, gdyby pierwsza już działała.
+                builder = builder.data_directory(demo::data_dir(&exe_dir).join("webview"));
+                builder = builder.additional_browser_args(&format!(
+                    "{} --remote-debugging-port={port}",
+                    window.additional_browser_args.clone().unwrap_or_default(),
+                ));
+            }
+            builder.build()?;
+
             let data_dir = if demo {
                 demo::data_dir(&exe_dir)
             } else {
@@ -277,20 +285,32 @@ fn start<S: Source>(
 mod tests {
     use super::debug_port;
 
-    fn args(values: &[&str]) -> impl Iterator<Item = String> {
+    fn args(values: &[&str]) -> Vec<String> {
         std::iter::once("dejavu-queue.exe".to_string())
             .chain(values.iter().map(|value| value.to_string()))
+            .collect()
     }
 
     #[test]
     fn debug_port_comes_only_from_a_sound_demo_argument() {
+        let argument = args(&["--demo", "--demo-debug-port=9333"]);
+        assert_eq!(debug_port(true, argument.clone()), Some(9333));
+        // Poza trybem demo argument nic nie robi — port zostaje zamknięty.
+        assert_eq!(debug_port(false, argument), None);
+        assert_eq!(debug_port(true, args(&["--demo"])), None);
+        assert_eq!(debug_port(false, args(&["--demo"])), None);
+        assert_eq!(debug_port(true, args(&["--demo-debug-port=80"])), None);
+        assert_eq!(debug_port(true, args(&["--demo-debug-port=abc"])), None);
+        assert_eq!(debug_port(true, args(&["--demo-debug-port=70000"])), None);
+        // Granice zakresu: 1024 i 65535 są w porządku, 1023 już nie.
         assert_eq!(
-            debug_port(args(&["--demo", "--demo-debug-port=9333"])),
-            Some(9333)
+            debug_port(true, args(&["--demo-debug-port=1024"])),
+            Some(1024)
         );
-        assert_eq!(debug_port(args(&["--demo"])), None);
-        assert_eq!(debug_port(args(&["--demo-debug-port=80"])), None);
-        assert_eq!(debug_port(args(&["--demo-debug-port=abc"])), None);
-        assert_eq!(debug_port(args(&["--demo-debug-port=70000"])), None);
+        assert_eq!(
+            debug_port(true, args(&["--demo-debug-port=65535"])),
+            Some(65535)
+        );
+        assert_eq!(debug_port(true, args(&["--demo-debug-port=1023"])), None);
     }
 }

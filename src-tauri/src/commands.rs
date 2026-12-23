@@ -161,6 +161,11 @@ pub async fn complete_setup(
     data_dir: Option<String>,
 ) -> AppResult<()> {
     if let Some(dir) = data_dir.filter(|dir| !dir.is_empty()) {
+        // Tryb demo nie rusza wskaźnika folderu danych w rejestrze — z niego korzysta prawdziwa
+        // aplikacja; jak przy zmianie folderu w ustawieniach.
+        if crate::demo::enabled() {
+            return Err(AppError::core_invalid("core.error.demoNoDataDirChange"));
+        }
         relocate(&db, &dir)?;
     }
     let dir = config::active_data_dir()?;
