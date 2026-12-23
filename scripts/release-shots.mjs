@@ -229,6 +229,80 @@ async function diagnose(lastError) {
   return lines.join("\n");
 }
 
+// Okno ma mieć rozmiar z konfiguracji programu, nie ekranu maszyny: ekran runnera GitHuba ma
+// 1024 × 768, więc okno startuje zmniejszone i zrzuty wychodziły w układzie dla wąskiego okna.
+// Win32 pozwala zrobić okno większe niż ekran, a rysowane programowo renderuje się także poza nim.
+const windowSize = (() => {
+  const config = JSON.parse(readFileSync(join(repoRoot, "src-tauri", "tauri.conf.json"), "utf8"));
+  return { width: config.app.windows[0].width, height: config.app.windows[0].height };
+})();
+
+// Prostokąt okna z ramką: [lewa, góra, szerokość, wysokość].
+function windowRect() {
+  const script = `Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class WinSize {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int ht, bool repaint);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+}
+"@
+$p = Get-Process -Id ${child.pid}
+$h = $p.MainWindowHandle
+if ($h -eq [IntPtr]::Zero) { exit 1 }
+$r = New-Object WinSize+RECT
+[void][WinSize]::GetWindowRect($h, [ref]$r)
+"$($r.Left),$($r.Top),$($r.Right - $r.Left),$($r.Bottom - $r.Top)"`;
+  return execFileSync("powershell", ["-NoProfile", "-Command", script], { encoding: "utf8" })
+    .trim()
+    .split(",")
+    .map(Number);
+}
+
+function moveWindow(left, top, width, height) {
+  const script = `Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class WinSize {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int ht, bool repaint);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+}
+"@
+$p = Get-Process -Id ${child.pid}
+$h = $p.MainWindowHandle
+if ($h -eq [IntPtr]::Zero) { exit 1 }
+$r = New-Object WinSize+RECT
+[void][WinSize]::GetWindowRect($h, [ref]$r)
+[void][WinSize]::MoveWindow($h, ${left}, ${top}, ${width}, ${height}, $true)`;
+  execFileSync("powershell", ["-NoProfile", "-Command", script], { stdio: "ignore" });
+}
+
+// Rozciąga okno, gdy jego zawartość jest mniejsza niż w konfiguracji. Rozmiar z konfiguracji to
+// rozmiar zawartości, MoveWindow ustawia okno z ramką — ramka (przezroczyste pola zmiany rozmiaru)
+// jest liczona z bieżącego okna. Czeka, aż strona obejmie nowy rozmiar.
+async function fitWindow() {
+  const inner = () => run(() => [window.innerWidth, window.innerHeight]);
+  const [width, height] = await inner();
+  if (width >= windowSize.width - 1 && height >= windowSize.height - 1) return;
+  try {
+    const [left, top, outerWidth, outerHeight] = windowRect();
+    moveWindow(
+      left,
+      top,
+      outerWidth - width + windowSize.width,
+      outerHeight - height + windowSize.height,
+    );
+  } catch {
+    console.warn(`okno: nie udało się rozciągnąć do ${windowSize.width} × ${windowSize.height} — zrzuty w rozmiarze, jaki jest`);
+    return;
+  }
+  for (let i = 0; i < 25 && (await inner())[0] < windowSize.width - 1; i++) await sleep(200);
+  const [nowWidth, nowHeight] = await inner();
+  console.log(`okno: rozciągnięte z ${width} × ${height} do ${nowWidth} × ${nowHeight} px strony`);
+}
+
 async function stopApp() {
   if (!child) return;
   try {
@@ -385,6 +459,7 @@ async function attempt() {
     withoutIcons = 1;
   }
   await connect();
+  await fitWindow();
 
   // Język: systemowy bywa polski, a zrzuty mają być po angielsku, jak README.
   await run(async () => {
