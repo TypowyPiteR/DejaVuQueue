@@ -10,7 +10,7 @@
 
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { release, tmpdir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -129,18 +129,60 @@ async function putIcons(dataDir) {
 
 let child = null;
 let exited = null;
+let output = "";
 
 function startApp() {
   removeProfile();
+  output = "";
   child = spawn(program, ["--demo"], {
-    stdio: "ignore",
+    stdio: ["ignore", "pipe", "pipe"],
     env: {
       ...process.env,
       WEBVIEW2_USER_DATA_FOLDER: profile,
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`,
     },
   });
+  // Wyjście programu (ostatnie 4 KB) — do diagnozy, gdy okno nie wstanie.
+  for (const stream of [child.stdout, child.stderr]) {
+    stream.on("data", (chunk) => {
+      output = (output + chunk.toString()).slice(-4000);
+    });
+  }
   exited = new Promise((done) => child.once("exit", () => done(true)));
+}
+
+// Co wiadomo o programie, który nie wystawił okna: czy żyje, co wypisał, czy słucha portu.
+async function diagnose(lastError) {
+  const lines = [];
+  try {
+    lines.push(`program: pid ${child?.pid}, kod wyjścia ${child?.exitCode ?? "brak (działa)"}`);
+  } catch {
+    /* brak procesu */
+  }
+  lines.push(`pobieranie strony: ${lastError ?? "brak odpowiedzi"}`);
+  for (const [label, command, args, pattern] of [
+    ["procesy", "tasklist", ["/FO", "CSV", "/NH"], /dejavu-queue|msedgewebview2/i],
+    ["port", "netstat", ["-ano"], new RegExp(`:${PORT}\\b`)],
+  ]) {
+    try {
+      const text = execFileSync(command, args, { encoding: "utf8" });
+      const hits = text.split(/\r?\n/).filter((line) => pattern.test(line));
+      lines.push(`${label}: ${hits.length === 0 ? "brak" : hits.slice(0, 8).join(" | ")}`);
+    } catch (problem) {
+      lines.push(`${label}: nie udało się odczytać (${problem.message.split("\n")[0]})`);
+    }
+  }
+  for (const host of ["localhost", "[::1]"]) {
+    try {
+      const response = await fetch(`http://${host}:${PORT}/json`, { signal: AbortSignal.timeout(2000) });
+      lines.push(`${host}: HTTP ${response.status}`);
+    } catch (problem) {
+      lines.push(`${host}: ${problem.cause?.code ?? problem.message}`);
+    }
+  }
+  lines.push(`sesja: ${process.env.SESSIONNAME ?? "?"}, użytkownik ${userInfo().username}, Windows ${release()}`);
+  lines.push(`wyjście programu (koniec):\n${output.trim() || "(nic nie wypisał)"}`);
+  return lines.join("\n");
 }
 
 async function stopApp() {
@@ -182,19 +224,25 @@ async function removeProfile() {
   }
 }
 
-// Czeka, aż okno wystawi stronę do sterowania (port debugowania WebView2).
+// Czeka, aż okno wystawi stronę do sterowania (port debugowania WebView2). Gdy nie wstaje,
+// błąd niesie diagnozę: co z programem, co z portem i co wypisał.
 async function waitForPage(limitMs) {
   const deadline = Date.now() + limitMs;
+  let last = null;
   while (Date.now() < deadline) {
     try {
-      const targets = await (await fetch(`http://127.0.0.1:${PORT}/json`, { signal: AbortSignal.timeout(2000) })).json();
+      const response = await fetch(`http://127.0.0.1:${PORT}/json`, { signal: AbortSignal.timeout(2000) });
+      const targets = await response.json();
       if (targets.some((target) => target.type === "page")) return;
-    } catch {
-      /* program jeszcze startuje */
+      last = `HTTP ${response.status} bez strony`;
+    } catch (problem) {
+      last = problem.cause?.code ?? problem.message;
     }
     await sleep(300);
   }
-  throw new Error("Okno programu nie wystawiło strony do sterowania (czy jest zainstalowane WebView2?).");
+  throw new Error(
+    `Okno programu nie wystawiło strony do sterowania w ${Math.round(limitMs / 1000)} s.\n${await diagnose(last)}`,
+  );
 }
 
 // --- Sterowanie oknem ----------------------------------------------------------------
@@ -283,7 +331,7 @@ async function shot(name) {
 async function attempt(number) {
   console.log(`próba ${number}`);
   startApp();
-  await waitForPage(60_000);
+  await waitForPage(Number(process.env.DEJAVU_SHOTS_PAGE_WAIT_MS ?? 90_000));
   const dataDir = join(dirname(program), "dane-demo");
   for (let i = 0; i < 30 && !existsSync(dataDir); i++) await sleep(200);
   let withoutIcons = 0;
