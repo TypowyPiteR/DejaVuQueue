@@ -47,7 +47,7 @@ pub fn start(data_dir: &Path) {
     let spawned = std::thread::Builder::new()
         .name("journal".into())
         .spawn(move || {
-            let mut journal = Journal::open(&dir, LIMIT).ok();
+            let mut journal = open_journal(&dir);
             let mut complained = false;
             for entry in receive {
                 match entry {
@@ -64,7 +64,7 @@ pub fn start(data_dir: &Path) {
                             Err(_) => {}
                         }
                     }
-                    Entry::Switch(dir) => journal = Journal::open(&dir, LIMIT).ok(),
+                    Entry::Switch(dir) => journal = open_journal(&dir),
                     Entry::Settled(ack) => {
                         let _ = ack.send(());
                     }
@@ -160,6 +160,20 @@ struct Journal {
     limit: u64,
     file: Option<std::io::BufWriter<std::fs::File>>,
     written: u64,
+    /// Czy nieudany obrót pliku był już zgłoszony na wyjście błędów (raz na otwarcie).
+    rotation_failed: bool,
+}
+
+/// Otwiera dziennik w katalogu danych; nieudane otwarcie zgłasza na wyjście błędów — bez dziennika
+/// program działa dalej, ale to nie może zostać bez śladu.
+fn open_journal(dir: &Path) -> Option<Journal> {
+    match Journal::open(dir, LIMIT) {
+        Ok(journal) => Some(journal),
+        Err(error) => {
+            eprintln!("Dziennik: {error}");
+            None
+        }
+    }
 }
 
 impl Journal {
@@ -171,6 +185,7 @@ impl Journal {
             limit,
             file: None,
             written: 0,
+            rotation_failed: false,
         };
         journal.sink()?;
         journal.write(
@@ -191,8 +206,13 @@ impl Journal {
         let bytes = line.len() as u64 + 1;
         // Wpis, który nie mieści się w bieżącym pliku, otwiera następny — chyba że sam jest
         // dłuższy niż limit: wtedy trafia do świeżego pliku, bo żaden wpis nie może przepaść.
-        if self.written > 0 && self.written + bytes > self.limit {
-            self.rotate()?;
+        if self.written > 0 && self.written + bytes > self.limit && self.rotate().is_err() {
+            // Nieudany obrót (np. poprzedni plik otwarty w innym programie) nie może zatrzymać
+            // dziennika: wpisy idą dalej do bieżącego pliku, choć przekracza limit.
+            if !self.rotation_failed {
+                self.rotation_failed = true;
+                eprintln!("Dziennik: nie udało się zachować poprzedniego pliku dziennika");
+            }
         }
         let sink = self.sink()?;
         sink.write_all(line.as_bytes())?;
@@ -418,6 +438,28 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap();
         // „Katalog” jest zwykłym plikiem: otwarcie dziennika tam musi się nie powieść bez paniki.
         assert!(Journal::open(file.path(), 1 << 20).is_err());
+    }
+
+    #[test]
+    fn a_failed_rotation_keeps_writing_to_the_current_file() {
+        // Poprzedni plik dziennika zajęty przez inny program (tu: w jego miejscu katalog): obrót
+        // się nie udaje, ale dziennik nie może stanąć — wpisy idą dalej do bieżącego pliku
+        // (uwaga recenzenta: dotąd każdy kolejny wpis przepadał do skutku).
+        let dir = tempfile::tempdir().unwrap();
+        let mut journal = bare_journal(dir.path(), 300);
+        fs::create_dir(dir.path().join(PREVIOUS_FILE)).unwrap();
+
+        for index in 0..20 {
+            journal.write("entry", format!("number={index}")).unwrap();
+        }
+
+        let text = read(dir.path(), LOG_FILE);
+        for index in 0..20 {
+            assert!(
+                text.contains(&format!("entry number={index}")),
+                "{index}\n{text}"
+            );
+        }
     }
 
     #[test]

@@ -399,6 +399,10 @@ impl Machine {
                     if self.roster_reloads < ROSTER_RELOAD_CAP {
                         self.roster_reloads += 1;
                         effects.push(Effect::LoadSession);
+                    } else {
+                        // Limit się skończył, a sesja nadal nie wie o końcu gry: koniec jest znany
+                        // z fazy, więc karty ustępują „Koniec gry” zamiast zostać do następnej gry.
+                        effects.extend(self.show_end_of_game());
                     }
                 } else if is_in_game_phase(&session.phase)
                     && !roster_known(&session)
@@ -441,8 +445,12 @@ impl Machine {
             return effects;
         }
         // Sygnał „znaleziono grę” tylko raz na mecz: po powrocie klienta w trakcie gry ten sam
-        // mecz wraca na ekran bez drugiego mignięcia czy wybudzenia okna.
-        let signal_new_game = self.announced != Some(game_id);
+        // mecz wraca na ekran bez drugiego mignięcia czy wybudzenia okna. Bez sygnału jest też
+        // mecz, którego sesja pozostaje w tyle za końcem gry podanym przez fazą: gra już się
+        // skończyła, nie ma czego sygnalizować. Sesja „ChampSelect” to natomiast zawsze nowa
+        // gra, która wyprzedziła zmianę fazy — sygnał jak zwykle.
+        let lagging_end = !caught_up && session.phase != "ChampSelect";
+        let signal_new_game = self.announced != Some(game_id) && !lagging_end;
         self.announced = Some(game_id);
         let staying_in_history =
             self.view == View::History && !self.wake_on_game.load(Ordering::Relaxed);
@@ -465,7 +473,7 @@ impl Machine {
             }
         }
         // W wyborze postaci dane się zmieniają — supervisor dociąga sesję ponownie.
-        if session.phase == "ChampSelect" || !caught_up {
+        if session.phase == "ChampSelect" || lagging_end {
             // Także gdy sesja nie wie jeszcze o końcu gry, który klient już zgłosił: czytamy dalej.
             effects.push(Effect::LoadSession);
         }
@@ -476,6 +484,12 @@ impl Machine {
     /// zostać na ekranie — ustępują ekranowi stanu („Klient League nie jest uruchomiony”).
     /// „Historia” i ekran pierwszego uruchomienia zostają.
     fn on_client_absent(&mut self) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        // Zamknięcie klienta w wyborze postaci to unik (a awaria w tym czasie — też): szkielet
+        // meczu, który się nie odbył, znika z bazy jak przy każdym uniku [zgłoszenie 6, pkt 16].
+        if let Some(dodged) = self.current_game.filter(|_| !self.game_started) {
+            effects.push(Effect::ForgetGame(dodged));
+        }
         let had_game = self.current_game.take().is_some();
         // Po powrocie klienta ten sam mecz jest czytany jak nowy i wraca na ekran; przed drugim
         // sygnałem „znaleziono grę” pilnuje `announced`.
@@ -484,7 +498,6 @@ impl Machine {
         self.stats_running = None;
         self.stats_done = false;
         self.roster_reloads = 0;
-        let mut effects = Vec::new();
         if self.view == View::Postgame {
             // Samo przejście na „Teraz” wysyła stan (bez meczu): karty „Koniec gry” znikają.
             self.view = View::Now;
@@ -904,9 +917,9 @@ mod tests {
     }
 
     #[test]
-    fn a_session_that_lags_behind_the_end_of_game_is_read_again_until_it_catches_up() {
+    fn a_session_that_lags_behind_the_end_of_game_is_read_again_without_a_game_signal() {
         // Klient zgłosił już koniec gry, a jego sesja jeszcze mówi o grze trwającej: mecz staje
-        // się bieżący (karty), sesja jest czytana ponownie w limicie, a gdy nadgoni — „Koniec gry”.
+        // się bieżący (karty) i sesja jest czytana ponownie w limicie.
         let mut machine = Machine::new(true);
         machine.step(Input::Phase("EndOfGame".into()));
         let Input::Session(lagging) = session("InProgress", 7) else {
@@ -918,12 +931,15 @@ mod tests {
         assert!(effects.contains(&Effect::SaveSkeleton(7)), "{effects:?}");
         assert_eq!(show_views(&effects), [View::Now]);
         assert!(effects.contains(&Effect::LoadSession), "{effects:?}");
+        // Gra już się skończyła według fazy: sygnał „znaleziono grę” (mignięcie okna, a przy
+        // wzbudzaniu jego podniesienie) nie ma prawa paść (uwaga recenzenta).
+        assert!(!effects.contains(&Effect::GameFound), "{effects:?}");
         assert_eq!(machine.phase(), Some("EndOfGame"));
         assert_eq!(machine.view(), View::Now);
 
         // Odczyty sesji, która nie nadgania, są liczone jak odczyty składu — i ustają po limicie.
         let mut reloads = 0;
-        for _ in 0..ROSTER_RELOAD_CAP + 5 {
+        for _ in 0..ROSTER_RELOAD_CAP {
             reloads += usize::from(
                 machine
                     .step(Input::Session(lagging.clone()))
@@ -941,6 +957,37 @@ mod tests {
         );
         assert!(effects.contains(&Effect::StartStats(7)), "{effects:?}");
         assert_eq!(machine.view(), View::Postgame);
+    }
+
+    #[test]
+    fn when_the_lagging_session_never_catches_up_the_known_end_of_game_is_shown() {
+        // Sesja nie dowiedziała się o końcu gry, zanim wyczerpał się limit odczytów: koniec jest
+        // znany z fazy, więc karty ustępują „Koniec gry” (uwaga recenzenta) — nie zostają do
+        // następnej gry — a sesja, która nadgoni później, niczego już nie uruchamia drugi raz.
+        let mut machine = Machine::new(true);
+        machine.step(Input::Phase("EndOfGame".into()));
+        let Input::Session(lagging) = session("InProgress", 7) else {
+            unreachable!()
+        };
+        machine.step(Input::Session(lagging.clone()));
+        for _ in 0..ROSTER_RELOAD_CAP {
+            machine.step(Input::Session(lagging.clone()));
+        }
+
+        let effects = machine.step(Input::Session(lagging.clone()));
+
+        assert!(
+            show_views(&effects).contains(&View::Postgame),
+            "{effects:?}"
+        );
+        assert!(effects.contains(&Effect::StartStats(7)), "{effects:?}");
+        assert!(!effects.contains(&Effect::GameFound), "{effects:?}");
+        assert_eq!(machine.view(), View::Postgame);
+
+        let late = machine.step(session("EndOfGame", 7));
+
+        assert!(show_views(&late).is_empty(), "{late:?}");
+        assert!(!late.contains(&Effect::StartStats(7)), "{late:?}");
     }
 
     #[test]
@@ -1084,9 +1131,11 @@ mod tests {
     }
 
     #[test]
-    fn when_the_client_stays_away_the_cards_give_way_to_the_client_off_screen() {
+    fn when_the_client_stays_away_a_game_that_never_started_is_forgotten() {
         // Zgłoszenie 9, pkt 15: klient wyłączony, a ekran „Gra” nadal pokazywał stary mecz —
-        // reagowała tylko kropka w pasku okna.
+        // reagowała tylko kropka w pasku okna. Zamknięcie klienta w wyborze postaci to unik
+        // (uwaga recenzenta): szkielet meczu, który się nie odbył, znika z bazy jak przy każdym
+        // uniku [zgłoszenie 6, pkt 16].
         let mut machine = in_game();
         machine.step(Input::ClientGone);
         assert_eq!(
@@ -1097,10 +1146,24 @@ mod tests {
 
         let effects = machine.step(Input::ClientAbsent);
 
-        assert_eq!(effects, [Effect::EmitState]);
+        assert_eq!(effects, [Effect::ForgetGame(1), Effect::EmitState]);
         assert!(machine.current_game().is_none());
         assert_eq!(machine.view(), View::Now);
         assert!(!machine.client_connected());
+    }
+
+    #[test]
+    fn when_the_client_stays_away_the_cards_of_a_started_game_give_way() {
+        let mut machine = in_game();
+        machine.step(Input::Phase("GameStart".into()));
+        machine.step(Input::ClientGone);
+
+        let effects = machine.step(Input::ClientAbsent);
+
+        // Mecz się odbył: nie ma nic do usunięcia, tylko karty schodzą z ekranu.
+        assert_eq!(effects, [Effect::EmitState]);
+        assert!(machine.current_game().is_none());
+        assert_eq!(machine.view(), View::Now);
     }
 
     #[test]

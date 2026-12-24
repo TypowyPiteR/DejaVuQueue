@@ -18,7 +18,7 @@ use crate::db::matches::{delete_unfinished, get_match, upsert_skeleton};
 use crate::error::{AppError, AppResult, LcuError};
 use crate::journal;
 use crate::lcu::finder::Credentials;
-use crate::lcu::raw::{CurrentSummoner, Summoner};
+use crate::lcu::raw::{CurrentSummoner, GameflowSession, Summoner};
 use crate::lcu::ws::{LcuEvent, ReconnectPolicy};
 use crate::matches::{Saved, skeleton_from_session};
 use crate::model::{AppState, MatchRecord, Problem, ProblemKind};
@@ -155,18 +155,23 @@ struct Live<S> {
     problem: Option<Problem>,
     /// Od kiedy trwa połączenie z klientem — do wpisu w dzienniku, gdy znika.
     connected_at: Option<Instant>,
-    /// Ile tyknięć z rzędu proces klienta istnieje, a połączenie się nie udaje (dziennik nie
-    /// zapisuje tego samego co tyknięcie).
-    unreachable_ticks: u8,
+    /// Proces klienta istnieje, a połączenie się nie udaje — licznik do wpisu w dzienniku
+    /// (pierwszy taki przypadek z rzędu, potem co dwunasty).
+    unreachable: Throttle,
+    /// Nieudane sprawdzenie fazy żądaniem — licznik do wpisu w dzienniku jak wyżej.
+    phase_check_failed: Throttle,
     /// Ostatnia faza odczytana żądaniem (nie zdarzeniem): kolejny odczyt trafia do automatu
     /// tylko przy zmianie.
     polled_phase: Option<String>,
-    /// Kiedy faza była ostatnio sprawdzona żądaniem.
+    /// Kiedy faza była ostatnio sprawdzana żądaniem.
     last_phase_check: Option<Instant>,
     /// Tyknięcia od ostatniego odczytu sesji w wolnym tempie (patrz [`SLOW_SESSION_EVERY`]).
     slow_ticks: u8,
     /// Czy gniazdo zdarzeń milczyło przy ostatnim tyknięciu (do wpisu w dzienniku o zmianie).
     stream_silent: bool,
+    /// Faza (numer zmiany fazy), w której sesja była ostatnio podana automatu albo uznana
+    /// za nieprzydatną — w fazach po meczu wolne odczyty kończą się po jednym.
+    session_epoch: Option<u64>,
     /// Od kiedy klient jest nieobecny albo niedostępny bez przerwy (do progu [`Timing::absent_after`]).
     unusable_since: Option<Instant>,
     /// Czy dla obecnej nieobecności klienta ekrany gry już ustąpiły (raz na nieobecność).
@@ -176,6 +181,24 @@ struct Live<S> {
 struct StatsTask {
     game_id: i64,
     handle: JoinHandle<()>,
+}
+
+/// Licznik „pierwszy raz, potem co dwunasty" do wpisów w dzienniku, które powtarzają się co
+/// tyknięcie: zapisuje, że zdarzenie przyszło, i mówi, czy teraz należy je zapisać.
+#[derive(Debug, Default)]
+struct Throttle(u16);
+
+impl Throttle {
+    /// Liczy zdarzenie; `true` przy pierwszym i przy każdym dwunastym dalej (13., 25., 37.…).
+    fn tick(&mut self) -> bool {
+        self.0 = self.0.saturating_add(1);
+        self.0 % 12 == 1
+    }
+
+    /// Ile zdarzeń z rzędu policzono (do wpisu w dzienniku — mówi, jak długo trwa stan).
+    fn count(&self) -> u16 {
+        self.0
+    }
 }
 
 impl<S> Live<S> {
@@ -202,11 +225,13 @@ impl<S> Live<S> {
             filtered: Arc::new(Filtered::new()),
             problem: None,
             connected_at: None,
-            unreachable_ticks: 0,
+            unreachable: Throttle::default(),
+            phase_check_failed: Throttle::default(),
             polled_phase: None,
             last_phase_check: None,
             slow_ticks: 0,
             stream_silent: false,
+            session_epoch: None,
             unusable_since: None,
             absence_settled: false,
         }
@@ -215,20 +240,13 @@ impl<S> Live<S> {
     /// Proces klienta istnieje, a połączenie się nie udaje: do dziennika trafia pierwszy taki
     /// tyknięcie z rzędu i potem co dwunasty — nie każdy.
     fn note_unreachable(&mut self, error: &AppError) {
-        // Licznik krąży w zakresie 1…12; po dwunastym tyknięciu liczy od dwójki, żeby zaraz
-        // po sobie nie wypadły dwa wpisy.
-        self.unreachable_ticks = if self.unreachable_ticks >= 12 {
-            2
-        } else {
-            self.unreachable_ticks + 1
-        };
-        if self.unreachable_ticks == 1 || self.unreachable_ticks == 12 {
+        if self.unreachable.tick() {
             journal::log(
                 "client",
                 format!(
                     "unreachable kind={} ticks={}",
                     error.kind(),
-                    self.unreachable_ticks
+                    self.unreachable.count()
                 ),
             );
         }
@@ -351,7 +369,8 @@ impl<S: Source> Supervisor<S> {
             // Najpierw „połączony”, dopiero potem kasowanie „niedostępny”: inaczej interfejs
             // dostaje na moment stan „klient wyłączony”.
             live.connected = true;
-            live.unreachable_ticks = 0;
+            live.unreachable = Throttle::default();
+            live.phase_check_failed = Throttle::default();
             live.unusable_since = None;
             live.absence_settled = false;
             if live
@@ -457,18 +476,35 @@ impl<S: Source> Supervisor<S> {
                                     ended = "request-failed";
                                     break;
                                 }
-                                Err(_) => {}
+                                Err(error) => {
+                                    // Inny błąd (np. odpowiedź klienta w nieoczekiwanym kształcie):
+                                    // dziennik ma pokazać, że siatka bezpieczeństwa nie zadziałała —
+                                    // pierwszy raz z rzędu i potem co dwunasty.
+                                    if live.phase_check_failed.tick() {
+                                        journal::log(
+                                            "phase-check",
+                                            format!("failed kind={}", error.kind()),
+                                        );
+                                    }
+                                }
                             }
                         }
+                        // W fazach po meczu bez meczu bieżącego sesja jest czytana raz na zmianę
+                        // fazy [D3]: wolne odczyty służą tylko temu, by ten jeden odczyt doszedł
+                        // do skutku, gdyby pierwsze próby się nie udały.
+                        let end_phase = live.machine.phase().is_some_and(is_end_phase);
+                        let read_in_this_phase =
+                            end_phase && live.session_epoch == Some(live.phase_epoch);
                         if live.pending_session {
                             live.pending_session = false;
                             live.slow_ticks = 0;
                             live.last_session_load = Some(Instant::now());
                             self.load_session(&mut live).await;
-                        } else if live
-                            .machine
-                            .phase()
-                            .is_some_and(is_in_game_phase)
+                        } else if !read_in_this_phase
+                            && live
+                                .machine
+                                .phase()
+                                .is_some_and(is_in_game_phase)
                             && live.machine.current_game().is_none()
                             && live.machine.outside().is_none()
                         {
@@ -871,6 +907,14 @@ impl<S: Source> Supervisor<S> {
             Self::retry_later(live);
             return;
         };
+        // Mecz adoptowany po swoim końcu [zgłoszenie 9, pkt 13] musi być meczem użytkownika: sesja
+        // z fazy końca cudzej gry (oglądanie, powtórka) ma na liście innych graczy, a nie jego
+        // konto. Niczego nie adoptuje i nie jest pytana ponownie w tej fazie.
+        if after_end && !session_lists(&session, &account.puuid) {
+            journal::log("session", "skip reason=ended-game-not-ours");
+            live.session_epoch = Some(epoch);
+            return;
+        }
         let members = session
             .game_data
             .team_one
@@ -901,6 +945,7 @@ impl<S: Source> Supervisor<S> {
                 live.skeletons.insert(record.game_id, record);
             }
         }
+        live.session_epoch = Some(epoch);
         let _ = self.input.send(Input::Session(Box::new(session)));
     }
 
@@ -1010,6 +1055,16 @@ pub async fn wait_for_stats_with<S: Source>(
     false
 }
 
+/// Czy lista graczy sesji zawiera konto `puuid` — czy sesja opisuje mecz tego konta.
+fn session_lists(session: &GameflowSession, puuid: &str) -> bool {
+    session
+        .game_data
+        .team_one
+        .iter()
+        .chain(&session.game_data.team_two)
+        .any(|member| member.puuid == puuid)
+}
+
 /// Zapisuje szkielet meczu, chyba że baza ma już ten mecz ze statystykami — wtedy zostawia go
 /// w spokoju i podaje `true`. Szkielet niczego by nie dodał, a mógłby dopisać graczy, których
 /// pełny mecz nie ma, albo przestawić drużyny (mecz skończony, zanim program go zobaczył
@@ -1114,7 +1169,22 @@ fn json<T: Serialize>(value: &T) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::found_event;
+    use super::{Throttle, found_event};
+
+    #[test]
+    fn throttle_reports_the_first_event_and_then_every_twelfth() {
+        // Wpisy powtarzające się co tyknięcie (klient niedostępny, nieudane sprawdzenie fazy)
+        // trafiają do dziennika za pierwszym razem i potem co dwunasty — bez dwóch obok siebie.
+        let mut throttle = Throttle::default();
+        let mut reported = Vec::new();
+        for _ in 1..=40 {
+            if throttle.tick() {
+                reported.push(throttle.count());
+            }
+        }
+
+        assert_eq!(reported, [1, 13, 25, 37]);
+    }
 
     #[test]
     fn a_found_game_raises_the_window_only_when_waking_is_on() {
