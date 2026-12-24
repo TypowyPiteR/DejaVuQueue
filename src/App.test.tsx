@@ -10,6 +10,7 @@ const getNow = vi.mocked(api.getNow);
 const getPostgame = vi.mocked(api.getPostgame);
 const openHistory = vi.mocked(api.openHistory);
 const closeHistory = vi.mocked(api.closeHistory);
+const postgameActivity = vi.mocked(api.postgameActivity);
 const saveNote = vi.mocked(api.saveNote);
 
 const idle: AppState = { clientConnected: true, phase: "Lobby", view: "now", setupDone: true, demo: true, problem: null, gameId: null, wakeOnGame: false, outside: null };
@@ -69,6 +70,7 @@ describe("App", () => {
     getPostgame.mockReset().mockResolvedValue(null);
     openHistory.mockReset().mockResolvedValue(undefined);
     closeHistory.mockReset().mockResolvedValue(undefined);
+    postgameActivity.mockReset().mockResolvedValue(undefined);
     saveNote.mockReset().mockImplementation(
       async (puuid, gameId, text): Promise<NoteRecord> => ({ id: 1, puuid, gameId, text, createdAtMs: 1, updatedAtMs: 2 }),
     );
@@ -225,6 +227,18 @@ describe("App", () => {
 
     expect(await screen.findByText("Czekam w kolejce")).toBeInTheDocument();
     expect(screen.queryByTestId("note-add-p1")).toBeNull();
+  });
+
+  it("akcja przy polu notatki na „Koniec gry” zgłasza rdzeniowi aktywność — najwyżej raz na pół sekundy", async () => {
+    // Zgłoszenie 9, pkt 8: zegar bezczynności „Koniec gry” startuje od nowa przy akcji gracza
+    // (otwarcie pola, wpisywanie). Sygnały idą w gęstym szeregu, więc rdzeń dostaje jeden.
+    getPostgame.mockResolvedValue(postgameView);
+    getAppState.mockResolvedValue({ ...idle, view: "postgame", gameId: 3 });
+    render(<App />);
+    await userEvent.click(await screen.findByTestId("note-add-p1"));
+    await userEvent.type(screen.getByPlaceholderText("Dodaj notatkę do tego meczu"), "Notatka");
+
+    expect(postgameActivity).toHaveBeenCalledTimes(1);
   });
 
   it("klient wyłączony na dłużej: „Koniec gry” ustępuje ekranowi klienta, a szkic notatki zostaje zapisany", async () => {

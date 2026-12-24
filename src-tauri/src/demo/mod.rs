@@ -854,7 +854,10 @@ pub async fn play(
         demo.set_phase("EndOfGame");
         demo.publish_full_match(&unseen);
         demo.set_running(true);
-        pause(14).await;
+        // Ten „Koniec gry” zostaje sam dłużej niż 30 s bezczynności [zgłoszenie 9, pkt 8]:
+        // statystyki przychodzą po ok. 5 s i od nich liczy się zegar, więc ekran sam ustępuje
+        // „Teraz” po ok. 35–40 s. Kliknięcie pola notatki albo wpisywanie go podtrzymuje.
+        pause(44).await;
         demo.set_phase("Lobby");
         pause(4).await;
     }

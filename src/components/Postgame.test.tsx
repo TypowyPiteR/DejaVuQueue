@@ -87,6 +87,31 @@ describe("Postgame", () => {
     expect(enemies.getAllByText("Zwycięstwo")).toHaveLength(1);
     expect(enemies.queryByText("Porażka")).toBeNull();
   });
+
+  it("zgłasza aktywność przy polu notatki: otwarcie, każdy wpis i zamknięcie", async () => {
+    // Zgłoszenie 9, pkt 8: „Koniec gry” znika po 30 s bezczynności — te akcje gracza startują
+    // w rdzeniu zegar od nowa. Samo pokazanie ekranu nie jest aktywnością.
+    const onActivity = vi.fn();
+    render(
+      <Postgame
+        view={view}
+        saveNote={vi.fn<(puuid: string, text: string) => Promise<NoteRecord>>()}
+        deleteNote={vi.fn<(puuid: string) => Promise<boolean>>()}
+        onDraftsChange={vi.fn()}
+        onActivity={onActivity}
+      />,
+    );
+    expect(onActivity).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByTestId("note-add-p1"));
+    expect(onActivity).toHaveBeenCalledTimes(1);
+
+    await userEvent.type(screen.getByRole("textbox"), "abc");
+    expect(onActivity).toHaveBeenCalledTimes(4);
+
+    await userEvent.keyboard("{Escape}");
+    expect(onActivity).toHaveBeenCalledTimes(5);
+  });
   it("pokazuje kolumny, własną kartę bez pola notatki i ramki „Dodaj notatkę” zamiast pól", () => {
     setup();
 

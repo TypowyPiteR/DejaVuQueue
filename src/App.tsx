@@ -179,6 +179,16 @@ export default function App() {
     },
     [gameId],
   );
+  // Akcja przy polu notatki na „Koniec gry” podtrzymuje ekran [zgłoszenie 9, pkt 8]: rdzeń liczy
+  // czas bezczynności od nowa. Sygnały idą najwyżej raz na pół sekundy — zegar ma 30 s, więc
+  // gęsty wpis niczego nie zmienia.
+  const lastActivity = useRef(0);
+  const postgameActivity = useCallback(() => {
+    const now = Date.now();
+    if (now - lastActivity.current < 500) return;
+    lastActivity.current = now;
+    void api.postgameActivity();
+  }, []);
 
   return (
     <div className="dqwin">
@@ -207,6 +217,7 @@ export default function App() {
               onDraftsChange={(current) => {
                 drafts.current = current;
               }}
+              onActivity={postgameActivity}
             />
           ) : (
             <Placeholder />

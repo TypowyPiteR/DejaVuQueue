@@ -181,6 +181,8 @@ fn timing() -> Timing {
         phase_check: Duration::from_secs(3600),
         // Klienta nie ma od dwóch tyknięć (40 ms) — ekrany gry ustępują ekranowi stanu.
         absent_after: Duration::from_millis(80),
+        // „Koniec gry” nie znika z bezczynności, chyba że test sam poda czas (trzy testy pkt 8).
+        postgame_idle: Duration::from_secs(3600),
     }
 }
 
@@ -1949,6 +1951,92 @@ async fn an_ended_game_that_is_not_the_users_is_not_adopted() {
     assert!(
         harness.mock.hit_count(SESSION_PATH) - before <= 1,
         "pytania o cudzą sesję nie ustają"
+    );
+    harness.task.abort();
+}
+
+/// Stan „ekran «Teraz» po zakończonym meczu”: faza u klienta nadal mówi o końcu gry, a mecz nie
+/// jest już bieżący — tak wygląda przejście z „Koniec gry” do „Teraz” po czasie bezczynności.
+fn left_postgame(state: &Value) -> bool {
+    state["view"] == "now" && state["gameId"].is_null() && state["phase"] == "EndOfGame"
+}
+
+/// Aplikacja doprowadzona do „Koniec gry” z podanym czasem bezczynności tego ekranu,
+/// odstępami pytań o statystyki i dodatkowymi odpowiedziami klienta.
+async fn postgame_with(
+    idle: Duration,
+    stats_delays: Vec<Duration>,
+    extra: Vec<(String, Vec<u8>)>,
+) -> Harness {
+    let mut timing = timing();
+    timing.postgame_idle = idle;
+    if !stats_delays.is_empty() {
+        timing.stats_delays = stats_delays;
+    }
+    let mut routes = base_routes();
+    routes.extend(extra);
+    let harness = prepare_start(MockLcu::start(routes).await, true, timing, "Lobby", |_| {}).await;
+    reach_postgame(&harness).await;
+    harness
+}
+
+/// Zgłoszenie 9, pkt 8: „Koniec gry” nie zostaje ciągle — po czasie bezczynności wraca ekran
+/// „Teraz”, a zakończony mecz przestaje być bieżący.
+#[tokio::test]
+async fn the_postgame_screen_leaves_after_the_idle_time() {
+    let harness = postgame_with(Duration::from_millis(240), Vec::new(), Vec::new()).await;
+
+    let state = harness.events.first("app-state", left_postgame).await;
+
+    assert_eq!(state["view"], json!("now"));
+    assert!(state["gameId"].is_null());
+    harness.task.abort();
+}
+
+/// Akcja gracza przy polu notatki (otwarcie, wpisywanie, zamknięcie) startuje zegar od nowa:
+/// przez ok. sekundę — cztery razy dłużej niż limit — ekran zostaje, a po ustaniu aktywności znika.
+#[tokio::test]
+async fn player_activity_keeps_the_postgame_screen_up() {
+    let harness = postgame_with(Duration::from_millis(240), Vec::new(), Vec::new()).await;
+
+    for _ in 0..12 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        harness.input.send(Input::PostgameActivity).unwrap();
+    }
+    assert!(
+        harness
+            .events
+            .matching("app-state", &left_postgame)
+            .is_empty(),
+        "ekran zniknął mimo aktywności gracza"
+    );
+
+    harness.events.first("app-state", left_postgame).await;
+    harness.task.abort();
+}
+
+/// Statystyki przychodzą później niż ekran (tu: pełny mecz po 200 ms): dopiero po ich zapisie
+/// zaczyna się czas bezczynności, żeby K/D/A zdążyło się pokazać.
+#[tokio::test]
+async fn arriving_stats_restart_the_idle_clock() {
+    let harness = postgame_with(
+        Duration::from_millis(240),
+        vec![Duration::from_millis(200)],
+        vec![(FULL_MATCH_PATH.to_string(), full_match_for(NEW_GAME))],
+    )
+    .await;
+    let shown = Instant::now();
+
+    harness.events.first("app-state", left_postgame).await;
+
+    assert!(
+        shown.elapsed() >= Duration::from_millis(400),
+        "ekran zniknął przed upływem czasu od zapisu statystyk: {:?}",
+        shown.elapsed()
+    );
+    assert!(
+        saved(&harness.db, NEW_GAME).is_some_and(|record| record.stats_fetched),
+        "statystyki miały zostać zapisane"
     );
     harness.task.abort();
 }

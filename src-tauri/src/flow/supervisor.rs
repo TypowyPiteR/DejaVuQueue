@@ -52,6 +52,10 @@ pub struct Timing {
     /// Jak długo klient może być nieobecny albo niedostępny, zanim ekrany gry ustąpią ekranowi
     /// stanu [zgłoszenie 9, pkt 15]; krótsza przerwa (restart klienta) meczu z ekranu nie zdejmuje.
     pub absent_after: Duration,
+    /// Jak długo ekran „Koniec gry” zostaje bez aktywności gracza, zanim ustąpi ekranowi „Teraz”
+    /// [zgłoszenie 9, pkt 8]; zegar startuje od nowa przy zapisie statystyk i przy każdej akcji
+    /// przy polu notatki.
+    pub postgame_idle: Duration,
 }
 
 impl Default for Timing {
@@ -69,6 +73,7 @@ impl Default for Timing {
             reconnect: ReconnectPolicy::default(),
             phase_check: Duration::from_secs(30),
             absent_after: minute / 6,
+            postgame_idle: minute / 2,
         }
     }
 }
@@ -176,6 +181,9 @@ struct Live<S> {
     unusable_since: Option<Instant>,
     /// Czy dla obecnej nieobecności klienta ekrany gry już ustąpiły (raz na nieobecność).
     absence_settled: bool,
+    /// Ostatnia aktywność na ekranie „Koniec gry” — pokazanie ekranu, zapis statystyk albo akcja
+    /// gracza przy polu notatki (do czasu [`Timing::postgame_idle`]).
+    postgame_active_since: Option<Instant>,
 }
 
 struct StatsTask {
@@ -234,6 +242,7 @@ impl<S> Live<S> {
             session_epoch: None,
             unusable_since: None,
             absence_settled: false,
+            postgame_active_since: None,
         }
     }
 
@@ -424,6 +433,16 @@ impl<S: Source> Supervisor<S> {
                         }
                     }
                     _ = tick.tick() => {
+                        // „Koniec gry” nie zostaje ciągle [zgłoszenie 9, pkt 8]: po czasie
+                        // bezczynności ustępuje ekranowi „Teraz”; akcja gracza przy polu notatki
+                        // startuje zegar od nowa.
+                        if live.machine.view() == View::Postgame
+                            && live.postgame_active_since
+                                .is_some_and(|since| since.elapsed() >= self.timing.postgame_idle)
+                        {
+                            journal::log("view", "postgame-idle");
+                            self.apply(&mut live, Input::PostgameIdle).await;
+                        }
                         // Klient zniknął albo zmienił poświadczenia (restart): to połączenie
                         // jest nieaktualne.
                         if creds_source() != live.creds {
@@ -585,6 +604,17 @@ impl<S: Source> Supervisor<S> {
             self.set_problem(live, Some(Problem::failure(text.clone())));
             return;
         }
+        if matches!(input, Input::PostgameActivity) {
+            // Akcja gracza przy polu notatki na „Koniec gry” [zgłoszenie 9, pkt 8]: zegar
+            // bezczynności startuje od nowego; ekran się nie zmienia, automat nie jest wołany.
+            live.postgame_active_since = Some(Instant::now());
+            return;
+        }
+        if matches!(input, Input::FullMatchSaved(_)) && live.machine.view() == View::Postgame {
+            // Statystyki właśnie przyszły: dopiero od nich liczy się bezczynność, żeby K/D/A
+            // zdążyło się pokazać.
+            live.postgame_active_since = Some(Instant::now());
+        }
         if matches!(input, Input::ClientGone) {
             // Połączenie z klientem zniknęło: uzupełnianie braków (także czekanie na konto) z tego
             // połączenia przerywa — po ponownym połączeniu rusza od nowa.
@@ -663,6 +693,11 @@ impl<S: Source> Supervisor<S> {
         match effect {
             Effect::ShowView(view) => {
                 journal::log("view", view_name(view));
+                if view == View::Postgame {
+                    // Ekran „Koniec gry” pokazany: od tej chwili liczy się bezczynność
+                    // [zgłoszenie 9, pkt 8].
+                    live.postgame_active_since = Some(Instant::now());
+                }
                 self.emit_state(live);
                 match view {
                     View::Now => self.emit_now(live),

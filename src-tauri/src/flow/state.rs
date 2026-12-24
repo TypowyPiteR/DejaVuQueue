@@ -70,6 +70,12 @@ pub enum Input {
     Problem(String),
     OpenHistory,
     CloseHistory,
+    /// Minął czas bezczynności na ekranie „Koniec gry” [zgłoszenie 9, pkt 8]: ma ustąpić ekranowi
+    /// „Teraz”. Supervisor pilnuje zegara i kasuje go przy aktywności (`PostgameActivity`).
+    PostgameIdle,
+    /// Użytkownik otworzył pole notatki, wpisuje w nim albo je zamknął: zegar bezczynności ekranu
+    /// „Koniec gry” startuje od nowa. Supervisor zapamiętuje je i nie podaje automatu.
+    PostgameActivity,
     /// Język interfejsu się zmienił: ekrany idą od nowa z tekstami w nowym języku.
     LanguageChanged,
     /// Pierwsze uruchomienie dokończone.
@@ -200,6 +206,9 @@ impl Machine {
                 effects
             }
             Input::ClientAbsent => self.on_client_absent(),
+            Input::PostgameIdle => self.leave_postgame(),
+            // Aktywność przy polu notatki tylko startuje zegar w supervisorze; ekran się nie zmienia.
+            Input::PostgameActivity => Vec::new(),
             Input::Phase(phase) => self.on_phase(phase),
             Input::Session(session) => self.on_session(*session),
             Input::SkeletonSaved(game_id) => {
@@ -326,10 +335,11 @@ impl Machine {
                 // Wejście do kolejki kończy ekran „Koniec gry” [zgłoszenie 9, pkt 9]: użytkownik gra
                 // dalej, a zakończony mecz przestaje być bieżący — nie może pokazać się na „Teraz”
                 // jak trwający. Zapytania o jego statystyki biegną dalej w tle.
-                if queued && self.view == View::Postgame {
-                    self.view = View::Now;
-                    self.current_game = None;
-                    return vec![Effect::ShowView(View::Now)];
+                if queued {
+                    let left = self.leave_postgame();
+                    if !left.is_empty() {
+                        return left;
+                    }
                 }
                 // Zmiana fazy w spoczynku też dociera do interfejsu: po wyjściu z kolejki ekran
                 // wraca do „Czekam na rozpoczęcie gry”, a po grze poza zakresem znika jej napis.
@@ -507,6 +517,19 @@ impl Machine {
             effects.push(Effect::EmitState);
         }
         effects
+    }
+
+    /// Ekran „Koniec gry” kończy się bez nowej gry [D20; zgłoszenie 9, pkt 8 i 9 — wejście do
+    /// kolejki, czas bezczynności]: zakończony mecz przestaje być bieżący, więc „Teraz” jest
+    /// w spoczynku, a nie z kartami skończonej gry. Zapytania o jego statystyki biegną dalej
+    /// w tle. Pusty wynik, gdy tego ekranu nie ma.
+    fn leave_postgame(&mut self) -> Vec<Effect> {
+        if self.view != View::Postgame {
+            return Vec::new();
+        }
+        self.view = View::Now;
+        self.current_game = None;
+        vec![Effect::ShowView(View::Now)]
     }
 
     /// Ekran „Koniec gry” bieżącego meczu i uruchamianie pytań o statystyki — raz na mecz.
@@ -1033,6 +1056,27 @@ mod tests {
             machine.step(Input::CloseHistory),
             [Effect::ShowView(View::Now)]
         );
+    }
+
+    #[test]
+    fn an_idle_postgame_screen_gives_way_to_the_now_screen() {
+        // Zgłoszenie 9, pkt 8: „Koniec gry” nie zostaje ciągle — po czasie bezczynności wraca
+        // ekran „Teraz”, a zakończony mecz przestaje być bieżący (jak przy wejściu do kolejki).
+        let mut machine = finished_game();
+
+        assert_eq!(
+            machine.step(Input::PostgameIdle),
+            [Effect::ShowView(View::Now)]
+        );
+        assert_eq!(machine.view(), View::Now);
+        assert!(machine.current_game().is_none());
+
+        // Powtórzone tyknięcie nic nie zmienia; na innych ekranach też nie.
+        assert!(machine.step(Input::PostgameIdle).is_empty());
+        let mut machine = Machine::new(true);
+        machine.step(Input::OpenHistory);
+        assert!(machine.step(Input::PostgameIdle).is_empty());
+        assert_eq!(machine.view(), View::History);
     }
 
     #[test]

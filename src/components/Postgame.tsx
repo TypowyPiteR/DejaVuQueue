@@ -22,12 +22,16 @@ export function Postgame({
   saveNote,
   deleteNote,
   onDraftsChange,
+  onActivity,
 }: {
   view: PostgameView;
   saveNote: (puuid: string, text: string) => Promise<NoteRecord>;
   deleteNote: (puuid: string) => Promise<boolean>;
   /** Zgłasza bieżące teksty w polach — nadrzędny widok zapisuje je, zanim ekran zniknie [D20]. */
   onDraftsChange?: (drafts: Drafts) => void;
+  /** Akcja przy polu notatki (otwarcie, wpis, zamknięcie) — rdzeń od nowa liczy czas bezczynności
+   *  tego ekranu [zgłoszenie 9, pkt 8]. */
+  onActivity?: () => void;
 }) {
   const { t } = useTranslation();
   const players = view.players;
@@ -50,6 +54,16 @@ export function Postgame({
   useEffect(() => {
     report.current?.(drafts);
   }, [drafts]);
+
+  // Aktywność przy polu notatki [zgłoszenie 9, pkt 8]: otwarcie pola, wpis i zamknięcie startują
+  // w rdzeniu zegar bezczynności ekranu. Samo pokazanie ekranu nie jest aktywnością.
+  const activity = useRef(onActivity);
+  activity.current = onActivity;
+  const shown = useRef(false);
+  useEffect(() => {
+    if (shown.current) activity.current?.();
+    shown.current = true;
+  }, [editing, drafts]);
 
   // Pole, które pojawiło się po kliknięciu ramki albo „Edytuj”, dostaje kursor na końcu tekstu;
   // gdy pole właśnie się zamknęło, fokus wraca na element, który zajął jego miejsce.

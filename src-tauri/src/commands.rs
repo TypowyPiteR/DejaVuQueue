@@ -613,6 +613,13 @@ pub fn close_history(to_machine: State<'_, ToMachine>) {
     let _ = to_machine.0.send(Input::CloseHistory);
 }
 
+/// Akcja gracza przy polu notatki na „Koniec gry” — otwarcie, wpisywanie, zamknięcie: rdzeń liczy
+/// czas bezczynności tego ekranu od nowa [zgłoszenie 9, pkt 8].
+#[tauri::command]
+pub fn postgame_activity(to_machine: State<'_, ToMachine>) {
+    let _ = to_machine.0.send(Input::PostgameActivity);
+}
+
 #[tauri::command]
 pub fn save_note(
     db: State<'_, Arc<Db>>,
