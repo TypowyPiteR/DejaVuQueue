@@ -811,9 +811,10 @@ pub async fn play(
 
         // Klient znika w trakcie meczu [zgłoszenie 9, pkt 15]: gdy go nie ma od dwóch tyknięć,
         // karty ustępują ekranowi „Klient League nie jest uruchomiony”, a gdy wraca w tej samej
-        // grze — wracają.
+        // grze — wracają. Program zauważa brak klienta najpóźniej po swoim tyknięciu (5 s) i czeka
+        // jeszcze 10 s, więc klient musi być nieobecny dłużej, żeby ekran było widać.
         demo.set_running(false);
-        pause(14).await;
+        pause(22).await;
         demo.set_running(true);
         pause(6).await;
 
