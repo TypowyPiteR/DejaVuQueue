@@ -115,6 +115,9 @@ export interface PostgamePlayer {
   kills: number | null;
   deaths: number | null;
   assists: number | null;
+  /** Wynik drużyny tego gracza w tym meczu — sojusznicy jak użytkownik, przeciwnicy odwrotnie,
+   *  w Arenie zapisany dla samego gracza; `null` w meczu-szkieletcie. */
+  win: boolean | null;
   /** Wspólne mecze łącznie z tym. */
   matchesAfter: number;
   /** Notatka z tego meczu. */

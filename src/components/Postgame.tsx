@@ -198,7 +198,8 @@ export function Postgame({
   );
   const cells = (player: PostgamePlayer, last: React.ReactNode) => (
     <div className="cells">
-      <div className="cell">{result(view.ownerWin)}</div>
+      {/* Zgłoszenie 9, pkt 14: wynik drużyny tego gracza, nie użytkownika na każdej karcie. */}
+      <div className="cell">{result(player.win)}</div>
       <div className="cell">
         <span className="val kda">
           <span className="tag">K/D/A</span>

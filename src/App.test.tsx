@@ -31,6 +31,8 @@ const player = (puuid: string, isAlly: boolean) => ({
   kills: 10 as number | null,
   deaths: 4 as number | null,
   assists: 2 as number | null,
+  // Mecze w próbkach są wygraną użytkownika: znacznik gracza to wynik jego drużyny.
+  win: isAlly as boolean | null,
   matchesAfter: 2,
   note: null,
   olderNotesCount: 0,

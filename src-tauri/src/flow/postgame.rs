@@ -16,15 +16,17 @@ pub fn build_postgame(db: &Db, rec: &MatchRecord) -> AppResult<PostgameView> {
         } else {
             0
         };
+        let is_ally = rec.is_ally(player);
         Ok(PostgamePlayer {
             puuid: player.puuid.clone(),
             game_name: player.game_name.clone().unwrap_or_default(),
             tag_line: player.tag_line.clone().unwrap_or_default(),
             champion_id: player.champion_id,
-            is_ally: rec.is_ally(player),
+            is_ally,
             kills: player.kills,
             deaths: player.deaths,
             assists: player.assists,
+            win: result_of(rec, player, is_ally),
             matches_after: earlier + u32::from(rec.stats_fetched),
             note: note_for(&conn, &player.puuid, rec.game_id)?,
             older_notes_count: older_notes_count(&conn, &player.puuid, rec.game_id)?,
@@ -48,6 +50,7 @@ pub fn build_postgame(db: &Db, rec: &MatchRecord) -> AppResult<PostgameView> {
             kills: owner.kills,
             deaths: owner.deaths,
             assists: owner.assists,
+            win: result_of(rec, owner, true),
             matches_after: 0,
             note: None,
             older_notes_count: 0,
@@ -61,6 +64,7 @@ pub fn build_postgame(db: &Db, rec: &MatchRecord) -> AppResult<PostgameView> {
             kills: None,
             deaths: None,
             assists: None,
+            win: None,
             matches_after: 0,
             note: None,
             older_notes_count: 0,
@@ -80,6 +84,15 @@ pub fn build_postgame(db: &Db, rec: &MatchRecord) -> AppResult<PostgameView> {
         me,
         players,
     })
+}
+
+/// Wynik gracza w tym meczu [zgłoszenie 9, pkt 14]: zapisany dla niego — w trybach z więcej niż
+/// dwiema drużynami (Arena) pary mogą mieć różne wyniki — a gdy go brak, wynik jego strony:
+/// sojusznicy jak użytkownik, przeciwnicy odwrotnie. `None` w meczu-szkieletcie.
+fn result_of(rec: &MatchRecord, player: &MatchPlayerRecord, is_ally: bool) -> Option<bool> {
+    player
+        .win
+        .or_else(|| rec.owner_win.map(|owner_win| is_ally == owner_win))
 }
 
 #[cfg(test)]
@@ -244,5 +257,110 @@ mod tests {
             Some("z tego meczu")
         );
         assert_eq!(p1.older_notes_count, 1);
+    }
+
+    #[test]
+    fn each_player_shows_the_result_of_their_own_team() {
+        // Zgłoszenie 9, pkt 14: znacznik na karcie gracza to wynik jego drużyny w tym meczu,
+        // nie wynik użytkownika powtórzony na wszystkich dziesięciu kartach.
+        for (owner_win, allies, enemies) in [
+            (true, Some(true), Some(false)),
+            (false, Some(false), Some(true)),
+        ] {
+            let db = with_history();
+            upsert_full(
+                &db.lock().unwrap(),
+                &record(3, 3000, Some(owner_win), &five_vs_five()),
+            )
+            .unwrap();
+            let current = get_match(&db.lock().unwrap(), 3).unwrap().unwrap();
+
+            let view = build_postgame(&db, &current).unwrap();
+
+            assert_eq!(view.me.win, Some(owner_win));
+            assert_eq!(view.players.len(), 9);
+            for player in &view.players {
+                assert_eq!(
+                    player.win,
+                    if player.is_ally { allies } else { enemies },
+                    "{}",
+                    player.puuid
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_player_keeps_their_own_result_when_it_differs_from_the_owners_side() {
+        // Arena: wynik zapisany dla gracza decyduje — para przeciwnika może wygrać, choć
+        // użytkownik i jego przegrana połowa lobby nie.
+        let db = with_history();
+        let mut arena = record(
+            3,
+            3000,
+            Some(false),
+            &[
+                spec(OWNER, 2, true, 1),
+                spec("partner", 2, false, 2),
+                spec("rival", 7, false, 3),
+            ],
+        );
+        // Jak w zapisanym meczu Areny: drużyna użytkownika to identyfikator jego pary, a wynik
+        // każdego gracza pochodzi z jego własnych statystyk.
+        arena.owner_team = 2;
+        arena.players[0].win = Some(false);
+        arena.players[1].win = Some(false);
+        arena.players[2].win = Some(true);
+        upsert_full(&db.lock().unwrap(), &arena).unwrap();
+        let current = get_match(&db.lock().unwrap(), 3).unwrap().unwrap();
+
+        let view = build_postgame(&db, &current).unwrap();
+
+        assert_eq!(view.me.win, Some(false));
+        let of = |puuid: &str| {
+            let player = view
+                .players
+                .iter()
+                .find(|player| player.puuid == puuid)
+                .unwrap();
+            (player.is_ally, player.win)
+        };
+        assert_eq!(of("partner"), (true, Some(false)));
+        assert_eq!(of("rival"), (false, Some(true)));
+    }
+
+    #[test]
+    fn a_player_without_a_stored_result_gets_the_result_of_their_side() {
+        let db = with_history();
+        let mut saved = record(3, 3000, Some(true), &five_vs_five());
+        for player in &mut saved.players {
+            if !player.is_owner {
+                player.win = None;
+            }
+        }
+        upsert_full(&db.lock().unwrap(), &saved).unwrap();
+        let current = get_match(&db.lock().unwrap(), 3).unwrap().unwrap();
+
+        let view = build_postgame(&db, &current).unwrap();
+
+        for player in &view.players {
+            assert_eq!(player.win, Some(player.is_ally), "{}", player.puuid);
+        }
+    }
+
+    #[test]
+    fn a_skeleton_match_has_no_result_for_any_player() {
+        let db = with_history();
+        upsert_skeleton(
+            &db.lock().unwrap(),
+            &record(3, 3000, None, &five_vs_five_skeleton()),
+        )
+        .unwrap();
+        let current = get_match(&db.lock().unwrap(), 3).unwrap().unwrap();
+
+        let view = build_postgame(&db, &current).unwrap();
+
+        assert_eq!(view.me.win, None);
+        assert!(view.players.iter().all(|player| player.win.is_none()));
     }
 }

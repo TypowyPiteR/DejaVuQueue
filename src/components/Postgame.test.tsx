@@ -23,6 +23,8 @@ function player(puuid: string, isAlly: boolean, extra: Partial<PostgamePlayer> =
     kills: 10,
     deaths: 4,
     assists: 2,
+    // Domyślny widok to wygrana użytkownika: znacznik gracza mówi o wyniku jego drużyny.
+    win: isAlly,
     matchesAfter: 2,
     note: null,
     olderNotesCount: 0,
@@ -67,6 +69,24 @@ function box(puuid: string): HTMLElement {
 }
 
 describe("Postgame", () => {
+  it("po przegranej sojusznicy mają „Porażka”, a przeciwnicy „Zwycięstwo”", () => {
+    // Zgłoszenie 9, pkt 14 — wynik każdej karty należy do drużyny tego gracza.
+    const loss: PostgameView = {
+      ...view,
+      ownerWin: false,
+      me: { ...view.me, win: false },
+      players: view.players.map((player) => ({ ...player, win: !player.isAlly })),
+    };
+
+    setup(loss);
+
+    const allies = within(document.querySelector(".col.with") as HTMLElement);
+    const enemies = within(document.querySelector(".col.vs") as HTMLElement);
+    expect(allies.getAllByText("Porażka")).toHaveLength(3);
+    expect(allies.queryByText("Zwycięstwo")).toBeNull();
+    expect(enemies.getAllByText("Zwycięstwo")).toHaveLength(1);
+    expect(enemies.queryByText("Porażka")).toBeNull();
+  });
   it("pokazuje kolumny, własną kartę bez pola notatki i ramki „Dodaj notatkę” zamiast pól", () => {
     setup();
 
@@ -74,7 +94,10 @@ describe("Postgame", () => {
     expect(screen.getByText("Ty")).toBeInTheDocument();
     expect(screen.getByText("25:00")).toBeInTheDocument();
     expect(screen.getByText("7/4/22")).toBeInTheDocument();
-    expect(screen.getAllByText("Zwycięstwo").length).toBeGreaterThanOrEqual(4);
+    // Zgłoszenie 9, pkt 14: znacznik mówi o wyniku drużyny gracza — sojusznicy (z użytkownikiem)
+    // jak użytkownik, przeciwnicy odwrotnie; nie jeden wynik użytkownika na wszystkich kartach.
+    expect(screen.getAllByText("Zwycięstwo")).toHaveLength(3);
+    expect(screen.getAllByText("Porażka")).toHaveLength(1);
     expect(screen.getAllByText("2 mecze")).toHaveLength(2);
     expect(screen.getByText("1 mecz")).toBeInTheDocument();
     expect(screen.getAllByText("📝 1 wcześniejsza")).toHaveLength(2);
@@ -238,16 +261,28 @@ describe("Postgame", () => {
   });
 
   it("bez statystyk pokazuje myślniki zamiast liczb", () => {
+    // Szkielet: rdzeń nie zna wyniku ani statystyk nikogo — także użytkownika.
     const skeleton: PostgameView = {
       ...view,
       ownerWin: null,
       durationS: null,
-      players: view.players.map((player) => ({ ...player, kills: null, deaths: null, assists: null, matchesAfter: 0, note: null })),
+      me: { ...view.me, kills: null, deaths: null, assists: null, win: null },
+      players: view.players.map((player) => ({
+        ...player,
+        kills: null,
+        deaths: null,
+        assists: null,
+        win: null,
+        matchesAfter: 0,
+        note: null,
+      })),
     };
     setup(skeleton);
 
-    expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(9);
+    // Każda z czterech kart: wynik, K/D/A i trzecie pole — 12 myślników.
+    expect(screen.getAllByText("—")).toHaveLength(12);
     expect(screen.queryByText("Zwycięstwo")).toBeNull();
+    expect(screen.queryByText("Porażka")).toBeNull();
   });
 
   it("zmiany w polach są zgłaszane nadrzędnemu widokowi", async () => {

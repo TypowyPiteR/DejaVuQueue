@@ -294,6 +294,10 @@ pub struct PostgamePlayer {
     pub kills: Option<i32>,
     pub deaths: Option<i32>,
     pub assists: Option<i32>,
+    /// Wynik drużyny tego gracza w tym meczu [zgłoszenie 9, pkt 14]; `None` w meczu-szkieletcie.
+    /// Sojusznicy mają wynik użytkownika, przeciwnicy odwrotny — ale w trybach z więcej niż dwiema
+    /// drużynami (Arena) decyduje wynik zapisany dla samego gracza.
+    pub win: Option<bool>,
     /// Wspólne mecze łącznie z tym.
     pub matches_after: u32,
     /// Notatka z tego meczu.
