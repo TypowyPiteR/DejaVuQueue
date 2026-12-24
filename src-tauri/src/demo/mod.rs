@@ -890,6 +890,22 @@ pub struct DemoSource {
     demo: Arc<Demo>,
 }
 
+impl DemoSource {
+    /// Klient „wyłączony” (flaga `running`) albo „nieodpowiadający” (`unreachable`) nie odpowiada
+    /// na żądania — jak prawdziwy klient, zanim program zauważy jego brak. Błąd połączenia: tylko
+    /// taki supervisor uznaje za „klient niedostępny”.
+    fn answering(&self) -> AppResult<()> {
+        let running = self.demo.running.load(Ordering::Relaxed);
+        let unreachable = self.demo.lock().unreachable;
+        if running && !unreachable {
+            return Ok(());
+        }
+        Err(AppError::Lcu(LcuError::Transport(
+            "connection refused (demo)".into(),
+        )))
+    }
+}
+
 struct DemoFeed {
     receiver: broadcast::Receiver<LcuEvent>,
 }
@@ -923,18 +939,13 @@ impl Source for DemoSource {
     }
 
     async fn phase(&self) -> AppResult<String> {
-        let state = self.demo.lock();
-        if state.unreachable {
-            // Błąd połączenia: tylko taki supervisor uznaje za „klient niedostępny”.
-            return Err(AppError::Lcu(LcuError::Transport(
-                "connection refused (demo)".into(),
-            )));
-        }
-        Ok(state.phase.clone())
+        self.answering()?;
+        Ok(self.demo.lock().phase.clone())
     }
 
     /// Jak u klienta: bez gry (faza `None`) nie ma sesji.
     async fn session(&self) -> AppResult<GameflowSession> {
+        self.answering()?;
         let state = self.demo.lock();
         if state.training {
             return Ok(training_session(&state.phase));
@@ -1167,6 +1178,32 @@ mod tests {
         );
         demo.set_unreachable(false);
         assert_eq!(demo.source().phase().await.unwrap(), "Lobby");
+    }
+
+    #[tokio::test]
+    async fn a_switched_off_client_stops_answering_phase_and_session() {
+        // Klient „wyłączony” w demo ma zachowywać się jak wyłączony: nie odpowiada na fazę ani
+        // na sesję, dopóki program go nie zauważy. Inaczej w wolnym rytmie okna demo program
+        // czytałby sesję meczu rozegranego bez niego (znalezione w oknie demo 2026-12-24).
+        let demo = Demo::new();
+        let source = demo.source();
+        demo.set_phase("Lobby");
+        assert_eq!(source.phase().await.unwrap(), "Lobby");
+
+        demo.set_running(false);
+
+        for answer in [
+            source.phase().await.map(|_| ()),
+            source.session().await.map(|_| ()),
+        ] {
+            assert!(
+                matches!(answer, Err(AppError::Lcu(LcuError::Transport(_)))),
+                "{answer:?}"
+            );
+        }
+
+        demo.set_running(true);
+        assert_eq!(source.phase().await.unwrap(), "Lobby");
     }
 
     #[tokio::test]
