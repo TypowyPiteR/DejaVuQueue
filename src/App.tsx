@@ -121,6 +121,18 @@ export default function App() {
     if ((gameStarted || gameEnded) && wakeOnGame) setSettingsTab(false);
   }, [now, postgame, wakeOnGame]);
 
+  // Akcja przy polu notatki na „Koniec gry” podtrzymuje ekran [zgłoszenie 9, pkt 8]: rdzeń liczy
+  // czas bezczynności od nowa. Sygnały idą najwyżej raz na pół sekundy — zegar ma 30 s, więc
+  // gęsty wpis niczego nie zmienia. Mierzone zegarem wydajności: zegar systemowy bywa cofany
+  // (i wtedy gęsty wpis traciłby sygnały, aż minie pół sekundy od zapisanego czasu).
+  const lastActivity = useRef(0);
+  const postgameActivity = useCallback(() => {
+    const now = performance.now();
+    if (now - lastActivity.current < 500) return;
+    lastActivity.current = now;
+    void api.postgameActivity();
+  }, []);
+
   const selectTab = (picked: Tab) => {
     // Aktywna zakładka nie przełącza się sama sobą.
     if (picked === tab) return;
@@ -130,6 +142,9 @@ export default function App() {
     // w innym widoku kończy ekran „Koniec gry”, bo rdzeń wraca wtedy do „Teraz”.
     if (picked === "history") void api.openHistory();
     else if (view === "history") void api.closeHistory();
+    // Powrót z ustawień na „Koniec gry” to akcja gracza: zegar bezczynności startuje od nowa,
+    // żeby ekran nie zniknął zaraz po powrocie (pod ustawieniami bowiem biegł dalej).
+    if (picked === "game" && view === "postgame" && tab === "settings") postgameActivity();
     setSettingsTab(picked === "settings");
   };
 
@@ -179,16 +194,6 @@ export default function App() {
     },
     [gameId],
   );
-  // Akcja przy polu notatki na „Koniec gry” podtrzymuje ekran [zgłoszenie 9, pkt 8]: rdzeń liczy
-  // czas bezczynności od nowa. Sygnały idą najwyżej raz na pół sekundy — zegar ma 30 s, więc
-  // gęsty wpis niczego nie zmienia.
-  const lastActivity = useRef(0);
-  const postgameActivity = useCallback(() => {
-    const now = Date.now();
-    if (now - lastActivity.current < 500) return;
-    lastActivity.current = now;
-    void api.postgameActivity();
-  }, []);
 
   return (
     <div className="dqwin">
@@ -218,6 +223,8 @@ export default function App() {
                 drafts.current = current;
               }}
               onActivity={postgameActivity}
+              // Stan „pole otwarte” nie przechodzi przez dławienie: nie wolno go zgubić.
+              onEditingChange={(open) => void api.postgameEditing(open)}
             />
           ) : (
             <Placeholder />

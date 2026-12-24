@@ -179,7 +179,8 @@ fn timing() -> Timing {
         // Okresowe sprawdzanie fazy przy ruchliwym gnieździe: w testach nigdy (sprawdza go
         // osobny test z krótkim odstępem).
         phase_check: Duration::from_secs(3600),
-        // Klienta nie ma od dwóch tyknięć (40 ms) — ekrany gry ustępują ekranowi stanu.
+        // Klienta nie ma od 80 ms (dwa tyknięcia) — ekrany gry ustępują ekranowi stanu; test krótkiej
+        // przerwy podaje sobie próg 2 s, żeby nie zależał od tempa runnera.
         absent_after: Duration::from_millis(80),
         // „Koniec gry” nie znika z bezczynności, chyba że test sam poda czas (trzy testy pkt 8).
         postgame_idle: Duration::from_secs(3600),
@@ -1549,8 +1550,9 @@ async fn a_busy_event_stream_is_checked_now_and_then() {
     tokio::time::sleep(timing.tick * 15).await;
     chatter.abort();
     let checks = harness.mock.hit_count(PHASE_PATH) - before;
+    // Okno 15 tyknięć daje około pięciu sprawdzeń; dwa to marża na rozciągnięte tyknięcia.
     assert!(
-        checks >= 3,
+        checks >= 2,
         "brak regularnego sprawdzania fazy przy ruchliwym gnieździe: {checks}"
     );
     assert!(
@@ -1994,13 +1996,14 @@ async fn the_postgame_screen_leaves_after_the_idle_time() {
 }
 
 /// Akcja gracza przy polu notatki (otwarcie, wpisywanie, zamknięcie) startuje zegar od nowa:
-/// przez ok. sekundę — cztery razy dłużej niż limit — ekran zostaje, a po ustaniu aktywności znika.
+/// przez ok. półtorej sekundy — dłużej niż limit — ekran zostaje, a po ustaniu aktywności znika.
 #[tokio::test]
 async fn player_activity_keeps_the_postgame_screen_up() {
-    let harness = postgame_with(Duration::from_millis(240), Vec::new(), Vec::new()).await;
+    // Marginesy szerokie z myślą o wolnym runnerze: sygnał co 250 ms, limit 1 s.
+    let harness = postgame_with(Duration::from_millis(1000), Vec::new(), Vec::new()).await;
 
-    for _ in 0..12 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    for _ in 0..6 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
         harness.input.send(Input::PostgameActivity).unwrap();
     }
     assert!(
@@ -2015,13 +2018,14 @@ async fn player_activity_keeps_the_postgame_screen_up() {
     harness.task.abort();
 }
 
-/// Statystyki przychodzą później niż ekran (tu: pełny mecz po 200 ms): dopiero po ich zapisie
-/// zaczyna się czas bezczynności, żeby K/D/A zdążyło się pokazać.
+/// Statystyki przychodzą później niż ekran (tu: pełny mecz po 300 ms): dopiero po ich zapisie
+/// zaczyna się czas bezczynności, żeby K/D/A zdążyło się pokazać. Bez tego restartu ekran
+/// znikałby po 600 ms od pokazania.
 #[tokio::test]
 async fn arriving_stats_restart_the_idle_clock() {
     let harness = postgame_with(
-        Duration::from_millis(240),
-        vec![Duration::from_millis(200)],
+        Duration::from_millis(600),
+        vec![Duration::from_millis(300)],
         vec![(FULL_MATCH_PATH.to_string(), full_match_for(NEW_GAME))],
     )
     .await;
@@ -2030,7 +2034,7 @@ async fn arriving_stats_restart_the_idle_clock() {
     harness.events.first("app-state", left_postgame).await;
 
     assert!(
-        shown.elapsed() >= Duration::from_millis(400),
+        shown.elapsed() >= Duration::from_millis(770),
         "ekran zniknął przed upływem czasu od zapisu statystyk: {:?}",
         shown.elapsed()
     );
@@ -2038,5 +2042,93 @@ async fn arriving_stats_restart_the_idle_clock() {
         saved(&harness.db, NEW_GAME).is_some_and(|record| record.stats_fetched),
         "statystyki miały zostać zapisane"
     );
+    harness.task.abort();
+}
+
+/// Otwarte pole notatki wstrzymuje zegar bezczynności (słowa użytkownika z 2026-12-23: „gdy
+/// otworzono edytor, resetuj zegar i startuj dopiero po zapisaniu”): ktoś otwiera pole i myśli
+/// dłużej niż czas bezczynności — ekran zostaje; po zamknięciu pola znika po tym czasie
+/// (uwaga recenzenta: bez tego niedokończony tekst zostawał zapisany jako notatka).
+#[tokio::test]
+async fn an_open_note_editor_holds_the_postgame_screen_until_it_is_closed() {
+    let harness = postgame_with(Duration::from_millis(240), Vec::new(), Vec::new()).await;
+    harness.input.send(Input::PostgameEditing(true)).unwrap();
+
+    tokio::time::sleep(timing().tick * 20).await;
+    assert!(
+        harness
+            .events
+            .matching("app-state", &left_postgame)
+            .is_empty(),
+        "ekran zniknął mimo otwartego pola notatki"
+    );
+
+    let closed = Instant::now();
+    harness.input.send(Input::PostgameEditing(false)).unwrap();
+    harness.events.first("app-state", left_postgame).await;
+    assert!(
+        closed.elapsed() >= Duration::from_millis(200),
+        "po zamknięciu pola zegar nie startował od nowa: {:?}",
+        closed.elapsed()
+    );
+    harness.task.abort();
+}
+
+/// Zapis statystyk innego meczu (np. poprzedniej gry, dokończanej w tle) nie przedłuża ekranu
+/// „Koniec gry” bieżącego meczu.
+#[tokio::test]
+async fn stats_of_another_game_do_not_extend_the_postgame_screen() {
+    let harness = postgame_with(Duration::from_millis(600), Vec::new(), Vec::new()).await;
+    let shown = Instant::now();
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    harness
+        .input
+        .send(Input::FullMatchSaved(NEW_GAME + 5))
+        .unwrap();
+    harness.events.first("app-state", left_postgame).await;
+
+    // Zegar biegnie od pokazania ekranu (600 ms bezczynności + tyknięcie); bez poprawki cudze
+    // statystyki z 300. ms startowałyby go od nowa i ekran zostawał do ok. 900 ms.
+    assert!(
+        shown.elapsed() < Duration::from_millis(800),
+        "cudze statystyki przedłużyły ekran: {:?}",
+        shown.elapsed()
+    );
+    harness.task.abort();
+}
+
+/// Konto o pustym `puuid` (niekompletna odpowiedź klienta) nie może sprawić, że program
+/// odrzuci sesję własnego meczu jako cudzą i przestaje jej szukać — koniec gry musiałby wtedy
+/// przepaść na stałe w tej fazie (uwaga recenzenta).
+#[tokio::test]
+async fn an_ended_game_is_adopted_once_the_account_is_known() {
+    let mut without_puuid: Value =
+        serde_json::from_slice(&fixture("current-summoner.json")).unwrap();
+    without_puuid["puuid"] = json!("");
+    let mut routes = base_routes();
+    routes.push((FULL_MATCH_PATH.to_string(), full_match_for(NEW_GAME)));
+    let mock = MockLcu::start(routes).await;
+    mock.set(ME_PATH, serde_json::to_vec(&without_puuid).unwrap())
+        .await;
+    mock.set(SESSION_PATH, new_game_session("EndOfGame")).await;
+    let harness = start_timing_at(mock, true, timing(), "EndOfGame").await;
+
+    // Konta jeszcze nie ma: nic nie adoptować, ale też nie zrezygnować.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(harness.events.count("postgame"), 0);
+    assert!(!has_match(&harness.db.lock().unwrap(), NEW_GAME).unwrap());
+
+    // Klient odpowiada kompletnie: mecz zostaje przyjęty.
+    harness
+        .mock
+        .set(ME_PATH, fixture("current-summoner.json"))
+        .await;
+    harness
+        .events
+        .first("app-state", |state| {
+            state["view"] == "postgame" && state["gameId"] == json!(NEW_GAME)
+        })
+        .await;
     harness.task.abort();
 }

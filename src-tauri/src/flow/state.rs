@@ -76,6 +76,10 @@ pub enum Input {
     /// Użytkownik otworzył pole notatki, wpisuje w nim albo je zamknął: zegar bezczynności ekranu
     /// „Koniec gry” startuje od nowa. Supervisor zapamiętuje je i nie podaje automatu.
     PostgameActivity,
+    /// Pole notatki na ekranie „Koniec gry” zostało otwarte (`true`) albo zamknięte (`false`).
+    /// Otwarte pole wstrzymuje zegar bezczynności tego ekranu, a po zamknięciu zegar startuje
+    /// od nowa — słowa użytkownika z 2026-12-23. Supervisor zapamiętuje je i nie podaje automatu.
+    PostgameEditing(bool),
     /// Język interfejsu się zmienił: ekrany idą od nowa z tekstami w nowym języku.
     LanguageChanged,
     /// Pierwsze uruchomienie dokończone.
@@ -209,6 +213,7 @@ impl Machine {
             Input::PostgameIdle => self.leave_postgame(),
             // Aktywność przy polu notatki tylko startuje zegar w supervisorze; ekran się nie zmienia.
             Input::PostgameActivity => Vec::new(),
+            Input::PostgameEditing(_) => Vec::new(),
             Input::Phase(phase) => self.on_phase(phase),
             Input::Session(session) => self.on_session(*session),
             Input::SkeletonSaved(game_id) => {
@@ -542,6 +547,9 @@ impl Machine {
             return Vec::new();
         }
         self.stats_running = Some(game_id);
+        // Mecz, który doczekał ekranu „Koniec gry”, jest rozegrany — także gdy jego koniec
+        // zgłosiła sesja bez wejścia fazy gry: zniknięcie klienta nie usuwa go jak uniku.
+        self.game_started = true;
         // Ekran pierwszego uruchomienia zostaje: statystyki są zbierane w tle.
         if self.view == View::Setup {
             return vec![Effect::StartStats(game_id)];
@@ -912,6 +920,22 @@ mod tests {
         assert!(effects.contains(&Effect::StartStats(7)), "{effects:?}");
         assert!(!effects.contains(&Effect::GameFound), "{effects:?}");
         assert_eq!(machine.phase(), Some("WaitingForStats"));
+    }
+
+    #[test]
+    fn a_game_whose_end_came_from_the_session_counts_as_played() {
+        // Koniec zgłoszony przez sesję meczu przyjętego w wyborze postaci (bez wejścia fazy gry):
+        // mecz jest rozegrany, więc zniknięcie klienta nie usuwa go z bazy jak uniku
+        // (uwaga recenzenta — inaczej przepadałby z notatkami).
+        let mut machine = in_game();
+        let effects = machine.step(session("EndOfGame", 1));
+        assert!(effects.contains(&Effect::StartStats(1)), "{effects:?}");
+
+        machine.step(Input::ClientGone);
+        let effects = machine.step(Input::ClientAbsent);
+
+        assert!(!effects.contains(&Effect::ForgetGame(1)), "{effects:?}");
+        assert_eq!(show_views(&effects), [View::Now]);
     }
 
     #[test]

@@ -88,8 +88,9 @@ pub const ACCOUNT_RETRIES: u8 = 12;
 pub const SESSION_RETRIES: u8 = 6;
 
 /// Co ile tyknięć odczyt sesji wraca wolnym tempem, gdy szybkie próby się skończyły, a faza gry
-/// trwa bez meczu bieżącego [zgłoszenie 9, pkt 13]: jedno żądanie na dwa tyknięcia, nigdy bez końca
-/// w jednym rytmie — kończy je zmiana fazy albo mecz bieżący.
+/// trwa bez meczu bieżącego [zgłoszenie 9, pkt 13]: jedno żądanie na dwa tyknięcia — kończy je
+/// zmiana fazy, mecz bieżący, a w fazach po meczu także pierwsza dostarczona sesja tej fazy
+/// (patrz `Live.session_epoch`).
 pub const SLOW_SESSION_EVERY: u8 = 2;
 
 /// Kanał, którym komendy interfejsu podają automatu wejścia (np. otwarcie „Historia”).
@@ -184,6 +185,10 @@ struct Live<S> {
     /// Ostatnia aktywność na ekranie „Koniec gry” — pokazanie ekranu, zapis statystyk albo akcja
     /// gracza przy polu notatki (do czasu [`Timing::postgame_idle`]).
     postgame_active_since: Option<Instant>,
+    /// Czy na ekranie „Koniec gry” jest otwarte pole notatki: zegar bezczynności wtedy stoi
+    /// (słowa użytkownika z 2026-12-23 — „gdy otwarto edytor, resetuj zegar i startuj dopiero
+    /// po zapisaniu”).
+    postgame_editing: bool,
 }
 
 struct StatsTask {
@@ -198,8 +203,10 @@ struct Throttle(u16);
 
 impl Throttle {
     /// Liczy zdarzenie; `true` przy pierwszym i przy każdym dwunastym dalej (13., 25., 37.…).
+    /// Licznik zawija się po zakresie, żeby stan trwający dłużej niż 91 godzin nie uciszył
+    /// dziennika na stałe.
     fn tick(&mut self) -> bool {
-        self.0 = self.0.saturating_add(1);
+        self.0 = self.0.wrapping_add(1);
         self.0 % 12 == 1
     }
 
@@ -243,6 +250,7 @@ impl<S> Live<S> {
             unusable_since: None,
             absence_settled: false,
             postgame_active_since: None,
+            postgame_editing: false,
         }
     }
 
@@ -437,6 +445,7 @@ impl<S: Source> Supervisor<S> {
                         // bezczynności ustępuje ekranowi „Teraz”; akcja gracza przy polu notatki
                         // startuje zegar od nowa.
                         if live.machine.view() == View::Postgame
+                            && !live.postgame_editing
                             && live.postgame_active_since
                                 .is_some_and(|since| since.elapsed() >= self.timing.postgame_idle)
                         {
@@ -610,9 +619,23 @@ impl<S: Source> Supervisor<S> {
             live.postgame_active_since = Some(Instant::now());
             return;
         }
-        if matches!(input, Input::FullMatchSaved(_)) && live.machine.view() == View::Postgame {
-            // Statystyki właśnie przyszły: dopiero od nich liczy się bezczynność, żeby K/D/A
-            // zdążyło się pokazać.
+        if let Input::PostgameEditing(open) = input {
+            // Otwarte pole notatki wstrzymuje zegar bezczynności „Koniec gry”; po zamknięciu pola
+            // (zapis albo porzucenie) zegar startuje od nowa — ktoś otwiera pole i myśli dłużej
+            // niż czas bezczynności, a ekran zostaje z niedokończonym tekstem w spokoju.
+            if live.postgame_editing && !open {
+                live.postgame_active_since = Some(Instant::now());
+            }
+            live.postgame_editing = open;
+            return;
+        }
+        if let Input::FullMatchSaved(game_id) = input
+            && live.machine.current_game() == Some(game_id)
+            && live.machine.view() == View::Postgame
+        {
+            // Statystyki tego meczu właśnie przyszły: dopiero od nich liczy się bezczynność,
+            // żeby K/D/A zdążyło się pokazać. Zapis innego meczu (poprzedniej gry, dokończanej
+            // w tle) ekranu nie przedłuża.
             live.postgame_active_since = Some(Instant::now());
         }
         if matches!(input, Input::ClientGone) {
@@ -932,8 +955,18 @@ impl<S: Source> Supervisor<S> {
             live.name_misses.clear();
             live.names_game = Some(game_id);
         }
-        if live.account.is_none() {
-            live.account = lcu.current_summoner().await.ok();
+        // Konto bez `puuid` (niekompletna odpowiedź klienta) jest jak brak konta: nie jest
+        // zapamiętywane, więc następny odczyt sesji pyta o nie jeszcze raz.
+        if live
+            .account
+            .as_ref()
+            .is_none_or(|account| account.puuid.is_empty())
+        {
+            live.account = lcu
+                .current_summoner()
+                .await
+                .ok()
+                .filter(|account| !account.puuid.is_empty());
         }
         let Some(account) = live.account.clone() else {
             // Chwilowa porażka odczytu konta: spróbuj ponownie, bo bez niej nie ma ani szkieletu,
@@ -944,11 +977,26 @@ impl<S: Source> Supervisor<S> {
         };
         // Mecz adoptowany po swoim końcu [zgłoszenie 9, pkt 13] musi być meczem użytkownika: sesja
         // z fazy końca cudzej gry (oglądanie, powtórka) ma na liście innych graczy, a nie jego
-        // konto. Niczego nie adoptuje i nie jest pytana ponownie w tej fazie.
-        if after_end && !session_lists(&session, &account.puuid) {
-            journal::log("session", "skip reason=ended-game-not-ours");
-            live.session_epoch = Some(epoch);
-            return;
+        // konto. Niczego nie adoptuje i nie jest pytana ponownie w tej fazie. O własnej sesji
+        // program nie może zdecydować bez składu — wtedy czeka i pyta dalej.
+        if after_end {
+            let listed = session
+                .game_data
+                .team_one
+                .iter()
+                .chain(&session.game_data.team_two)
+                .filter(|member| !member.puuid.is_empty())
+                .count();
+            if listed == 0 {
+                journal::log("session", "retry reason=empty-roster");
+                Self::retry_later(live);
+                return;
+            }
+            if !session_lists(&session, &account.puuid) {
+                journal::log("session", "skip reason=ended-game-not-ours");
+                live.session_epoch = Some(epoch);
+                return;
+            }
         }
         let members = session
             .game_data
@@ -1219,6 +1267,21 @@ mod tests {
         }
 
         assert_eq!(reported, [1, 13, 25, 37]);
+    }
+
+    #[test]
+    fn throttle_keeps_reporting_after_its_counter_wraps() {
+        // Stan trwający dłużej niż zakres licznika (u16 tyknięć, ponad 91 godzin) nie może
+        // uciszyć dziennika na stałe (uwaga recenzenta).
+        let mut throttle = Throttle::default();
+        let mut later_reports = 0;
+        for tick in 1..=70_000u32 {
+            if throttle.tick() && tick > 70_000 - 24 {
+                later_reports += 1;
+            }
+        }
+
+        assert_eq!(later_reports, 2, "po przepełnieniu licznika wpisy ustały");
     }
 
     #[test]

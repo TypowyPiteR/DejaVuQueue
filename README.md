@@ -23,11 +23,11 @@ version.*
   card for the shared matches and your notes. The window does not jump in front of the game: only its
   taskbar button flashes, and if you are in History or in the settings you stay there. If you prefer
   the window to come forward on its own and switch to the game, there is a setting for it.
-- **Postgame.** After the game the screen stays until the next one — or until you open History, the
-  League client has been closed for about ten seconds, or thirty seconds pass without you touching
-  a note: opening a note field or typing in it starts that time anew. A dashed box on every card
-  opens the note field; Enter saves and moves on, Esc discards. Text you have not saved is kept
-  when the screen changes.
+- **Postgame.** After the game the screen stays until the next one — or until you open History, enter
+  the queue, close the League client for about ten seconds, or let thirty seconds pass without
+  touching a note. Opening a note field or typing in it starts that time anew, and an open note
+  field keeps the screen until you close it. A dashed box on every card opens the note field;
+  Enter saves and moves on, Esc discards. Text you have not saved is kept when the screen changes.
 
   ![The Postgame screen](https://github.com/TypowyPiteR/DejaVuQueue/releases/latest/download/screenshot-postgame.png)
 

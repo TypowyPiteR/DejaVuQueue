@@ -10,9 +10,17 @@ fn main() {
 /// zawsze jest przełączany od nowa razem z zasobem.
 fn watch_icons() {
     use std::fmt::Write as _;
+    use std::path::PathBuf;
     use std::time::UNIX_EPOCH;
 
-    let Ok(entries) = std::fs::read_dir("icons") else {
+    // Cargo uruchamia skrypt w katalogu pakietu; bierzemy jednak udokumentowaną zmienną.
+    let Some(root) = std::env::var_os("CARGO_MANIFEST_DIR") else {
+        return;
+    };
+    let dir = PathBuf::from(root).join("icons");
+    // Sam katalog też: dodanie lub usunięcie pliku ikony zmienia jego datę modyfikacji.
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let Ok(entries) = std::fs::read_dir(&dir) else {
         return;
     };
     let mut paths: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
@@ -28,7 +36,12 @@ fn watch_icons() {
             .ok()
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .map_or(0, |since| since.as_millis());
-        let _ = write!(stamp, "{}:{}:{};", path.display(), meta.len(), modified);
+        // Sama nazwa pliku: znacznik nie zależy od miejsca, gdzie leży kopia repozytorium.
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let _ = write!(stamp, "{name}:{}:{};", meta.len(), modified);
     }
     println!("cargo:rustc-env=DQ_ICON_STAMP={stamp}");
 }

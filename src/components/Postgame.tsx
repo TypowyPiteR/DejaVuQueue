@@ -23,6 +23,7 @@ export function Postgame({
   deleteNote,
   onDraftsChange,
   onActivity,
+  onEditingChange,
 }: {
   view: PostgameView;
   saveNote: (puuid: string, text: string) => Promise<NoteRecord>;
@@ -32,6 +33,9 @@ export function Postgame({
   /** Akcja przy polu notatki (otwarcie, wpis, zamknięcie) — rdzeń od nowa liczy czas bezczynności
    *  tego ekranu [zgłoszenie 9, pkt 8]. */
   onActivity?: () => void;
+  /** Jakiekolwiek pole notatki jest otwarte — rdzeń stoi wtedy z zegarem bezczynności tego
+   *  ekranu, a po zamknięciu pola liczy od nowa (słowa użytkownika z 2026-12-23). */
+  onEditingChange?: (open: boolean) => void;
 }) {
   const { t } = useTranslation();
   const players = view.players;
@@ -64,6 +68,15 @@ export function Postgame({
     if (shown.current) activity.current?.();
     shown.current = true;
   }, [editing, drafts]);
+
+  // Otwarte pole wstrzymuje w rdzeniu zegar bezczynności; zgłaszane także przy pokazaniu ekranu
+  // (pole zamknięte), żeby rdzeń nie został ze stanem „otwarte” po ponownym załadowaniu interfejsu.
+  const editingOpen = editing.size > 0;
+  const reportEditing = useRef(onEditingChange);
+  reportEditing.current = onEditingChange;
+  useEffect(() => {
+    reportEditing.current?.(editingOpen);
+  }, [editingOpen]);
 
   // Pole, które pojawiło się po kliknięciu ramki albo „Edytuj”, dostaje kursor na końcu tekstu;
   // gdy pole właśnie się zamknęło, fokus wraca na element, który zajął jego miejsce.

@@ -620,6 +620,14 @@ pub fn postgame_activity(to_machine: State<'_, ToMachine>) {
     let _ = to_machine.0.send(Input::PostgameActivity);
 }
 
+/// Jakiekolwiek pole notatki na „Koniec gry” zostało otwarte (`open = true`) albo zamknięte:
+/// otwarte pole wstrzymuje w rdzeniu zegar bezczynności tego ekranu, a po zamknięciu zegar
+/// startuje od nowa (słowa użytkownika z 2026-12-23).
+#[tauri::command]
+pub fn postgame_editing(to_machine: State<'_, ToMachine>, open: bool) {
+    let _ = to_machine.0.send(Input::PostgameEditing(open));
+}
+
 #[tauri::command]
 pub fn save_note(
     db: State<'_, Arc<Db>>,

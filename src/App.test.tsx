@@ -11,6 +11,7 @@ const getPostgame = vi.mocked(api.getPostgame);
 const openHistory = vi.mocked(api.openHistory);
 const closeHistory = vi.mocked(api.closeHistory);
 const postgameActivity = vi.mocked(api.postgameActivity);
+const postgameEditing = vi.mocked(api.postgameEditing);
 const saveNote = vi.mocked(api.saveNote);
 
 const idle: AppState = { clientConnected: true, phase: "Lobby", view: "now", setupDone: true, demo: true, problem: null, gameId: null, wakeOnGame: false, outside: null };
@@ -71,6 +72,7 @@ describe("App", () => {
     openHistory.mockReset().mockResolvedValue(undefined);
     closeHistory.mockReset().mockResolvedValue(undefined);
     postgameActivity.mockReset().mockResolvedValue(undefined);
+    postgameEditing.mockReset().mockResolvedValue(undefined);
     saveNote.mockReset().mockImplementation(
       async (puuid, gameId, text): Promise<NoteRecord> => ({ id: 1, puuid, gameId, text, createdAtMs: 1, updatedAtMs: 2 }),
     );
@@ -231,13 +233,57 @@ describe("App", () => {
 
   it("akcja przy polu notatki na „Koniec gry” zgłasza rdzeniowi aktywność — najwyżej raz na pół sekundy", async () => {
     // Zgłoszenie 9, pkt 8: zegar bezczynności „Koniec gry” startuje od nowa przy akcji gracza
-    // (otwarcie pola, wpisywanie). Sygnały idą w gęstym szeregu, więc rdzeń dostaje jeden.
+    // (otwarcie pola, wpisywanie). Sygnały idą w gęstym szeregu, więc rdzeń dostaje jeden; zegar
+    // dławienia jest zegarem wydajności (nie systemowym), żeby cofnięcie czasu nie wyciszyło sygnałów.
+    // Zegar wydajności jak na stronie po chwili działania (nie zero: 0 − 0 < 500 ms zdlawiłoby
+    // pierwszy sygnał). Atrapa jest zdejmowana w `finally`, żeby nie przechodzić do kolejnych testów.
+    const clock = vi.spyOn(performance, "now").mockReturnValue(10_000);
+    try {
+      getPostgame.mockResolvedValue(postgameView);
+      getAppState.mockResolvedValue({ ...idle, view: "postgame", gameId: 3 });
+      render(<App />);
+      await userEvent.click(await screen.findByTestId("note-add-p1"));
+      await userEvent.type(screen.getByPlaceholderText("Dodaj notatkę do tego meczu"), "Notatka");
+
+      expect(postgameActivity).toHaveBeenCalledTimes(1);
+
+      // Pół sekundy później kolejny wpis przechodzi; krócej — nie.
+      clock.mockReturnValue(10_400);
+      await userEvent.type(screen.getByPlaceholderText("Dodaj notatkę do tego meczu"), "!");
+      expect(postgameActivity).toHaveBeenCalledTimes(1);
+      clock.mockReturnValue(10_600);
+      await userEvent.type(screen.getByPlaceholderText("Dodaj notatkę do tego meczu"), "?");
+      expect(postgameActivity).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("otwarte pole notatki wstrzymuje w rdzeniu zegar bezczynności „Koniec gry”, zamknięte puszcza go od nowa", async () => {
+    // Słowa użytkownika z 2026-12-23: „gdy otworzono edytor, resetuj zegar i startuj dopiero po
+    // zapisaniu” — ktoś otwiera pole i myśli dłużej niż 30 s: ekran zostaje.
     getPostgame.mockResolvedValue(postgameView);
     getAppState.mockResolvedValue({ ...idle, view: "postgame", gameId: 3 });
     render(<App />);
     await userEvent.click(await screen.findByTestId("note-add-p1"));
-    await userEvent.type(screen.getByPlaceholderText("Dodaj notatkę do tego meczu"), "Notatka");
+    expect(postgameEditing).toHaveBeenLastCalledWith(true);
 
+    await userEvent.keyboard("{Escape}");
+    expect(postgameEditing).toHaveBeenLastCalledWith(false);
+  });
+
+  it("powrót z ustawień na „Koniec gry” liczy się jako akcja gracza: zegar startuje od nowa", async () => {
+    getPostgame.mockResolvedValue(postgameView);
+    getAppState.mockResolvedValue({ ...idle, view: "postgame", gameId: 3 });
+    render(<App />);
+    await screen.findByTestId("note-add-p1");
+    await userEvent.click(screen.getByRole("button", { name: "Ustawienia" }));
+    await screen.findByRole("region", { name: "Ustawienia" });
+    postgameActivity.mockClear();
+
+    await userEvent.click(screen.getByRole("button", { name: "Gra" }));
+
+    expect(await screen.findByTestId("note-add-p1")).toBeInTheDocument();
     expect(postgameActivity).toHaveBeenCalledTimes(1);
   });
 

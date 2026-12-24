@@ -228,6 +228,7 @@ pub fn run() {
             commands::open_history,
             commands::close_history,
             commands::postgame_activity,
+            commands::postgame_editing,
             commands::save_note,
             commands::delete_note,
             commands::asset_url,

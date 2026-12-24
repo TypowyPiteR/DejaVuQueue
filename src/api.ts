@@ -29,6 +29,9 @@ export const api = {
   closeHistory: () => invoke<void>("close_history"),
   /** Akcja przy polu notatki na „Koniec gry”: rdzeń od nowa liczy czas bezczynności tego ekranu. */
   postgameActivity: () => invoke<void>("postgame_activity"),
+  /** Pole notatki na „Koniec gry” otwarte albo zamknięte: otwarte wstrzymuje w rdzeniu zegar
+   *  bezczynności tego ekranu. */
+  postgameEditing: (open: boolean) => invoke<void>("postgame_editing", { open }),
   saveNote: (puuid: string, gameId: number, text: string) =>
     invoke<NoteRecord>("save_note", { puuid, gameId, text }),
   deleteNote: (puuid: string, gameId: number) =>

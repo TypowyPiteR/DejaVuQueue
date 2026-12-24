@@ -1,5 +1,6 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { StrictMode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { NoteRecord, PostgamePlayer, PostgameView } from "../types";
 import { Postgame } from "./Postgame";
@@ -111,6 +112,48 @@ describe("Postgame", () => {
 
     await userEvent.keyboard("{Escape}");
     expect(onActivity).toHaveBeenCalledTimes(5);
+  });
+
+  it("zgłasza otwarcie i zamknięcie pola notatki — otwarte pole wstrzymuje w rdzeniu zegar bezczynności", async () => {
+    // Słowa użytkownika z 2026-12-23: „gdy otworzono edytor, resetuj zegar i startuj dopiero po
+    // zapisaniu”. Przy pokazaniu ekranu pole jest zamknięte: rdzeń dostaje „false”, żeby stan po
+    // ponownym załadowaniu interfejsu wrócił do prawdy.
+    const onEditingChange = vi.fn();
+    render(
+      <Postgame
+        view={view}
+        saveNote={vi.fn<(puuid: string, text: string) => Promise<NoteRecord>>()}
+        deleteNote={vi.fn<(puuid: string) => Promise<boolean>>()}
+        onDraftsChange={vi.fn()}
+        onEditingChange={onEditingChange}
+      />,
+    );
+    expect(onEditingChange).toHaveBeenLastCalledWith(false);
+
+    await userEvent.click(screen.getByTestId("note-add-p1"));
+    expect(onEditingChange).toHaveBeenLastCalledWith(true);
+
+    await userEvent.keyboard("{Escape}");
+    expect(onEditingChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it("w StrictMode (podwójne efekty, jak w aplikacji) sygnał „pole otwarte” znaczy to samo", async () => {
+    const onEditingChange = vi.fn();
+    render(
+      <StrictMode>
+        <Postgame
+          view={view}
+          saveNote={vi.fn<(puuid: string, text: string) => Promise<NoteRecord>>()}
+          deleteNote={vi.fn<(puuid: string) => Promise<boolean>>()}
+          onEditingChange={onEditingChange}
+        />
+      </StrictMode>,
+    );
+    // Podwójny efekt przy montowaniu zgłasza dwa razy „zamknięte” — nigdy „otwarte”.
+    expect(onEditingChange.mock.calls.every(([open]) => open === false)).toBe(true);
+
+    await userEvent.click(screen.getByTestId("note-add-p1"));
+    expect(onEditingChange).toHaveBeenLastCalledWith(true);
   });
   it("pokazuje kolumny, własną kartę bez pola notatki i ramki „Dodaj notatkę” zamiast pól", () => {
     setup();
