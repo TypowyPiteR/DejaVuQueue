@@ -227,6 +227,50 @@ describe("App", () => {
     expect(screen.queryByTestId("note-add-p1")).toBeNull();
   });
 
+  it("klient wyłączony na dłużej: „Koniec gry” ustępuje ekranowi klienta, a szkic notatki zostaje zapisany", async () => {
+    // Zgłoszenie 9, pkt 15: rdzeń zdejmuje mecz z ekranu dopiero, gdy klienta nie ma od dwóch
+    // tyknięć; wcześniej gaśnie tylko kropka.
+    getPostgame.mockResolvedValue(postgameView);
+    getAppState.mockResolvedValue({ ...idle, view: "postgame", gameId: 3 });
+    render(<App />);
+    await userEvent.click(await screen.findByTestId("note-add-p1"));
+    await userEvent.type(screen.getByPlaceholderText("Dodaj notatkę do tego meczu"), "Szkic przed wyłączeniem klienta");
+
+    await act(async () => {
+      emit.state({ ...idle, view: "postgame", gameId: 3, clientConnected: false, phase: null });
+    });
+    expect(screen.getByRole("textbox")).toBeInTheDocument();
+
+    await act(async () => {
+      emit.state({ ...idle, view: "now", gameId: null, clientConnected: false, phase: null });
+    });
+
+    expect(await screen.findByText("Klient League nie jest uruchomiony")).toBeInTheDocument();
+    await waitFor(() => expect(saveNote).toHaveBeenCalledWith("p1", 3, "Szkic przed wyłączeniem klienta"));
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("klient wyłączony na dłużej: karty meczu ustępują ekranowi klienta", async () => {
+    getAppState.mockResolvedValue({ ...idle, phase: "InProgress", gameId: 2 });
+    getNow.mockResolvedValue(nowView);
+    render(<App />);
+    expect(await screen.findByText("TwojNick#EUNE", { selector: ".name" })).toBeInTheDocument();
+
+    // Krótkie zniknięcie klienta: karty zostają.
+    await act(async () => {
+      emit.state({ ...idle, phase: null, gameId: 2, clientConnected: false });
+    });
+    expect(screen.getByText("TwojNick#EUNE", { selector: ".name" })).toBeInTheDocument();
+
+    // Dłuższe: rdzeń zdejmuje mecz i zostaje ekran stanu.
+    await act(async () => {
+      emit.state({ ...idle, phase: null, gameId: null, clientConnected: false });
+    });
+
+    expect(await screen.findByText("Klient League nie jest uruchomiony")).toBeInTheDocument();
+    expect(screen.queryByText("TwojNick#EUNE", { selector: ".name" })).toBeNull();
+  });
+
   it("unik meczu w wyborze postaci zbiera karty z ekranu „Teraz”", async () => {
     render(<App />);
     await screen.findByText("Czekam na rozpoczęcie gry");

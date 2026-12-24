@@ -49,6 +49,9 @@ pub struct Timing {
     pub reconnect: ReconnectPolicy,
     /// Co jaki czas faza jest sprawdzana żądaniem także przy ruchliwym gnieździe zdarzeń.
     pub phase_check: Duration,
+    /// Jak długo klient może być nieobecny albo niedostępny, zanim ekrany gry ustąpią ekranowi
+    /// stanu [zgłoszenie 9, pkt 15]; krótsza przerwa (restart klienta) meczu z ekranu nie zdejmuje.
+    pub absent_after: Duration,
 }
 
 impl Default for Timing {
@@ -65,6 +68,7 @@ impl Default for Timing {
             account_wait: Duration::from_secs(5),
             reconnect: ReconnectPolicy::default(),
             phase_check: Duration::from_secs(30),
+            absent_after: minute / 6,
         }
     }
 }
@@ -163,6 +167,10 @@ struct Live<S> {
     slow_ticks: u8,
     /// Czy gniazdo zdarzeń milczyło przy ostatnim tyknięciu (do wpisu w dzienniku o zmianie).
     stream_silent: bool,
+    /// Od kiedy klient jest nieobecny albo niedostępny bez przerwy (do progu [`Timing::absent_after`]).
+    unusable_since: Option<Instant>,
+    /// Czy dla obecnej nieobecności klienta ekrany gry już ustąpiły (raz na nieobecność).
+    absence_settled: bool,
 }
 
 struct StatsTask {
@@ -199,6 +207,8 @@ impl<S> Live<S> {
             last_phase_check: None,
             slow_ticks: 0,
             stream_silent: false,
+            unusable_since: None,
+            absence_settled: false,
         }
     }
 
@@ -299,7 +309,9 @@ impl<S: Source> Supervisor<S> {
                     live.connected = false;
                     journal::log("client", "gone reason=process-missing");
                     self.apply(&mut live, Input::ClientGone).await;
+                    live.unusable_since.get_or_insert_with(Instant::now);
                 }
+                self.client_unusable(&mut live).await;
                 self.idle(&mut receiver, &mut live, tick.tick()).await;
                 continue;
             };
@@ -313,6 +325,7 @@ impl<S: Source> Supervisor<S> {
                             &mut live,
                             Some(Problem::unreachable(unreachable_text(&error))),
                         );
+                        self.client_unusable(&mut live).await;
                         self.idle(&mut receiver, &mut live, tick.tick()).await;
                         continue;
                     }
@@ -331,6 +344,7 @@ impl<S: Source> Supervisor<S> {
                     &mut live,
                     Some(Problem::unreachable(unreachable_text(error))),
                 );
+                self.client_unusable(&mut live).await;
                 self.idle(&mut receiver, &mut live, tick.tick()).await;
                 continue;
             }
@@ -338,6 +352,8 @@ impl<S: Source> Supervisor<S> {
             // dostaje na moment stan „klient wyłączony”.
             live.connected = true;
             live.unreachable_ticks = 0;
+            live.unusable_since = None;
+            live.absence_settled = false;
             if live
                 .problem
                 .as_ref()
@@ -481,9 +497,31 @@ impl<S: Source> Supervisor<S> {
                     ),
                 );
                 self.apply(&mut live, Input::ClientGone).await;
+                // Nieobecność liczy się od zauważenia jej, nie od następnego okrążenia pętli.
+                live.unusable_since.get_or_insert_with(Instant::now);
             }
             live.lcu = None;
             self.idle(&mut receiver, &mut live, tick.tick()).await;
+        }
+    }
+
+    /// Klient jest nieobecny albo nie odpowiada. Gdy trwa to bez przerwy od [`Timing::absent_after`],
+    /// ekrany gry ustępują ekranowi stanu [zgłoszenie 9, pkt 15] — raz na nieobecność; krótsza
+    /// przerwa (restart klienta w trakcie gry) meczu z ekranu nie zdejmuje.
+    async fn client_unusable(&self, live: &mut Live<S>) {
+        if live.absence_settled {
+            return;
+        }
+        let Some(since) = live.unusable_since else {
+            return;
+        };
+        if since.elapsed() >= self.timing.absent_after {
+            live.absence_settled = true;
+            journal::log(
+                "client",
+                format!("absent after_s={}", since.elapsed().as_secs()),
+            );
+            self.apply(live, Input::ClientAbsent).await;
         }
     }
 

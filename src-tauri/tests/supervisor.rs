@@ -179,6 +179,8 @@ fn timing() -> Timing {
         // Okresowe sprawdzanie fazy przy ruchliwym gnieździe: w testach nigdy (sprawdza go
         // osobny test z krótkim odstępem).
         phase_check: Duration::from_secs(3600),
+        // Klienta nie ma od dwóch tyknięć (40 ms) — ekrany gry ustępują ekranowi stanu.
+        absent_after: Duration::from_millis(80),
     }
 }
 
@@ -1299,6 +1301,22 @@ async fn demo_scenario_drives_the_real_supervisor() {
         .count();
     assert!(known >= 1, "gracze z historią: {known}");
 
+    // Zgłoszenie 9, pkt 15: klient znika w trakcie tego meczu na dłużej niż dwa tyknięcia — karty
+    // znikają, a stan mówi o wyłączonym kliencie; gdy klient wraca w tej samej grze, karty wracają.
+    // (Trasa ekranów stanu przed meczem też ma stany „klient wyłączony, bez meczu” — liczone tu.)
+    let gone = |state: &Value| {
+        state["clientConnected"] == false && state["view"] == "now" && state["gameId"].is_null()
+    };
+    let before = events.matching("app-state", &gone).len();
+    events.wait("app-state", before, gone).await;
+    let seen_now = events
+        .matching("now", &|now: &Value| now["gameId"] == json!(game_id))
+        .len();
+    let back = events
+        .wait("now", seen_now, |now| now["gameId"] == json!(game_id))
+        .await;
+    assert_eq!(back["allies"].as_array().unwrap().len(), 4);
+
     // Koniec gry: ekran „Koniec gry” ze stanem oznaczonym jako demo i statystyki w bazie.
     let state = events
         .first("app-state", |state| state["view"] == "postgame")
@@ -1707,4 +1725,117 @@ async fn a_stale_end_of_game_session_in_a_new_game_adopts_nothing() {
     assert_eq!(now["gameId"], json!(NEW_GAME + 1));
     assert_eq!(harness.events.count("postgame"), 0);
     harness.task.abort();
+}
+
+/// Zgłoszenie 9, pkt 15: użytkownik wyłączył grę, a ekran „Gra” nadal pokazywał stary mecz —
+/// zareagowała tylko kropka w pasku. Gdy klienta nie ma od dwóch tyknięć, karty ustępują ekranowi
+/// „Klient League nie jest uruchomiony”; gdy klient wraca w tej samej grze — wracają.
+#[tokio::test]
+async fn game_screens_give_way_when_the_client_stays_away_and_come_back_with_the_client() {
+    let harness = start(true).await;
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+    harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("InProgress"))
+        .await;
+    harness.mock.set_phase("InProgress").await;
+    let (port, token) = (harness.mock.port, harness.mock.token.clone());
+
+    // Klient znika na dłużej niż dwa tyknięcia: karty znikają, stan mówi o wyłączonym kliencie.
+    harness.mock.stop().await;
+    *harness.creds.lock().unwrap() = None;
+    let gone = harness
+        .events
+        .first("app-state", |state| {
+            state["clientConnected"] == false && state["view"] == "now" && state["gameId"].is_null()
+        })
+        .await;
+    assert_eq!(gone["phase"], json!(null));
+    assert_eq!(harness.events.count("game-found"), 1);
+
+    // Klient wraca w tej samej grze: mecz jest czytany jak nowy i wraca na ekran…
+    let mut routes = base_routes();
+    routes.push((SESSION_PATH.to_string(), new_game_session("InProgress")));
+    let restarted = MockLcu::start_on(port, routes).await;
+    restarted.set_phase_quiet("InProgress").await;
+    *harness.creds.lock().unwrap() = Some(Credentials { port, token });
+    let now = harness
+        .events
+        .wait("now", 2, |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+    assert_eq!(now["gameId"], json!(NEW_GAME));
+    assert_eq!(now["enemies"].as_array().unwrap().len(), 5);
+    // …bez drugiego sygnału „znaleziono grę”.
+    assert_eq!(harness.events.count("game-found"), 1);
+    harness.task.abort();
+    restarted.stop().await;
+}
+
+#[tokio::test]
+async fn the_postgame_screen_gives_way_when_the_client_stays_away() {
+    let harness = start(true).await;
+    reach_postgame(&harness).await;
+
+    harness.mock.stop().await;
+    *harness.creds.lock().unwrap() = None;
+
+    let gone = harness
+        .events
+        .first("app-state", |state| {
+            state["clientConnected"] == false && state["view"] == "now" && state["gameId"].is_null()
+        })
+        .await;
+    assert_eq!(gone["view"], json!("now"));
+    harness.task.abort();
+}
+
+/// Krótki brak klienta (poniżej dwóch tyknięć — np. jego restart) nie zdejmuje meczu z ekranu.
+#[tokio::test]
+async fn a_short_client_outage_keeps_the_game_on_screen() {
+    let harness = start(true).await;
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+    harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+    let (port, token) = (harness.mock.port, harness.mock.token.clone());
+
+    harness.mock.stop().await;
+    *harness.creds.lock().unwrap() = None;
+    harness
+        .events
+        .first("app-state", |state| state["clientConnected"] == false)
+        .await;
+    let restarted = MockLcu::start_on(port, base_routes()).await;
+    restarted.set_phase_quiet("ChampSelect").await;
+    *harness.creds.lock().unwrap() = Some(Credentials { port, token });
+    harness
+        .events
+        .first("app-state", |state| state["clientConnected"] == true)
+        .await;
+    tokio::time::sleep(timing().tick * 4).await;
+
+    // Stany z czasu braku klienta (kropka gaśnie od razu) nie mogą być bez bieżącego meczu.
+    let cleared = harness.events.matching("app-state", &|state| {
+        state["clientConnected"] == false && state["view"] == "now" && state["gameId"].is_null()
+    });
+    assert!(
+        cleared.is_empty(),
+        "krótki brak klienta zdjął mecz z ekranu: {cleared:?}"
+    );
+    assert_eq!(harness.events.count("game-found"), 1);
+    harness.task.abort();
+    restarted.stop().await;
 }

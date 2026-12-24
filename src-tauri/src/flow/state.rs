@@ -51,6 +51,9 @@ pub enum View {
 #[derive(Debug)]
 pub enum Input {
     ClientGone,
+    /// Klienta nie ma od dwóch tyknięć [zgłoszenie 9, pkt 15]: to już nie chwilowa przerwa
+    /// (restart klienta), więc ekrany gry ustępują ekranowi stanu.
+    ClientAbsent,
     Connected,
     Phase(String),
     Session(Box<GameflowSession>),
@@ -112,6 +115,9 @@ pub struct Machine {
     /// „Wzbudź aplikację po wykryciu gry”: wspólne z ustawieniami, bo zmienia się w trakcie.
     /// Bez niego nowy mecz nie ściąga użytkownika z otwartej „Historii”.
     wake_on_game: Arc<AtomicBool>,
+    /// Mecz, dla którego już wysłano sygnał „znaleziono grę”: po powrocie klienta w trakcie gry
+    /// ten sam mecz wraca na ekran bez drugiego sygnału [zgłoszenie 9, pkt 15].
+    announced: Option<i64>,
 }
 
 impl Machine {
@@ -129,6 +135,7 @@ impl Machine {
             stats_done: false,
             wake_on_game: Arc::new(AtomicBool::new(true)),
             outside: None,
+            announced: None,
         }
     }
 
@@ -192,6 +199,7 @@ impl Machine {
                 effects.push(Effect::EmitState);
                 effects
             }
+            Input::ClientAbsent => self.on_client_absent(),
             Input::Phase(phase) => self.on_phase(phase),
             Input::Session(session) => self.on_session(*session),
             Input::SkeletonSaved(game_id) => {
@@ -432,6 +440,10 @@ impl Machine {
             effects.extend(self.show_end_of_game());
             return effects;
         }
+        // Sygnał „znaleziono grę” tylko raz na mecz: po powrocie klienta w trakcie gry ten sam
+        // mecz wraca na ekran bez drugiego mignięcia czy wybudzenia okna.
+        let signal_new_game = self.announced != Some(game_id);
+        self.announced = Some(game_id);
         let staying_in_history =
             self.view == View::History && !self.wake_on_game.load(Ordering::Relaxed);
         if self.view == View::Setup {
@@ -441,17 +453,45 @@ impl Machine {
         } else if staying_in_history {
             // Bez wzbudzania otwarta „Historia” zostaje: mecz tylko mignie przyciskiem okna.
             // „Gra” otwarta ręcznie pokazuje go jak zwykle.
-            effects.push(Effect::GameFound);
+            if signal_new_game {
+                effects.push(Effect::GameFound);
+            }
             effects.push(Effect::EmitState);
         } else {
             self.view = View::Now;
             effects.push(Effect::ShowView(View::Now));
-            effects.push(Effect::GameFound);
+            if signal_new_game {
+                effects.push(Effect::GameFound);
+            }
         }
         // W wyborze postaci dane się zmieniają — supervisor dociąga sesję ponownie.
         if session.phase == "ChampSelect" || !caught_up {
             // Także gdy sesja nie wie jeszcze o końcu gry, który klient już zgłosił: czytamy dalej.
             effects.push(Effect::LoadSession);
+        }
+        effects
+    }
+
+    /// Klienta nie ma od dwóch tyknięć [zgłoszenie 9, pkt 15]: karty meczu i „Koniec gry” nie mogą
+    /// zostać na ekranie — ustępują ekranowi stanu („Klient League nie jest uruchomiony”).
+    /// „Historia” i ekran pierwszego uruchomienia zostają.
+    fn on_client_absent(&mut self) -> Vec<Effect> {
+        let had_game = self.current_game.take().is_some();
+        // Po powrocie klienta ten sam mecz jest czytany jak nowy i wraca na ekran; przed drugim
+        // sygnałem „znaleziono grę” pilnuje `announced`.
+        self.last_game = None;
+        self.game_started = false;
+        self.stats_running = None;
+        self.stats_done = false;
+        self.roster_reloads = 0;
+        let mut effects = Vec::new();
+        if self.view == View::Postgame {
+            // Samo przejście na „Teraz” wysyła stan (bez meczu): karty „Koniec gry” znikają.
+            self.view = View::Now;
+            effects.push(Effect::ShowView(View::Now));
+        } else if had_game {
+            // Karty meczu na „Teraz” znikają ze stanem bez bieżącego meczu.
+            effects.push(Effect::EmitState);
         }
         effects
     }
@@ -1041,6 +1081,124 @@ mod tests {
         assert!(effects.contains(&Effect::EmitState));
         assert_eq!(machine.view(), View::Postgame);
         assert!(!machine.client_connected());
+    }
+
+    #[test]
+    fn when_the_client_stays_away_the_cards_give_way_to_the_client_off_screen() {
+        // Zgłoszenie 9, pkt 15: klient wyłączony, a ekran „Gra” nadal pokazywał stary mecz —
+        // reagowała tylko kropka w pasku okna.
+        let mut machine = in_game();
+        machine.step(Input::ClientGone);
+        assert_eq!(
+            machine.current_game(),
+            Some(1),
+            "krótkie zniknięcie zostawia mecz"
+        );
+
+        let effects = machine.step(Input::ClientAbsent);
+
+        assert_eq!(effects, [Effect::EmitState]);
+        assert!(machine.current_game().is_none());
+        assert_eq!(machine.view(), View::Now);
+        assert!(!machine.client_connected());
+    }
+
+    #[test]
+    fn when_the_client_stays_away_the_postgame_screen_gives_way() {
+        let mut machine = finished_game();
+        machine.step(Input::ClientGone);
+
+        let effects = machine.step(Input::ClientAbsent);
+
+        assert_eq!(effects, [Effect::ShowView(View::Now)]);
+        assert!(machine.current_game().is_none());
+        assert_eq!(machine.view(), View::Now);
+        // Powrót klienta nie wznawia pytań o statystyki zakończonego meczu — dokończy go
+        // uzupełnianie braków.
+        assert!(
+            !machine
+                .step(Input::Connected)
+                .iter()
+                .any(|effect| matches!(effect, Effect::StartStats(_)))
+        );
+    }
+
+    #[test]
+    fn the_same_game_returns_with_the_client_without_a_second_signal() {
+        // Restart klienta w trakcie gry: po połączeniu mecz wraca na ekran, ale bez drugiego
+        // sygnału „znaleziono grę” (miganie okna albo jego wybudzenie).
+        let mut machine = in_game();
+        machine.step(Input::ClientGone);
+        machine.step(Input::ClientAbsent);
+        machine.step(Input::Connected);
+
+        assert_eq!(
+            machine.step(Input::Phase("InProgress".into())),
+            [Effect::LoadSession]
+        );
+        let effects = machine.step(session("InProgress", 1));
+
+        assert!(effects.contains(&Effect::SaveSkeleton(1)), "{effects:?}");
+        assert_eq!(show_views(&effects), [View::Now]);
+        assert!(
+            !effects.contains(&Effect::GameFound),
+            "drugi sygnał dla tego samego meczu: {effects:?}"
+        );
+        assert_eq!(machine.current_game(), Some(1));
+    }
+
+    #[test]
+    fn a_different_game_after_the_clients_return_is_signalled() {
+        let mut machine = in_game();
+        machine.step(Input::ClientGone);
+        machine.step(Input::ClientAbsent);
+        machine.step(Input::Connected);
+        machine.step(Input::Phase("ChampSelect".into()));
+
+        let effects = machine.step(session("ChampSelect", 2));
+
+        assert!(effects.contains(&Effect::GameFound), "{effects:?}");
+    }
+
+    #[test]
+    fn history_stays_open_when_the_client_stays_away() {
+        let mut machine = in_game();
+        machine.step(Input::OpenHistory);
+        machine.step(Input::ClientGone);
+
+        let effects = machine.step(Input::ClientAbsent);
+
+        assert!(show_views(&effects).is_empty(), "{effects:?}");
+        assert_eq!(machine.view(), View::History);
+        assert!(machine.current_game().is_none());
+        // Po zamknięciu „Historia” ekran „Teraz” jest w spoczynku, nie ze starym meczem.
+        assert_eq!(
+            machine.step(Input::CloseHistory),
+            [Effect::ShowView(View::Now)]
+        );
+    }
+
+    #[test]
+    fn the_setup_screen_stays_when_the_client_stays_away() {
+        let mut machine = Machine::new(false);
+        machine.step(Input::Phase("InProgress".into()));
+        machine.step(session("InProgress", 7));
+
+        machine.step(Input::ClientGone);
+        let effects = machine.step(Input::ClientAbsent);
+
+        assert!(show_views(&effects).is_empty(), "{effects:?}");
+        assert_eq!(machine.view(), View::Setup);
+        assert!(machine.current_game().is_none());
+    }
+
+    #[test]
+    fn a_client_absent_without_a_game_changes_nothing() {
+        let mut machine = Machine::new(true);
+
+        assert!(machine.step(Input::ClientAbsent).is_empty());
+
+        assert_eq!(machine.view(), View::Now);
     }
 
     #[test]

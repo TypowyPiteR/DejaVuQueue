@@ -807,7 +807,16 @@ pub async fn play(
         demo.set_phase("GameStart");
         pause(1).await;
         demo.set_phase("InProgress");
-        pause(10).await;
+        pause(6).await;
+
+        // Klient znika w trakcie meczu [zgłoszenie 9, pkt 15]: gdy go nie ma od dwóch tyknięć,
+        // karty ustępują ekranowi „Klient League nie jest uruchomiony”, a gdy wraca w tej samej
+        // grze — wracają.
+        demo.set_running(false);
+        pause(14).await;
+        demo.set_running(true);
+        pause(6).await;
+
         demo.set_phase("WaitingForStats");
         pause(2).await;
         demo.set_phase("EndOfGame");
