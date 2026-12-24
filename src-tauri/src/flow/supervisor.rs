@@ -16,6 +16,7 @@ use tokio::time::{self, MissedTickBehavior};
 use crate::db::Db;
 use crate::db::matches::{delete_unfinished, get_match, upsert_skeleton};
 use crate::error::{AppError, AppResult, LcuError};
+use crate::journal;
 use crate::lcu::finder::Credentials;
 use crate::lcu::raw::{CurrentSummoner, Summoner};
 use crate::lcu::ws::{LcuEvent, ReconnectPolicy};
@@ -140,6 +141,11 @@ struct Live<S> {
     filtered: Arc<Filtered>,
     /// Problem zgłoszony interfejsowi: klient niedostępny albo nieudana operacja.
     problem: Option<Problem>,
+    /// Od kiedy trwa połączenie z klientem — do wpisu w dzienniku, gdy znika.
+    connected_at: Option<Instant>,
+    /// Ile tyknięć z rzędu proces klienta istnieje, a połączenie się nie udaje (dziennik nie
+    /// zapisuje tego samego co tyknięcie).
+    unreachable_ticks: u8,
 }
 
 struct StatsTask {
@@ -170,6 +176,30 @@ impl<S> Live<S> {
             account_pending: false,
             filtered: Arc::new(Filtered::new()),
             problem: None,
+            connected_at: None,
+            unreachable_ticks: 0,
+        }
+    }
+
+    /// Proces klienta istnieje, a połączenie się nie udaje: do dziennika trafia pierwszy taki
+    /// tyknięcie z rzędu i potem co dwunasty — nie każdy.
+    fn note_unreachable(&mut self, error: &AppError) {
+        // Licznik krąży w zakresie 1…12; po dwunastym tyknięciu liczy od dwójki, żeby zaraz
+        // po sobie nie wypadły dwa wpisy.
+        self.unreachable_ticks = if self.unreachable_ticks >= 12 {
+            2
+        } else {
+            self.unreachable_ticks + 1
+        };
+        if self.unreachable_ticks == 1 || self.unreachable_ticks == 12 {
+            journal::log(
+                "client",
+                format!(
+                    "unreachable kind={} ticks={}",
+                    error.kind(),
+                    self.unreachable_ticks
+                ),
+            );
         }
     }
 }
@@ -246,6 +276,7 @@ impl<S: Source> Supervisor<S> {
             let Some(creds) = creds_source() else {
                 if live.connected {
                     live.connected = false;
+                    journal::log("client", "gone reason=process-missing");
                     self.apply(&mut live, Input::ClientGone).await;
                 }
                 self.idle(&mut receiver, &mut live, tick.tick()).await;
@@ -256,6 +287,7 @@ impl<S: Source> Supervisor<S> {
                     Ok(opened) => opened,
                     Err(error) => {
                         // Proces klienta działa, ale połączenie się nie udaje.
+                        live.note_unreachable(&error);
                         self.set_problem(
                             &mut live,
                             Some(Problem::unreachable(unreachable_text(&error))),
@@ -273,6 +305,7 @@ impl<S: Source> Supervisor<S> {
             if let Err(error) = &phase
                 && client_gone(error)
             {
+                live.note_unreachable(error);
                 self.set_problem(
                     &mut live,
                     Some(Problem::unreachable(unreachable_text(error))),
@@ -283,6 +316,7 @@ impl<S: Source> Supervisor<S> {
             // Najpierw „połączony”, dopiero potem kasowanie „niedostępny”: inaczej interfejs
             // dostaje na moment stan „klient wyłączony”.
             live.connected = true;
+            live.unreachable_ticks = 0;
             if live
                 .problem
                 .as_ref()
@@ -294,16 +328,26 @@ impl<S: Source> Supervisor<S> {
             live.creds = Some(creds);
             live.lcu = Some(source.clone());
             live.account = None;
+            live.connected_at = Some(Instant::now());
+            journal::log(
+                "client",
+                format!(
+                    "connected stream={}",
+                    if polling { "polling" } else { "events" }
+                ),
+            );
             self.apply(&mut live, Input::Connected).await;
             // Faza gry nie zawsze wywołuje efekt (np. „ChampSelect” tylko czyta sesję), a interfejs
             // ma ją znać od razu; zmianę fazy spoczynku podaje sam automat.
             if let Ok(phase) = phase {
+                journal::log("phase", format!("{phase} source=connect"));
                 self.apply(&mut live, Input::Phase(phase)).await;
                 if live.machine.phase().is_some_and(is_in_game_phase) {
                     self.emit_state(&live);
                 }
             }
 
+            let mut ended = "stream-ended";
             loop {
                 tokio::select! {
                     input = receiver.recv() => {
@@ -313,15 +357,20 @@ impl<S: Source> Supervisor<S> {
                     event = next_event(events.as_mut()), if events.is_some() => {
                         match event {
                             Some(LcuEvent::PhaseChanged(phase)) => {
+                                journal::log("phase", format!("{phase} source=event"));
                                 self.apply(&mut live, Input::Phase(phase)).await;
                             }
-                            _ => break,
+                            // Strumień sam pomija zdarzenia innych typów; `None` znaczy, że klient
+                            // zniknął na tyle długo, że poświadczenia trzeba poszukać od nowa.
+                            Some(LcuEvent::Other) => {}
+                            None => break,
                         }
                     }
                     _ = tick.tick() => {
                         // Klient zniknął albo zmienił poświadczenia (restart): to połączenie
                         // jest nieaktualne.
                         if creds_source() != live.creds {
+                            ended = "credentials-changed";
                             break;
                         }
                         if polling {
@@ -331,13 +380,23 @@ impl<S: Source> Supervisor<S> {
                                     self.apply(&mut live, Input::Phase(phase)).await;
                                     // Jak przy połączeniu: stan fazy gry wysyła supervisor,
                                     // zmianę fazy spoczynku — sam automat.
-                                    if live.machine.phase() != before.as_deref()
-                                        && live.machine.phase().is_some_and(is_in_game_phase)
-                                    {
-                                        self.emit_state(&live);
+                                    if live.machine.phase() != before.as_deref() {
+                                        journal::log(
+                                            "phase",
+                                            format!(
+                                                "{} source=poll",
+                                                live.machine.phase().unwrap_or_default()
+                                            ),
+                                        );
+                                        if live.machine.phase().is_some_and(is_in_game_phase) {
+                                            self.emit_state(&live);
+                                        }
                                     }
                                 }
-                                Err(error) if client_gone(&error) => break,
+                                Err(error) if client_gone(&error) => {
+                                    ended = "request-failed";
+                                    break;
+                                }
                                 Err(_) => {}
                             }
                         }
@@ -352,6 +411,13 @@ impl<S: Source> Supervisor<S> {
 
             if live.connected {
                 live.connected = false;
+                journal::log(
+                    "client",
+                    format!(
+                        "gone reason={ended} after_s={}",
+                        live.connected_at.map_or(0, |at| at.elapsed().as_secs())
+                    ),
+                );
                 self.apply(&mut live, Input::ClientGone).await;
             }
             live.lcu = None;
@@ -424,6 +490,13 @@ impl<S: Source> Supervisor<S> {
     /// Zapamiętuje problem i mówi o nim interfejsowi, gdy jest inny niż dotychczasowy.
     fn set_problem(&self, live: &mut Live<S>, problem: Option<Problem>) {
         if live.problem != problem {
+            journal::log(
+                "problem",
+                match &problem {
+                    Some(problem) => format!("set kind={}", problem.kind.tag()),
+                    None => "cleared".to_string(),
+                },
+            );
             live.problem = problem;
             self.emit_state(live);
         }
@@ -453,6 +526,7 @@ impl<S: Source> Supervisor<S> {
     async fn perform(&self, live: &mut Live<S>, effect: Effect) {
         match effect {
             Effect::ShowView(view) => {
+                journal::log("view", view_name(view));
                 self.emit_state(live);
                 match view {
                     View::Now => self.emit_now(live),
@@ -471,11 +545,13 @@ impl<S: Source> Supervisor<S> {
             Effect::GameFound => {
                 // Domyślnie gra znaleziona nie przejmuje focusa [zgłoszenie 6, pkt 14].
                 let wake = self.wake_on_game.load(Ordering::Relaxed);
+                journal::log("game", format!("found wake={wake}"));
                 if let Some(event) = found_event(wake, self.demo) {
                     self.emitter.emit(event, "{}");
                 }
             }
             Effect::ForgetGame(game_id) => {
+                journal::log("game", "forgotten reason=dodge");
                 let forgotten = self
                     .db
                     .lock()
@@ -484,16 +560,21 @@ impl<S: Source> Supervisor<S> {
             }
             Effect::SaveSkeleton(game_id) => {
                 if let Some(record) = live.skeletons.remove(&game_id) {
+                    let players = record.players.len();
                     let saved = self
                         .db
                         .lock()
                         .and_then(|conn| upsert_skeleton(&conn, &record));
                     match saved {
                         Ok(()) => {
+                            journal::log("skeleton", format!("saved players={players}"));
                             self.clear_failure(live);
                             let _ = self.input.send(Input::SkeletonSaved(game_id));
                         }
-                        Err(error) => self.note_write(live, Err(error)),
+                        Err(error) => {
+                            journal::log("skeleton", format!("failed kind={}", error.kind()));
+                            self.note_write(live, Err(error));
+                        }
                     }
                 }
             }
@@ -555,11 +636,26 @@ impl<S: Source> Supervisor<S> {
                 Ok(Some(account)) => (
                     backfill_missing_filtered(&lcu, &db, &account, &filtered)
                         .await
-                        .map(|_| ()),
+                        .map(|report| {
+                            journal::log(
+                                "backfill",
+                                format!(
+                                    "fetched={} existing={} filtered={} new_players={} failed={}",
+                                    report.fetched,
+                                    report.skipped_existing,
+                                    report.skipped_filtered,
+                                    report.new_players,
+                                    report.failed
+                                ),
+                            );
+                        }),
                     false,
                 ),
                 // Klient nadal bez konta: nic do zrobienia, następna próba przy zmianie fazy.
-                Ok(None) => (Ok(()), true),
+                Ok(None) => {
+                    journal::log("backfill", "account-missing");
+                    (Ok(()), true)
+                }
                 Err(error) => (Err(error), false),
             };
             if missing {
@@ -569,6 +665,7 @@ impl<S: Source> Supervisor<S> {
             // zapisało. Najpierw koniec, dopiero problem: koniec kasuje zgłoszony wcześniej błąd.
             let _ = input.send(Input::BackfillDone);
             if let Err(error) = reported {
+                journal::log("backfill", format!("failed kind={}", error.kind()));
                 let _ = input.send(Input::Problem(error.to_string()));
             }
         }));
@@ -590,7 +687,8 @@ impl<S: Source> Supervisor<S> {
         let epoch = live.phase_epoch;
         let session = match lcu.session().await {
             Ok(session) => session,
-            Err(_) => {
+            Err(error) => {
+                journal::log("session", format!("retry kind={}", error.kind()));
                 Self::retry_later(live);
                 return;
             }
@@ -608,17 +706,31 @@ impl<S: Source> Supervisor<S> {
             .and_then(|conn| get_match(&conn, game_id).ok().flatten())
             .is_some_and(|record| record.stats_fetched);
         if finished && live.machine.current_game() != Some(game_id) {
+            journal::log("session", "retry reason=finished-game");
             Self::retry_later(live);
             return;
         }
         // Klient nie zdążył jeszcze zaktualizować sesji — spróbuj przy następnym tyknięciu.
         if !is_in_game_phase(&session.phase) {
+            journal::log("session", "retry reason=phase-not-in-game");
             Self::retry_later(live);
             return;
         }
         live.session_retries = 0;
 
         if live.names_game != Some(game_id) {
+            // Nowy mecz poznany przez program: jedyny wpis o udanym odczycie sesji tego meczu.
+            let players = session
+                .game_data
+                .team_one
+                .iter()
+                .chain(&session.game_data.team_two)
+                .filter(|player| !player.puuid.is_empty())
+                .count();
+            journal::log(
+                "game",
+                format!("seen phase={} players={players}", session.phase),
+            );
             live.names.clear();
             live.name_misses.clear();
             live.names_game = Some(game_id);
@@ -629,6 +741,7 @@ impl<S: Source> Supervisor<S> {
         let Some(account) = live.account.clone() else {
             // Chwilowa porażka odczytu konta: spróbuj ponownie, bo bez niej nie ma ani szkieletu,
             // ani ekranu „Koniec gry”.
+            journal::log("session", "retry reason=account");
             Self::retry_later(live);
             return;
         };
@@ -685,6 +798,7 @@ impl<S: Source> Supervisor<S> {
         let handle = tokio::spawn(async move {
             let reporter = FailureReporter(input.clone());
             let saved = wait_for_stats_with(&lcu, &db, game_id, &reporter, &delays).await;
+            journal::log("stats", if saved { "saved" } else { "not-available" });
             let done = if saved {
                 Input::FullMatchSaved(game_id)
             } else {
@@ -828,6 +942,26 @@ pub fn found_event(wake: bool, demo: bool) -> Option<&'static str> {
         (true, _) => None,
         (false, true) => Some("show-window"),
         (false, false) => Some("game-found"),
+    }
+}
+
+/// Nazwa widoku do dziennika.
+fn view_name(view: View) -> &'static str {
+    match view {
+        View::Setup => "setup",
+        View::Now => "now",
+        View::Postgame => "postgame",
+        View::History => "history",
+    }
+}
+
+impl ProblemKind {
+    /// Nazwa rodzaju problemu do dziennika.
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Unreachable => "unreachable",
+            Self::Failure => "failure",
+        }
     }
 }
 

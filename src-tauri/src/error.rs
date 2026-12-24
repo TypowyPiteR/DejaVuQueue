@@ -188,6 +188,26 @@ impl AppError {
             Self::Message(msg) => msg.resolve(lang),
         }
     }
+
+    /// Rodzaj błędu do dziennika: krótka nazwa po angielsku, bez szczegółów — te bywałyby
+    /// ścieżką z nazwą konta Windows albo nazwą gracza.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Lcu(LcuError::Unauthorized) => "lcu-unauthorized",
+            Self::Lcu(LcuError::NotFound) => "lcu-not-found",
+            Self::Lcu(LcuError::Transport(_)) => "lcu-transport",
+            Self::Lcu(LcuError::Protocol(_)) => "lcu-protocol",
+            Self::Db(_) => "db",
+            Self::Io(_) => "io",
+            Self::Json(_) => "json",
+            Self::Http(_) => "http",
+            Self::EmptyNote => "empty-note",
+            Self::NotFound(_) => "not-found",
+            Self::InvalidData(_) => "invalid-data",
+            Self::System(_) => "system",
+            Self::Message(_) => "message",
+        }
+    }
 }
 
 impl fmt::Display for AppError {
@@ -249,6 +269,45 @@ mod tests {
         assert!(matches!(db(), Err(AppError::Db(_))));
         assert!(matches!(json(), Err(AppError::Json(_))));
         assert!(matches!(lcu(), Err(AppError::Lcu(LcuError::Unauthorized))));
+    }
+
+    #[test]
+    fn kind_names_the_error_without_its_details() {
+        // Do dziennika: rodzaj błędu po angielsku, bez szczegółów — te mogą nieść ścieżki
+        // z nazwą konta Windows albo nazwy graczy.
+        assert_eq!(
+            AppError::Lcu(LcuError::Unauthorized).kind(),
+            "lcu-unauthorized"
+        );
+        assert_eq!(AppError::Lcu(LcuError::NotFound).kind(), "lcu-not-found");
+        assert_eq!(
+            AppError::Lcu(LcuError::Transport("127.0.0.1:51234".into())).kind(),
+            "lcu-transport"
+        );
+        assert_eq!(
+            AppError::Lcu(LcuError::Protocol("x".into())).kind(),
+            "lcu-protocol"
+        );
+        assert_eq!(AppError::EmptyNote.kind(), "empty-note");
+        assert_eq!(AppError::NotFound("gracz".into()).kind(), "not-found");
+        assert_eq!(
+            AppError::InvalidData("bez puuid".into()).kind(),
+            "invalid-data"
+        );
+        assert_eq!(AppError::System("C:\\Users\\ktos".into()).kind(), "system");
+        assert_eq!(AppError::Message("x".into()).kind(), "message");
+        assert_eq!(
+            AppError::Db(rusqlite::Error::InvalidParameterName("x".into())).kind(),
+            "db"
+        );
+        assert_eq!(
+            AppError::Io(std::io::Error::other("C:\\Users\\ktos")).kind(),
+            "io"
+        );
+        assert_eq!(
+            AppError::Json(serde_json::from_str::<()>("{").unwrap_err()).kind(),
+            "json"
+        );
     }
 
     #[test]

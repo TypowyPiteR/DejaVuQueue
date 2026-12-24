@@ -11,6 +11,7 @@ pub mod demo;
 pub mod error;
 pub mod events;
 pub mod flow;
+pub mod journal;
 pub mod lcu;
 pub mod matches;
 pub mod model;
@@ -112,6 +113,10 @@ pub fn run() {
             if demo {
                 demo::reset(&data_dir)?;
             }
+            // Dziennik zdarzeń [zgłoszenie 9, pkt 13]: fazy, odczyty i błędy bez nazw graczy
+            // i bez poświadczeń — żeby zgłoszenie dało się odtworzyć po fakcie.
+            journal::start(&data_dir);
+            journal::log("app", format!("demo={demo}"));
 
             // Konfiguracja: czy pierwsze uruchomienie zostało już dokończone (ekran z zadania 17).
             let cfg = config::Config::load(&data_dir)?;
@@ -187,6 +192,7 @@ pub fn run() {
                 let autostart = tray::PluginAutostart(handle.clone());
                 if let Err(error) = tray::sync_autostart(&cfg, &autostart) {
                     eprintln!("Autostart: {error}");
+                    journal::log("autostart", format!("failed kind={}", error.kind()));
                 }
             }
 

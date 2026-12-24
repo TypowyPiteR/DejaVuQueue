@@ -66,13 +66,20 @@ In the folder chosen at the first start (by default `dane` next to the program):
 
 - `dejavu-queue.sqlite` — matches, players and notes;
 - `config.json` — settings;
-- `ikony/` — portraits and icons fetched from the League client (a cache).
+- `ikony/` — portraits and icons fetched from the League client (a cache);
+- `dejavu-queue.log` — a small diagnostic log (see below).
 
 The folder can be changed later in the settings (the app moves the data), and everything can be
 saved to one ZIP file and loaded on another computer. Settings → "Delete all data" clears the
 database, the icons and the settings. The folder may be synchronized by a cloud service, but do not
 run the app on two computers at once on the same folder — the database with the notes can get
 corrupted.
+
+The diagnostic log records the app's own steps with times in UTC: when it connected to the League
+client, which game phases it saw, what it saved, what failed. It never contains player names,
+account names, match ids or the client's credentials, it stays out of the ZIP backup, and it is
+capped at 1 MB (the previous file is kept as `dejavu-queue.1.log`). It is there to find out why
+something was missed — the end of a game, for instance — so attach it when reporting such a problem.
 
 ## Interface languages
 

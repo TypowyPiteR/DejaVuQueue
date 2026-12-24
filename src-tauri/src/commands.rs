@@ -479,7 +479,11 @@ fn relocate(db: &Db, dir: &str) -> AppResult<()> {
     let to: PathBuf = Path::new(dir).components().collect();
     config::require_absolute(&to)?;
     let from = config::active_data_dir()?;
-    relocate_in(db, &from, &to, &config::set_data_dir)
+    relocate_in(db, &from, &to, &config::set_data_dir)?;
+    // Dziennik zdarzeń pisze się od teraz do nowego folderu; stary plik zostaje w poprzednim.
+    crate::journal::start(&to);
+    crate::journal::log("data-dir", "changed");
+    Ok(())
 }
 
 /// Przenosi dane z `from` do `to` i przestawia otwarte połączenie na nową bazę; `remember`
@@ -544,6 +548,7 @@ fn start_import(db: &Arc<Db>) {
     tokio::spawn(async move {
         let Some(creds) = find_client() else {
             eprintln!("Import historii: klient League nie jest uruchomiony");
+            crate::journal::log("import", "no-client");
             return;
         };
         let imported = async {
@@ -552,8 +557,22 @@ fn start_import(db: &Arc<Db>) {
             sync::import_history(&source, &db, &account, Some(sync::FIRST_IMPORT), &|_| {}).await
         }
         .await;
-        if let Err(error) = imported {
-            eprintln!("Import historii: {error}");
+        match &imported {
+            Ok(report) => crate::journal::log(
+                "import",
+                format!(
+                    "fetched={} existing={} filtered={} new_players={} failed={}",
+                    report.fetched,
+                    report.skipped_existing,
+                    report.skipped_filtered,
+                    report.new_players,
+                    report.failed
+                ),
+            ),
+            Err(error) => {
+                eprintln!("Import historii: {error}");
+                crate::journal::log("import", format!("failed kind={}", error.kind()));
+            }
         }
     });
 }

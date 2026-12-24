@@ -1121,6 +1121,8 @@ async fn demo_scenario_drives_the_real_supervisor() {
     use dejavu_queue_lib::demo::{Demo, DemoSource, play, seed_history};
     use std::sync::atomic::Ordering;
 
+    // Dziennik na czas testu: proces testów integracyjnych ma własny, w folderze tymczasowym.
+    let journal_dir = journal_dir();
     let scenario = Demo::launch();
     let db = Arc::new(open_in_memory().unwrap());
     assert!(seed_history(&db, 5).unwrap() >= 20);
@@ -1300,7 +1302,43 @@ async fn demo_scenario_drives_the_real_supervisor() {
                 .as_u64()
                 .is_some_and(|count| count > 1))
     );
+
+    // Dziennik zdarzeń (zgłoszenie 9, pkt 13): po całym cyklu odtwarza jego przebieg — połączenie
+    // ze strumieniem zdarzeń, fazy, szkielet, statystyki — i nie zawiera żadnej nazwy gracza
+    // ani identyfikatora konta.
+    dejavu_queue_lib::journal::settle();
+    let text =
+        std::fs::read_to_string(journal_dir.path().join(dejavu_queue_lib::journal::LOG_FILE))
+            .expect("plik dziennika");
+    for expected in [
+        " start version=",
+        "client connected stream=events",
+        "phase ChampSelect source=event",
+        "phase EndOfGame source=event",
+        "client gone",
+        "skeleton saved players=10",
+        "stats saved",
+        "game found wake=false",
+        "view postgame",
+        "problem set kind=unreachable",
+        "problem cleared",
+    ] {
+        assert!(
+            text.contains(expected),
+            "brak w dzienniku: {expected}\n{text}"
+        );
+    }
+    for name in ["YourNick", "Fang", "demo-1", "dejavu-queue.sqlite"] {
+        assert!(!text.contains(name), "w dzienniku jest {name}:\n{text}");
+    }
     task.abort();
+}
+
+/// Katalog dziennika na czas testu, który go sprawdza.
+fn journal_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    dejavu_queue_lib::journal::start(dir.path());
+    dir
 }
 
 /// Zgłoszenie 9, pkt 2: mecz poza zakresem [D17] (tu narzędzie treningowe) niczego nie zapisuje,
