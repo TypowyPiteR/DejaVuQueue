@@ -830,6 +830,23 @@ pub async fn play(
         pause(4).await;
         demo.set_phase("Lobby");
         pause(3).await;
+
+        // Koniec meczu, którego program nie widział [zgłoszenie 9, pkt 13]: klient znika na czas
+        // całej gry (restart, awaria) i wraca dopiero na ekranie po meczu. Program czyta wtedy
+        // fazę i sesję — mecz, który nigdy nie był bieżący, dostaje ekran „Koniec gry” ze statystykami.
+        demo.set_running(false);
+        pause(3).await;
+        let unseen = plan_game(&mut rng, 2000 + index);
+        demo.start_game(&unseen);
+        pause(2).await;
+        demo.set_phase("InProgress");
+        pause(3).await;
+        demo.set_phase("EndOfGame");
+        demo.publish_full_match(&unseen);
+        demo.set_running(true);
+        pause(14).await;
+        demo.set_phase("Lobby");
+        pause(4).await;
     }
 }
 

@@ -27,7 +27,7 @@ use crate::sync::{Filtered, account_of, backfill_missing_filtered};
 use super::now::build_now;
 use super::postgame::build_postgame;
 use super::source::{EventFeed, LiveSource, Source};
-use super::state::{Effect, Input, Machine, View, is_in_game_phase, is_live_game_phase};
+use super::state::{Effect, Input, Machine, View, is_end_phase, is_in_game_phase};
 
 /// Wysyła zdarzenie do interfejsu; `payload` to JSON.
 pub trait Emitter {
@@ -452,7 +452,7 @@ impl<S: Source> Supervisor<S> {
                         } else if live
                             .machine
                             .phase()
-                            .is_some_and(is_live_game_phase)
+                            .is_some_and(is_in_game_phase)
                             && live.machine.current_game().is_none()
                             && live.machine.outside().is_none()
                         {
@@ -623,13 +623,17 @@ impl<S: Source> Supervisor<S> {
             Effect::SaveSkeleton(game_id) => {
                 if let Some(record) = live.skeletons.remove(&game_id) {
                     let players = record.players.len();
-                    let saved = self
-                        .db
-                        .lock()
-                        .and_then(|conn| upsert_skeleton(&conn, &record));
+                    let saved = save_skeleton(&self.db, &record);
                     match saved {
-                        Ok(()) => {
-                            journal::log("skeleton", format!("saved players={players}"));
+                        Ok(kept) => {
+                            journal::log(
+                                "skeleton",
+                                if kept {
+                                    "kept-full-match".to_string()
+                                } else {
+                                    format!("saved players={players}")
+                                },
+                            );
                             self.clear_failure(live);
                             let _ = self.input.send(Input::SkeletonSaved(game_id));
                         }
@@ -761,13 +765,16 @@ impl<S: Source> Supervisor<S> {
         let game_id = session.game_data.game_id;
 
         // Stare lobby może wskazywać poprzedni mecz — jeśli ma już statystyki, to nie jest nowy mecz.
+        // Wyjątek [zgłoszenie 9, pkt 13]: klient właśnie skończył grę, której program nie widział —
+        // ten mecz dostaje ekran „Koniec gry”, także gdy baza ma go już ze statystykami.
+        let after_end = live.machine.wants_ended_game();
         let finished = self
             .db
             .lock()
             .ok()
             .and_then(|conn| get_match(&conn, game_id).ok().flatten())
             .is_some_and(|record| record.stats_fetched);
-        if finished && live.machine.current_game() != Some(game_id) {
+        if finished && live.machine.current_game() != Some(game_id) && !after_end {
             journal::log("session", "retry reason=finished-game");
             Self::retry_later(live);
             return;
@@ -775,6 +782,21 @@ impl<S: Source> Supervisor<S> {
         // Klient nie zdążył jeszcze zaktualizować sesji — spróbuj przy następnym tyknięciu.
         if !is_in_game_phase(&session.phase) {
             journal::log("session", "retry reason=phase-not-in-game");
+            Self::retry_later(live);
+            return;
+        }
+        // Sesja mówi jeszcze o końcu poprzedniej gry, a klient rozpoczął już następną: przestarzały
+        // odczyt niczego nie adoptuje — następny przy tyknięciu. Mecz bieżący może natomiast mieć
+        // sesję wyprzedzającą zmianę fazy: wtedy to jego koniec.
+        let live_phase = live
+            .machine
+            .phase()
+            .is_some_and(|phase| is_in_game_phase(phase) && !is_end_phase(phase));
+        if live_phase
+            && live.machine.current_game() != Some(game_id)
+            && is_end_phase(&session.phase)
+        {
+            journal::log("session", "retry reason=ended-session-in-new-game");
             Self::retry_later(live);
             return;
         }
@@ -791,7 +813,11 @@ impl<S: Source> Supervisor<S> {
                 .count();
             journal::log(
                 "game",
-                format!("seen phase={} players={players}", session.phase),
+                format!(
+                    "seen phase={} players={players} after-end={}",
+                    session.phase,
+                    after_end && is_end_phase(&session.phase)
+                ),
             );
             live.names.clear();
             live.name_misses.clear();
@@ -831,10 +857,7 @@ impl<S: Source> Supervisor<S> {
             if live.machine.current_game() == Some(record.game_id) {
                 // Mecz, który już znamy (np. wybierane postacie): zapis od razu, bo ekran
                 // „Teraz” buduje się z bazy. Nowy mecz czeka na efekt `SaveSkeleton` automatu.
-                let saved = self
-                    .db
-                    .lock()
-                    .and_then(|conn| upsert_skeleton(&conn, &record));
+                let saved = save_skeleton(&self.db, &record).map(|_| ());
                 self.note_write(live, saved);
             } else {
                 live.skeletons.insert(record.game_id, record);
@@ -947,6 +970,18 @@ pub async fn wait_for_stats_with<S: Source>(
         };
     }
     false
+}
+
+/// Zapisuje szkielet meczu, chyba że baza ma już ten mecz ze statystykami — wtedy zostawia go
+/// w spokoju i podaje `true`. Szkielet niczego by nie dodał, a mógłby dopisać graczy, których
+/// pełny mecz nie ma, albo przestawić drużyny (mecz skończony, zanim program go zobaczył
+/// [zgłoszenie 9, pkt 13], albo uzupełniony w tle).
+fn save_skeleton(db: &Db, record: &MatchRecord) -> AppResult<bool> {
+    let conn = db.lock()?;
+    if get_match(&conn, record.game_id)?.is_some_and(|saved| saved.stats_fetched) {
+        return Ok(true);
+    }
+    upsert_skeleton(&conn, record).map(|_| false)
 }
 
 /// Jak [`wait_for_stats_with`] z odstępami produkcyjnymi: 5, 10, 20, 40, 60, 60, … s do 10 minut.

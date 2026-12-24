@@ -201,12 +201,29 @@ async fn start_on(mock: MockLcu, websocket: bool) -> Harness {
 
 /// Jak [`start_on`], z własnymi odstępami pętli.
 async fn start_timing(mock: MockLcu, websocket: bool, timing: Timing) -> Harness {
-    mock.set_phase("Lobby").await;
+    start_timing_at(mock, websocket, timing, "Lobby").await
+}
+
+/// Jak [`start_timing`], z fazą, którą klient ma w chwili połączenia (bez ogłoszenia w gnieździe).
+async fn start_timing_at(mock: MockLcu, websocket: bool, timing: Timing, phase: &str) -> Harness {
+    prepare_start(mock, websocket, timing, phase, |_| {}).await
+}
+
+/// Jak [`start_timing_at`], z dostępem do bazy, zanim ruszy supervisor (np. mecz zapisany wcześniej).
+async fn prepare_start(
+    mock: MockLcu,
+    websocket: bool,
+    timing: Timing,
+    phase: &str,
+    prepare: impl FnOnce(&Db),
+) -> Harness {
+    mock.set_phase_quiet(phase).await;
     let creds = Arc::new(Mutex::new(Some(Credentials {
         port: mock.port,
         token: mock.token.clone(),
     })));
     let db = Arc::new(open_in_memory().unwrap());
+    prepare(&db);
     let events = Collector::default();
     let wake = Arc::new(AtomicBool::new(false));
     let supervisor = Supervisor::new(db.clone(), Arc::new(events.clone()))
@@ -1311,6 +1328,21 @@ async fn demo_scenario_drives_the_real_supervisor() {
                 .is_some_and(|count| count > 1))
     );
 
+    // Koniec meczu, którego program nie widział [zgłoszenie 9, pkt 13]: klient znika na czas całej
+    // gry i wraca dopiero na ekranie po meczu. Mecz, który nigdy nie był bieżący, dostaje ekran
+    // „Koniec gry” i statystyki.
+    let late = events
+        .wait("app-state", 0, |state| {
+            state["view"] == "postgame"
+                && state["gameId"].as_i64().is_some_and(|seen| seen != game_id)
+        })
+        .await;
+    let late_id = late["gameId"].as_i64().unwrap();
+    assert_eq!(late["phase"], json!("EndOfGame"));
+    assert_eq!(late["clientConnected"], json!(true));
+    let record = wait_saved(&db, late_id, |record| record.stats_fetched).await;
+    assert_eq!(record.players.len(), 10);
+
     // Dziennik zdarzeń (zgłoszenie 9, pkt 13): po całym cyklu odtwarza jego przebieg — połączenie
     // ze strumieniem zdarzeń, fazy, szkielet, statystyki — i nie zawiera żadnej nazwy gracza
     // ani identyfikatora konta.
@@ -1577,5 +1609,102 @@ async fn session_reads_come_back_slowly_while_a_game_is_not_current() {
         .first("now", |now| now["gameId"] == json!(NEW_GAME))
         .await;
     assert_eq!(now["gameId"], json!(NEW_GAME));
+    harness.task.abort();
+}
+
+/// Zgłoszenie 9, pkt 13: program łączy się z klientem, gdy ten już pokazuje ekran po meczu —
+/// mecz nigdy nie był bieżący (odczyty sesji w trakcie gry się nie udały, klient był
+/// restartowany). Sesja z tej fazy mówi, który mecz się skończył: dostaje ekran „Koniec gry”
+/// i statystyki, a sygnału „znaleziono grę” nie ma — gra już się skończyła.
+#[tokio::test]
+async fn a_game_that_ended_before_the_app_noticed_gets_its_end_of_game_screen() {
+    let mut routes = base_routes();
+    routes.push((FULL_MATCH_PATH.to_string(), full_match_for(NEW_GAME)));
+    let mock = MockLcu::start(routes).await;
+    mock.set(SESSION_PATH, new_game_session("EndOfGame")).await;
+    let harness = start_timing_at(mock, true, timing(), "EndOfGame").await;
+
+    let state = harness
+        .events
+        .first("app-state", |state| {
+            state["view"] == "postgame" && state["gameId"] == json!(NEW_GAME)
+        })
+        .await;
+    assert_eq!(state["phase"], json!("EndOfGame"));
+    let postgame = harness
+        .events
+        .first("postgame", |view| {
+            view["gameId"] == json!(NEW_GAME) && !view["me"]["kills"].is_null()
+        })
+        .await;
+    assert_eq!(postgame["players"].as_array().unwrap().len(), 9);
+    assert_eq!(harness.events.count("game-found"), 0);
+    assert_eq!(harness.events.count("show-window"), 0);
+    harness.task.abort();
+}
+
+/// Mecz zakończony, który baza już ma ze statystykami (uzupełnienie braków przy połączeniu
+/// wyprzedziło odczyt sesji), też dostaje ekran „Koniec gry”: dla użytkownika to ta sama sytuacja.
+#[tokio::test]
+async fn an_ended_game_already_saved_with_stats_is_still_shown() {
+    use dejavu_queue_lib::lcu::raw::FullMatch;
+
+    let mock = MockLcu::start(base_routes()).await;
+    mock.set(SESSION_PATH, new_game_session("EndOfGame")).await;
+    let full: FullMatch = serde_json::from_slice(&full_match_for(NEW_GAME)).unwrap();
+    let harness = prepare_start(mock, true, timing(), "EndOfGame", |db| {
+        dejavu_queue_lib::matches::save_full_match(db, NEW_GAME, &full, ME, "").unwrap();
+    })
+    .await;
+
+    let postgame = harness
+        .events
+        .first("postgame", |view| {
+            view["gameId"] == json!(NEW_GAME) && !view["me"]["kills"].is_null()
+        })
+        .await;
+    assert_eq!(postgame["players"].as_array().unwrap().len(), 9);
+    assert_eq!(harness.events.count("game-found"), 0);
+    harness.task.abort();
+}
+
+/// Sesja klienta może jeszcze mówić o końcu poprzedniej gry, gdy rozpoczął się nowy wybór
+/// postaci: taki odczyt jest przestarzały i niczego nie adoptuje — czekamy na właściwą sesję.
+#[tokio::test]
+async fn a_stale_end_of_game_session_in_a_new_game_adopts_nothing() {
+    let harness = start(true).await;
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("EndOfGame"))
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    assert_eq!(
+        harness.events.count("postgame"),
+        0,
+        "ekran „Koniec gry” starej gry"
+    );
+    assert_eq!(harness.events.count("game-found"), 0);
+    assert!(
+        harness
+            .events
+            .matching("app-state", &|state| state["view"] == "postgame")
+            .is_empty()
+    );
+
+    // Sesja nadgania klienta: karty nowego meczu.
+    let mut session: Value = serde_json::from_slice(&new_game_session("ChampSelect")).unwrap();
+    session["gameData"]["gameId"] = json!(NEW_GAME + 1);
+    harness
+        .mock
+        .set(SESSION_PATH, serde_json::to_vec(&session).unwrap())
+        .await;
+    let now = harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME + 1))
+        .await;
+    assert_eq!(now["gameId"], json!(NEW_GAME + 1));
+    assert_eq!(harness.events.count("postgame"), 0);
     harness.task.abort();
 }
