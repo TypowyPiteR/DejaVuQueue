@@ -5,7 +5,7 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
@@ -94,10 +94,14 @@ pub struct EventStream {
     socket: Option<Socket>,
     failures: u32,
     backoff: Duration,
+    /// Kiedy ostatnio klient przysłał jakąkolwiek wiadomość — miara ciszy dla supervisora.
+    last_message: Instant,
 }
 
 enum Received {
     Text(String),
+    /// Wiadomość innego typu (np. odpowiedź na ping): dowodzi, że połączenie żyje, ale nic nie niesie.
+    Skipped,
     Closed,
 }
 
@@ -114,7 +118,14 @@ impl EventStream {
             socket: Some(socket),
             failures: 0,
             backoff: policy.initial,
+            last_message: Instant::now(),
         })
+    }
+
+    /// Jak dawno klient nie przysłał żadnej wiadomości. Odczyt tego, co przyszło, liczy się
+    /// od nowa — także wiadomości innego typu niż zmiana fazy.
+    pub fn silent_for(&self) -> Duration {
+        self.last_message.elapsed()
     }
 
     /// Czeka na następną zmianę fazy gry; zdarzenia innych typów są pomijane.
@@ -126,7 +137,7 @@ impl EventStream {
                     event @ LcuEvent::PhaseChanged(_) => return Some(event),
                     LcuEvent::Other => {}
                 },
-                Received::Closed => {}
+                Received::Skipped | Received::Closed => {}
             }
         }
     }
@@ -141,18 +152,22 @@ impl EventStream {
                 continue;
             };
             match socket.next().await {
-                Some(Ok(Message::Text(text))) => {
-                    // Dopiero dane od klienta dowodzą, że połączenie działa: wtedy licznik prób
-                    // startuje od nowa.
-                    self.failures = 0;
-                    self.backoff = self.policy.initial;
-                    return Some(Received::Text(text.to_string()));
-                }
+                // Pożegnanie, zerwanie i koniec strumienia: to połączenie jest martwe.
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
                     self.socket = None;
                     return Some(Received::Closed);
                 }
-                Some(Ok(_)) => {}
+                Some(Ok(message)) => {
+                    // Dopiero dane od klienta dowodzą, że połączenie działa: wtedy licznik prób
+                    // i cisza startują od nowa.
+                    self.failures = 0;
+                    self.backoff = self.policy.initial;
+                    self.last_message = Instant::now();
+                    return Some(match message {
+                        Message::Text(text) => Received::Text(text.to_string()),
+                        _ => Received::Skipped,
+                    });
+                }
             }
         }
     }
@@ -164,6 +179,7 @@ impl EventStream {
         sleep(self.backoff).await;
         if let Ok(socket) = open(&self.creds).await {
             self.socket = Some(socket);
+            self.last_message = Instant::now();
         }
         self.backoff = self.backoff.saturating_mul(2).min(self.policy.max);
     }

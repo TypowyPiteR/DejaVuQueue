@@ -3,6 +3,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::time::Duration;
 
 use crate::error::AppResult;
 use crate::lcu::finder::Credentials;
@@ -15,11 +16,20 @@ use crate::lcu::ws::{EventStream, LcuEvent, ReconnectPolicy, WS_PHASE_EVENTS};
 /// Strumień zmian fazy gry; `None`, gdy strumień się skończył.
 pub trait EventFeed: Send {
     fn next_event(&mut self) -> Pin<Box<dyn Future<Output = Option<LcuEvent>> + Send + '_>>;
+
+    /// Jak dawno źródło nie dostało żadnej wiadomości od klienta; `None`, gdy źródło tego nie wie.
+    fn silent_for(&self) -> Option<Duration> {
+        None
+    }
 }
 
 impl EventFeed for EventStream {
     fn next_event(&mut self) -> Pin<Box<dyn Future<Output = Option<LcuEvent>> + Send + '_>> {
         Box::pin(EventStream::next(self))
+    }
+
+    fn silent_for(&self) -> Option<Duration> {
+        Some(EventStream::silent_for(self))
     }
 }
 

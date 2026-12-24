@@ -34,6 +34,11 @@ pub fn is_in_game_phase(phase: &str) -> bool {
     IN_GAME_PHASES.contains(&phase)
 }
 
+/// Czy w tej fazie mecz jeszcze trwa — nie skończył się (wybór postaci, ekran ładowania, gra).
+pub fn is_live_game_phase(phase: &str) -> bool {
+    matches!(phase, "ChampSelect" | "GameStart" | "InProgress")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum View {
@@ -498,6 +503,24 @@ mod tests {
                 team_two: Vec::new(),
             },
         }))
+    }
+
+    #[test]
+    fn live_game_phases_are_the_ones_before_the_game_ends() {
+        // Fazy, w których mecz jeszcze trwa: tylko w nich odczyty sesji wracają wolnym tempem,
+        // gdy mecz nie jest bieżący (po meczu czekają na kolejną zmianę fazy).
+        for phase in ["ChampSelect", "GameStart", "InProgress"] {
+            assert!(is_live_game_phase(phase), "{phase}");
+        }
+        for phase in [
+            "WaitingForStats",
+            "EndOfGame",
+            "Lobby",
+            "None",
+            "Matchmaking",
+        ] {
+            assert!(!is_live_game_phase(phase), "{phase}");
+        }
     }
 
     #[test]

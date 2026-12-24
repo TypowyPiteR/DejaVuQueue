@@ -27,7 +27,7 @@ use crate::sync::{Filtered, account_of, backfill_missing_filtered};
 use super::now::build_now;
 use super::postgame::build_postgame;
 use super::source::{EventFeed, LiveSource, Source};
-use super::state::{Effect, Input, Machine, View, is_in_game_phase};
+use super::state::{Effect, Input, Machine, View, is_in_game_phase, is_live_game_phase};
 
 /// Wysyła zdarzenie do interfejsu; `payload` to JSON.
 pub trait Emitter {
@@ -47,6 +47,8 @@ pub struct Timing {
     pub account_wait: Duration,
     /// Polityka ponownych połączeń gniazda zdarzeń.
     pub reconnect: ReconnectPolicy,
+    /// Co jaki czas faza jest sprawdzana żądaniem także przy ruchliwym gnieździe zdarzeń.
+    pub phase_check: Duration,
 }
 
 impl Default for Timing {
@@ -62,6 +64,7 @@ impl Default for Timing {
             stats_delays,
             account_wait: Duration::from_secs(5),
             reconnect: ReconnectPolicy::default(),
+            phase_check: Duration::from_secs(30),
         }
     }
 }
@@ -73,7 +76,12 @@ pub const ACCOUNT_RETRIES: u8 = 12;
 
 /// Ile razy z rzędu odczyt sesji może zostać powtórzony, zanim aplikacja przestanie pytać
 /// (klient nie zdążył zaktualizować sesji albo chwilowo nie odpowiada).
-const SESSION_RETRIES: u8 = 6;
+pub const SESSION_RETRIES: u8 = 6;
+
+/// Co ile tyknięć odczyt sesji wraca wolnym tempem, gdy szybkie próby się skończyły, a faza gry
+/// trwa bez meczu bieżącego [zgłoszenie 9, pkt 13]: jedno żądanie na dwa tyknięcia, nigdy bez końca
+/// w jednym rytmie — kończy je zmiana fazy albo mecz bieżący.
+pub const SLOW_SESSION_EVERY: u8 = 2;
 
 /// Kanał, którym komendy interfejsu podają automatu wejścia (np. otwarcie „Historia”).
 pub type InputSender = UnboundedSender<Input>;
@@ -146,6 +154,15 @@ struct Live<S> {
     /// Ile tyknięć z rzędu proces klienta istnieje, a połączenie się nie udaje (dziennik nie
     /// zapisuje tego samego co tyknięcie).
     unreachable_ticks: u8,
+    /// Ostatnia faza odczytana żądaniem (nie zdarzeniem): kolejny odczyt trafia do automatu
+    /// tylko przy zmianie.
+    polled_phase: Option<String>,
+    /// Kiedy faza była ostatnio sprawdzona żądaniem.
+    last_phase_check: Option<Instant>,
+    /// Tyknięcia od ostatniego odczytu sesji w wolnym tempie (patrz [`SLOW_SESSION_EVERY`]).
+    slow_ticks: u8,
+    /// Czy gniazdo zdarzeń milczyło przy ostatnim tyknięciu (do wpisu w dzienniku o zmianie).
+    stream_silent: bool,
 }
 
 struct StatsTask {
@@ -178,6 +195,10 @@ impl<S> Live<S> {
             problem: None,
             connected_at: None,
             unreachable_ticks: 0,
+            polled_phase: None,
+            last_phase_check: None,
+            slow_ticks: 0,
+            stream_silent: false,
         }
     }
 
@@ -329,6 +350,7 @@ impl<S: Source> Supervisor<S> {
             live.lcu = Some(source.clone());
             live.account = None;
             live.connected_at = Some(Instant::now());
+            live.polled_phase = phase.as_ref().ok().cloned();
             journal::log(
                 "client",
                 format!(
@@ -373,22 +395,44 @@ impl<S: Source> Supervisor<S> {
                             ended = "credentials-changed";
                             break;
                         }
-                        if polling {
+                        // Faza jest sprawdzana najwyżej jednym żądaniem na tyknięcie [zgłoszenie 9,
+                        // pkt 13]: bez gniazda — co tyknięcie; z gniazdem — gdy milczało przez całe
+                        // tyknięcie (klient przestał wysyłać zdarzenia) albo gdy od ostatniego
+                        // sprawdzania minęło `phase_check` (zmienił się format zdarzeń w kliencie).
+                        // Gniazdo, które milczy przez całe tyknięcie, nie dowodzi, że klient żyje;
+                        // zmiana tego stanu trafia do dziennika.
+                        let quiet_socket = events.as_ref().is_some_and(|feed| {
+                            feed.silent_for()
+                                .is_some_and(|silence| silence >= self.timing.tick)
+                        });
+                        if quiet_socket != live.stream_silent {
+                            live.stream_silent = quiet_socket;
+                            journal::log(
+                                "stream",
+                                if quiet_socket { "silent" } else { "active" },
+                            );
+                        }
+                        let silent = polling || quiet_socket;
+                        let checked_lately = live
+                            .last_phase_check
+                            .is_some_and(|at| at.elapsed() < self.timing.phase_check);
+                        if silent || !checked_lately {
+                            live.last_phase_check = Some(Instant::now());
                             match source.phase().await {
                                 Ok(phase) => {
-                                    let before = live.machine.phase().map(str::to_string);
-                                    self.apply(&mut live, Input::Phase(phase)).await;
-                                    // Jak przy połączeniu: stan fazy gry wysyła supervisor,
-                                    // zmianę fazy spoczynku — sam automat.
-                                    if live.machine.phase() != before.as_deref() {
-                                        journal::log(
-                                            "phase",
-                                            format!(
-                                                "{} source=poll",
-                                                live.machine.phase().unwrap_or_default()
-                                            ),
-                                        );
-                                        if live.machine.phase().is_some_and(is_in_game_phase) {
+                                    // Odczytana faza trafia do automatu tylko przy zmianie — inaczej
+                                    // przez cały mecz sesja byłaby czytana co tyknięcie.
+                                    let changed = live.polled_phase.as_deref() != Some(phase.as_str());
+                                    live.polled_phase = Some(phase.clone());
+                                    if changed && live.machine.phase() != Some(phase.as_str()) {
+                                        journal::log("phase", format!("{phase} source=poll"));
+                                        let before = live.machine.phase().map(str::to_string);
+                                        self.apply(&mut live, Input::Phase(phase)).await;
+                                        // Jak przy połączeniu: stan fazy gry wysyła supervisor,
+                                        // zmianę fazy spoczynku — sam automat.
+                                        if live.machine.phase() != before.as_deref()
+                                            && live.machine.phase().is_some_and(is_in_game_phase)
+                                        {
                                             self.emit_state(&live);
                                         }
                                     }
@@ -402,8 +446,26 @@ impl<S: Source> Supervisor<S> {
                         }
                         if live.pending_session {
                             live.pending_session = false;
+                            live.slow_ticks = 0;
                             live.last_session_load = Some(Instant::now());
                             self.load_session(&mut live).await;
+                        } else if live
+                            .machine
+                            .phase()
+                            .is_some_and(is_live_game_phase)
+                            && live.machine.current_game().is_none()
+                            && live.machine.outside().is_none()
+                        {
+                            // Po wyczerpaniu szybkich prób odczyt sesji wraca wolnym tempem, dopóki
+                            // trwa faza gry, a mecz nie jest bieżący [zgłoszenie 9, pkt 13].
+                            live.slow_ticks += 1;
+                            if live.slow_ticks >= SLOW_SESSION_EVERY {
+                                live.slow_ticks = 0;
+                                live.last_session_load = Some(Instant::now());
+                                self.load_session(&mut live).await;
+                            }
+                        } else {
+                            live.slow_ticks = 0;
                         }
                     }
                 }

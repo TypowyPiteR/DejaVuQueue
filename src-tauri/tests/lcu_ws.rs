@@ -85,6 +85,35 @@ async fn wrong_token_is_unauthorized_at_handshake() {
 }
 
 #[tokio::test]
+async fn the_stream_tells_how_long_the_client_has_been_silent() {
+    use std::time::Instant;
+
+    let mock = MockLcu::start(vec![]).await;
+    let mut stream = connect(&creds(&mock)).await.expect("połączenie");
+    mock.wait_for_socket().await;
+
+    // Klient nic nie wysyła: cisza liczy się od połączenia.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(stream.silent_for() >= Duration::from_millis(140));
+
+    // Każda wiadomość klienta — także zdarzenie innego typu — przerywa ciszę, gdy tylko strumień
+    // ją przeczyta; samego zdarzenia strumień nie podaje.
+    mock.send(r#"{"uri":"/lol-chat/v1/friends","eventType":"Update","data":[]}"#)
+        .await;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(5)) => {}
+            event = stream.next() => panic!("zdarzenie innego typu nie może wyjść ze strumienia: {event:?}"),
+        }
+        if stream.silent_for() < Duration::from_millis(50) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "cisza nie liczy się od nowa");
+    }
+}
+
+#[tokio::test]
 async fn vanished_client_ends_the_stream() {
     let port = free_port().await;
     let mock = MockLcu::start_on(port, vec![]).await;

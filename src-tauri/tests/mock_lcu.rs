@@ -111,12 +111,25 @@ impl MockLcu {
     /// Zmienia fazę gry: podmienia odpowiedź `/lol-gameflow/v1/gameflow-phase`
     /// i — jak prawdziwy klient — ogłasza zmianę przez WebSocket.
     pub async fn set_phase(&self, phase: &str) {
-        self.set("/lol-gameflow/v1/gameflow-phase", format!("\"{phase}\""))
-            .await;
+        self.set_phase_quiet(phase).await;
         self.send(&format!(
             r#"{{"uri":"/lol-gameflow/v1/gameflow-phase","eventType":"Update","data":"{phase}"}}"#
         ))
         .await;
+    }
+
+    /// Zmienia tylko odpowiedź o fazę, bez zdarzenia w gnieździe — jak klient, który zmienił fazę,
+    /// a jego strumień zdarzeń milczy albo zgubił wiadomość.
+    pub async fn set_phase_quiet(&self, phase: &str) {
+        self.set("/lol-gameflow/v1/gameflow-phase", format!("\"{phase}\""))
+            .await;
+    }
+
+    /// Uchwyt do wysyłania wiadomości do gniazd — do zadań w tle testu.
+    pub fn sender(&self) -> MockSender {
+        MockSender {
+            sockets: Arc::clone(&self.sockets),
+        }
     }
 
     /// Liczba żądań, których cel zaczyna się od `prefix`.
@@ -165,6 +178,21 @@ impl MockLcu {
             let _ = sink.lock().await.send(Message::Close(None)).await;
         }
         self.stop.send_replace(true);
+    }
+}
+
+/// Wysyła wiadomości tekstowe do wszystkich podłączonych gniazd serwera-atrapy.
+#[derive(Clone)]
+pub struct MockSender {
+    sockets: Arc<Mutex<Vec<WsSink>>>,
+}
+
+impl MockSender {
+    pub async fn send(&self, text: &str) {
+        let sinks = self.sockets.lock().expect("gniazda").clone();
+        for sink in sinks {
+            let _ = sink.lock().await.send(Message::Text(text.into())).await;
+        }
     }
 }
 

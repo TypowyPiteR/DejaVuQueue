@@ -12,7 +12,7 @@ use dejavu_queue_lib::db::matches::{get_match, has_match};
 use dejavu_queue_lib::db::{Db, open_in_memory};
 use dejavu_queue_lib::flow::state::Input;
 use dejavu_queue_lib::flow::supervisor::{
-    ACCOUNT_RETRIES, Emitter, InputSender, Supervisor, Timing,
+    ACCOUNT_RETRIES, Emitter, InputSender, SESSION_RETRIES, Supervisor, Timing,
 };
 use dejavu_queue_lib::lcu::finder::Credentials;
 use dejavu_queue_lib::lcu::ws::ReconnectPolicy;
@@ -176,6 +176,9 @@ fn timing() -> Timing {
             max: Duration::from_millis(20),
             max_failures: 2,
         },
+        // Okresowe sprawdzanie fazy przy ruchliwym gnieździe: w testach nigdy (sprawdza go
+        // osobny test z krótkim odstępem).
+        phase_check: Duration::from_secs(3600),
     }
 }
 
@@ -193,6 +196,11 @@ async fn start_with(websocket: bool, extra: Vec<(String, Vec<u8>)>) -> Harness {
 
 /// Łączy supervisor z już uruchomionym klientem-atrapą i czeka na połączenie.
 async fn start_on(mock: MockLcu, websocket: bool) -> Harness {
+    start_timing(mock, websocket, timing()).await
+}
+
+/// Jak [`start_on`], z własnymi odstępami pętli.
+async fn start_timing(mock: MockLcu, websocket: bool, timing: Timing) -> Harness {
     mock.set_phase("Lobby").await;
     let creds = Arc::new(Mutex::new(Some(Credentials {
         port: mock.port,
@@ -202,7 +210,7 @@ async fn start_on(mock: MockLcu, websocket: bool) -> Harness {
     let events = Collector::default();
     let wake = Arc::new(AtomicBool::new(false));
     let supervisor = Supervisor::new(db.clone(), Arc::new(events.clone()))
-        .with_timing(timing())
+        .with_timing(timing)
         .with_websocket(websocket)
         .with_wake_on_game(wake.clone());
     let source = creds.clone();
@@ -1386,5 +1394,188 @@ async fn a_training_game_is_not_saved_and_is_named_in_the_state() {
             state["phase"] == json!("Lobby") && state["outside"].is_null()
         })
         .await;
+    harness.task.abort();
+}
+
+/// Zdarzenie klienta innego typu niż zmiana fazy — takie strumień pomija.
+const UNRELATED_EVENT: &str = r#"{"uri":"/lol-chat/v1/friends","eventType":"Update","data":[]}"#;
+
+/// Zgłoszenie 9, pkt 13: program działał od początku do końca meczu, a końca gry nie zauważył.
+/// Gniazdo zdarzeń może zamilczeć albo zgubić wiadomość: faza sprawdzana najwyżej jednym żądaniem
+/// na tyknięcie musi to nadrobić.
+#[tokio::test]
+async fn a_silent_event_stream_cannot_hide_the_end_of_a_game() {
+    let harness = start(true).await;
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+    harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("InProgress"))
+        .await;
+    harness.mock.set_phase("InProgress").await;
+
+    // Klient kończy grę, ale zdarzenie o zmianie fazy nie dochodzi: zmienia się tylko odpowiedź
+    // na pytanie o fazę. Pełny mecz jest już dostępny.
+    harness.mock.set_phase_quiet("EndOfGame").await;
+    harness
+        .mock
+        .set(FULL_MATCH_PATH, full_match_for(NEW_GAME))
+        .await;
+
+    harness
+        .events
+        .first("app-state", |state| state["view"] == "postgame")
+        .await;
+    let record = wait_saved(&harness.db, NEW_GAME, |record| record.stats_fetched).await;
+    assert_eq!(record.players.len(), 10);
+    harness.task.abort();
+}
+
+/// Budżet żądań: z gniazdem fazę sprawdza najwyżej jedno żądanie na tyknięcie — także wtedy, gdy
+/// gniazdo milczy i sprawdzanie trwa co tyknięcie przez cały mecz.
+#[tokio::test]
+async fn phase_checks_take_at_most_one_request_per_tick() {
+    let harness = start(true).await;
+    let ticks: u32 = 25;
+    let first = harness.mock.hit_count(PHASE_PATH);
+    tokio::time::sleep(timing().tick * ticks).await;
+    let checks = harness.mock.hit_count(PHASE_PATH) - first;
+
+    assert!(
+        checks >= ticks as usize / 2,
+        "gniazdo milczy, więc faza jest sprawdzana co tyknięcie: {checks}"
+    );
+    assert!(
+        checks <= ticks as usize + 2,
+        "więcej niż jedno żądanie o fazę na tyknięcie: {checks}"
+    );
+    harness.task.abort();
+}
+
+/// Ruchliwe gniazdo nie jest odpytywane co tyknięcie, ale co `phase_check` faza jest sprawdzana
+/// mimo ruchu: gdyby klient przestał wysyłać zdarzenia fazy albo zmienił ich format, zmiana fazy
+/// i tak zostanie zauważona.
+#[tokio::test]
+async fn a_busy_event_stream_is_checked_now_and_then() {
+    let mut timing = timing();
+    timing.phase_check = Duration::from_millis(120);
+    let harness = start_timing(MockLcu::start(base_routes()).await, true, timing.clone()).await;
+    // Przez cały test co 10 ms przychodzi zdarzenie innego typu — gniazdo nigdy nie milczy.
+    let sender = harness.mock.sender();
+    let chatter = tokio::spawn(async move {
+        loop {
+            sender.send(UNRELATED_EVENT).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    // Pierwsze tyknięcie po połączeniu zawsze sprawdza fazę: odczekujemy je, zanim zaczniemy liczyć.
+    tokio::time::sleep(timing.tick * 3).await;
+    let before = harness.mock.hit_count(PHASE_PATH);
+
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    harness.mock.set_phase_quiet("ChampSelect").await;
+    let started = Instant::now();
+    harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+
+    // Okno 15 tyknięć: przy sprawdzaniu co tyknięcie byłoby ich 15, w rytmie `phase_check`
+    // (120 ms) — około pięciu.
+    while started.elapsed() < timing.tick * 15 {
+        tokio::time::sleep(timing.tick).await;
+    }
+    chatter.abort();
+    let checks = harness.mock.hit_count(PHASE_PATH) - before;
+    assert!(
+        checks >= 3,
+        "brak regularnego sprawdzania fazy przy ruchliwym gnieździe: {checks}"
+    );
+    assert!(
+        checks <= 7,
+        "sprawdzanie częstsze niż co `phase_check`: {checks} w 15 tyknięciach"
+    );
+    harness.task.abort();
+}
+
+/// Tryb bez gniazda: odczytana faza trafia do automatu tylko przy zmianie. Przez mecz sesja nie
+/// jest więc czytana przy każdym tyknięciu (dawniej: dwa żądania co tyknięcie przez całą grę),
+/// a zmiana fazy nadal jest zauważana.
+#[tokio::test]
+async fn polling_reads_the_session_only_when_the_phase_changes() {
+    let harness = start(false).await;
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+    harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("InProgress"))
+        .await;
+    harness.mock.set_phase("InProgress").await;
+    harness
+        .events
+        .first("app-state", |state| state["phase"] == "InProgress")
+        .await;
+    tokio::time::sleep(timing().tick * 3).await;
+
+    let before = harness.mock.hit_count(SESSION_PATH);
+    tokio::time::sleep(timing().tick * 12).await;
+    let reads = harness.mock.hit_count(SESSION_PATH) - before;
+    assert!(
+        reads <= 2,
+        "sesja czytana co tyknięcie: {reads} w 12 tyknięciach"
+    );
+
+    harness.mock.set_phase("EndOfGame").await;
+    harness
+        .events
+        .first("app-state", |state| state["view"] == "postgame")
+        .await;
+    harness.task.abort();
+}
+
+/// Zgłoszenie 9, pkt 13 (uzupełnienie): po wyczerpaniu szybkich prób odczyty sesji wracają wolnym
+/// tempem, dopóki trwa faza gry, a mecz nie jest bieżący. Klient, który na początku wyboru postaci
+/// nie miał jeszcze sesji, nie kosztuje użytkownika kart do końca wyboru.
+#[tokio::test]
+async fn session_reads_come_back_slowly_while_a_game_is_not_current() {
+    let harness = start(true).await;
+    harness.mock.remove(SESSION_PATH).await;
+    harness.mock.set_phase("ChampSelect").await;
+
+    // Szybkie próby: pierwsza i tyle ponowień, ile wynosi limit.
+    let quick = usize::from(SESSION_RETRIES) + 1;
+    wait_hits(&harness, SESSION_PATH, quick).await;
+    // Potem wolne tempo: w czasie kilku tyknięć najwyżej kilka odczytów, nie co tyknięcie.
+    tokio::time::sleep(timing().tick * 8).await;
+    let slow = harness.mock.hit_count(SESSION_PATH) - quick;
+    assert!(slow <= 5, "po limicie odczyty nadal co tyknięcie: {slow}");
+
+    // Sesja pojawia się u klienta bez żadnego zdarzenia fazy: mecz i tak trafia na ekran.
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    let now = harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+    assert_eq!(now["gameId"], json!(NEW_GAME));
     harness.task.abort();
 }
