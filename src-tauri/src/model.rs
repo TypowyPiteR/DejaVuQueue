@@ -247,6 +247,10 @@ pub struct RestoreReport {
 pub struct NowView {
     pub game_id: i64,
     pub queue_name: String,
+    /// Arena [zgłoszenie 12, pkt 8]: klient w trakcie meczu nie dzieli jej graczy na drużyny
+    /// (sam użytkownik jest wśród sojuszników), więc interfejs układa wszystkich w dwóch kolumnach
+    /// po kolei. Rozpoznawane po kolejce 1700 albo 1710.
+    pub arena: bool,
     pub me: NowPlayer,
     pub allies: Vec<NowPlayer>,
     pub enemies: Vec<NowPlayer>,

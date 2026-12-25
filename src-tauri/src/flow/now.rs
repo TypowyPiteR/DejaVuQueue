@@ -72,6 +72,7 @@ pub fn build_now(db: &Db, skeleton: &MatchRecord) -> AppResult<NowView> {
     Ok(NowView {
         game_id: skeleton.game_id,
         queue_name: skeleton.queue_name.clone(),
+        arena: matches!(skeleton.queue_id, 1700 | 1710),
         me,
         allies: others
             .iter()
@@ -171,5 +172,26 @@ mod tests {
                 .all(|player| player.summary.is_none() && player.last_match.is_none())
         );
         assert_eq!((view.allies.len(), view.enemies.len()), (1, 1));
+    }
+
+    #[test]
+    fn an_arena_match_is_marked_in_the_view() {
+        // [zgłoszenie 12, pkt 8]: interfejs układa Arenę w dwóch kolumnach po kolei, bo klient nie
+        // dzieli jej graczy na drużyny w trakcie meczu — po tej fladze w widoku.
+        use crate::db::testdata::record;
+
+        let db = open_in_memory().unwrap();
+        let mut arena = record(3, 3000, None, &lineup(false));
+        arena.queue_id = 1700;
+        {
+            let conn = db.lock().unwrap();
+            upsert_skeleton(&conn, &record(2, 2000, None, &lineup(false))).unwrap();
+            upsert_skeleton(&conn, &arena).unwrap();
+        }
+        let normal = get_match(&db.lock().unwrap(), 2).unwrap().unwrap();
+        let arena = get_match(&db.lock().unwrap(), 3).unwrap().unwrap();
+
+        assert!(!build_now(&db, &normal).unwrap().arena);
+        assert!(build_now(&db, &arena).unwrap().arena);
     }
 }
