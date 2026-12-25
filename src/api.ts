@@ -28,6 +28,8 @@ export const api = {
   getLobby: () => invoke<LobbyView | null>("get_lobby"),
   hideWindow: () => invoke<void>("hide_window"),
   quit: () => invoke<void>("quit"),
+  /** „Restartuj”: restart całego programu (w budowaniu deweloperskim przeładowuje interfejs). */
+  restart: () => invoke<void>("restart_app"),
   openHistory: () => invoke<void>("open_history"),
   closeHistory: () => invoke<void>("close_history"),
   /** Akcja przy polu notatki na „Koniec gry”: rdzeń od nowa liczy czas bezczynności tego ekranu. */

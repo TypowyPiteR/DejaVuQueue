@@ -222,7 +222,8 @@
       "demoTitle": "Demo mode — sample data, not from a real League client",
       "minimize": "Minimize",
       "maximize": "Maximize",
-      "close": "Close"
+      "close": "Close",
+      "restart": "Restart"
     },
     "postgame": {
       "title": "Postgame",

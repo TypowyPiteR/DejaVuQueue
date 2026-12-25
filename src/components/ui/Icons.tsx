@@ -28,6 +28,16 @@ export function IconClose({ className }: IconProps) {
   );
 }
 
+/** Strzałka w koło — „Restartuj”. */
+export function IconRestart({ className }: IconProps) {
+  return (
+    <svg className={className} viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M9.9 6.7A4 4 0 1 1 9.1 3.7" />
+      <path d="M9.4 1.3l-.3 2.4 2.4.3" />
+    </svg>
+  );
+}
+
 export function IconHistory({ className }: IconProps) {
   return (
     <svg className={className} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">

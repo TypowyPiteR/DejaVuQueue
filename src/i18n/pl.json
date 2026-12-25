@@ -240,7 +240,8 @@
       "demoTitle": "Tryb demo — dane przykładowe, nie z prawdziwego klienta League",
       "minimize": "Minimalizuj",
       "maximize": "Maksymalizuj",
-      "close": "Zamknij"
+      "close": "Zamknij",
+      "restart": "Restartuj"
     },
     "postgame": {
       "title": "Koniec gry",

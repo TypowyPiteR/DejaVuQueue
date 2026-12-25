@@ -7,6 +7,7 @@ import { TopBar } from "./TopBar";
 
 function renderBar(tab: Tab) {
   const actions = {
+    onRestart: vi.fn(),
     onMinimize: vi.fn(),
     onToggleMaximize: vi.fn(),
     onClose: vi.fn(),
@@ -18,6 +19,7 @@ function renderBar(tab: Tab) {
 
 const noActions = {
   onTab: vi.fn(),
+  onRestart: vi.fn(),
   onMinimize: vi.fn(),
   onToggleMaximize: vi.fn(),
   onClose: vi.fn(),
@@ -68,13 +70,32 @@ describe("TopBar", () => {
 
     const right = within(document.querySelector(".dqright")!);
     expect(right.queryAllByRole("button", { name: /Gra|Historia|Ustawienia/ })).toHaveLength(0);
-    expect(right.getAllByRole("button")).toHaveLength(3);
+    // „Restartuj” i trzy przyciski okna.
+    expect(right.getAllByRole("button")).toHaveLength(4);
 
     await userEvent.click(history);
     await userEvent.click(settings);
     await userEvent.click(game);
 
     expect(onTab.mock.calls).toEqual([["history"], ["settings"], ["game"]]);
+  });
+
+  it("„Restartuj” stoi przed przyciskami okna i woła swoją akcję", async () => {
+    // Zgłoszenie 9, pkt 1: czwarty przycisk od prawej, w miejscu dawnych ustawień.
+    const { actions } = renderBar("game");
+    const buttons = within(document.querySelector(".dqright")!).getAllByRole("button");
+
+    expect(buttons[0]).toHaveAccessibleName("Restartuj");
+    expect(buttons.map((button) => button.className)).toEqual([
+      "dqctl dqrestart",
+      "dqctl",
+      "dqctl",
+      "dqctl dqclose",
+    ]);
+
+    await userEvent.click(buttons[0]);
+    expect(actions.onRestart).toHaveBeenCalledTimes(1);
+    expect(actions.onMinimize).not.toHaveBeenCalled();
   });
 
   it("podpowiedź zakładki wraca tylko wtedy, gdy podpis jest ukryty (wąskie okno)", () => {

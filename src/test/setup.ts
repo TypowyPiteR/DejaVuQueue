@@ -61,6 +61,7 @@ vi.mock("../api", () => ({
     postgameActivity: vi.fn(async (): Promise<void> => {}),
     postgameEditing: vi.fn(async (): Promise<void> => {}),
     hideWindow: vi.fn(async (): Promise<void> => {}),
+    restart: vi.fn(async (): Promise<void> => {}),
     quit: vi.fn(async (): Promise<void> => {}),
     onAppState: vi.fn(async () => () => {}),
     onNow: vi.fn(async () => () => {}),

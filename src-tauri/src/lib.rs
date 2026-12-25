@@ -226,6 +226,7 @@ pub fn run() {
             commands::get_lobby,
             commands::hide_window,
             commands::quit,
+            commands::restart_app,
             commands::open_history,
             commands::close_history,
             commands::postgame_activity,

@@ -5,7 +5,15 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Problem, Tab } from "../types";
-import { IconClose, IconGear, IconHistory, IconMax, IconMin, IconSwords } from "./ui/Icons";
+import {
+  IconClose,
+  IconGear,
+  IconHistory,
+  IconMax,
+  IconMin,
+  IconRestart,
+  IconSwords,
+} from "./ui/Icons";
 import { Mark } from "./ui/Mark";
 
 /** Wąskie okno (ten sam próg co w base.css: podpisy zakładek znikają poniżej 860 px). */
@@ -33,6 +41,7 @@ export function TopBar({
   updateVersion = null,
   problem = null,
   onTab,
+  onRestart,
   onMinimize,
   onToggleMaximize,
   onClose,
@@ -45,6 +54,8 @@ export function TopBar({
   /** Problem zgłoszony przez rdzeń; klient niedostępny zmienia kolor kropki stanu. */
   problem?: Problem | null;
   onTab: (tab: Tab) => void;
+  /** „Restartuj” — czwarty przycisk od prawej, przed przyciskami okna. */
+  onRestart: () => void;
   onMinimize: () => void;
   onToggleMaximize: () => void;
   onClose: () => void;
@@ -124,6 +135,16 @@ export function TopBar({
         </button>
       </div>
       <div className="dqright">
+        {/* „Restartuj” — czwarty przycisk od prawej, przed przyciskami okna [zgłoszenie 9, pkt 1]. */}
+        <button
+          type="button"
+          className="dqctl dqrestart"
+          aria-label={t("topbar.restart")}
+          title={t("topbar.restart")}
+          onClick={onRestart}
+        >
+          <IconRestart />
+        </button>
         <button
           type="button"
           className="dqctl"

@@ -356,6 +356,23 @@ async fn install_checked(
     update::install(&update::extract_executable(&bytes, &name)?).map(|_| ())
 }
 
+/// Argumenty startowe programu po restarcie: te, którymi uruchomiono bieżący proces, bez
+/// `--after-pid` i jego wartości — demo zostaje demem, autostart autostartem.
+fn restart_args(args: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut kept = Vec::new();
+    let mut skip_value = false;
+    for argument in args {
+        if skip_value {
+            skip_value = false;
+        } else if argument == "--after-pid" {
+            skip_value = true;
+        } else {
+            kept.push(argument);
+        }
+    }
+    kept
+}
+
 /// Startuje nowy program i kończy ten; nowy czeka na zakończenie starego (`--after-pid`).
 fn restart(app: &AppHandle) {
     let failed = |message: String| {
@@ -364,14 +381,46 @@ fn restart(app: &AppHandle) {
     let Ok(exe) = std::env::current_exe() else {
         return failed(text("core.error.unknownProgramFile"));
     };
-    let mut command = std::process::Command::new(&exe);
+    match spawn_replacement(exe) {
+        Ok(_) => app.exit(0),
+        Err(error) => failed(fill(
+            &text("core.error.restartFailed"),
+            &[&error.to_string()],
+        )),
+    }
+}
+
+/// Nowy proces tego programu: dostał argumenty startowe bieżącego i czeka na jego zamknięcie.
+fn spawn_replacement(exe: PathBuf) -> std::io::Result<std::process::Child> {
+    let mut command = std::process::Command::new(exe);
+    command.args(restart_args(std::env::args().skip(1)));
     command
         .arg("--after-pid")
         .arg(std::process::id().to_string());
-    if std::env::args().any(|argument| argument == "--autostart") {
-        command.arg("--autostart");
+    command.spawn()
+}
+
+/// „Restartuj” z paska okna [zgłoszenie 9, pkt 1]: restart całego programu. Nieudany start
+/// zgłasza ekran „Coś poszło nie tak” z przyczyną. W budowaniu deweloperskim zakończenie procesu
+/// kończyłoby sesję deweloperską (`tauri dev` gasi wtedy serwer, z którego ładuje się interfejs),
+/// więc tam przeładowywany jest sam interfejs.
+#[tauri::command]
+pub fn restart_app(app: AppHandle, to_machine: State<'_, ToMachine>) {
+    // Stała, nie `cfg`: obie gałęzie mają być zawsze kompilowane i sprawdzane.
+    const DEV_BUILD: bool = cfg!(dev);
+    if DEV_BUILD {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.eval("window.location.reload()");
+        }
+        return;
     }
-    match command.spawn() {
+    let failed = |message: String| {
+        let _ = to_machine.0.send(Input::Problem(message));
+    };
+    let Ok(exe) = std::env::current_exe() else {
+        return failed(text("core.error.unknownProgramFile"));
+    };
+    match spawn_replacement(exe) {
         Ok(_) => app.exit(0),
         Err(error) => failed(fill(
             &text("core.error.restartFailed"),
@@ -793,6 +842,29 @@ mod data_tests {
 
     fn folder() -> tempfile::TempDir {
         tempfile::TempDir::new().unwrap()
+    }
+
+    #[test]
+    fn a_restart_hands_the_new_program_the_arguments_this_one_was_started_with() {
+        // Demo ma zostać demem, autostart — autostartem; `--after-pid` z wartością odpada.
+        let args = [
+            "--demo",
+            "--after-pid",
+            "4242",
+            "--demo-debug-port=9222",
+            "--autostart",
+        ]
+        .map(String::from);
+
+        assert_eq!(
+            restart_args(args),
+            ["--demo", "--demo-debug-port=9222", "--autostart"]
+        );
+        // `--after-pid` na końcu bez wartości też nic nie psuje.
+        assert_eq!(
+            restart_args(["--demo".into(), "--after-pid".into()]),
+            ["--demo"]
+        );
     }
 
     fn data_folder(id: i64) -> (tempfile::TempDir, Db) {

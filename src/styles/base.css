@@ -130,6 +130,11 @@ button {
   align-items: stretch;
 }
 
+/* „Restartuj” stoi tuż przed przyciskami okna z małym odstępem — to nie przycisk okna. */
+.dqright .dqrestart {
+  margin-left: 12px;
+}
+
 /* Zakładki: każda szeroka na swoją treść (ikona, podpis, stały margines), a między nimi zawsze
    ten sam odstęp. Równych kolumn nie może być — rozciągałyby „Gra” do szerokości „Ustawień”,
    więc „Gra” odstawałoby, a „Historia” kleiłoby się do „Ustawień”. */

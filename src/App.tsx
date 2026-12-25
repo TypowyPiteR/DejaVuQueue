@@ -171,37 +171,53 @@ export default function App() {
     else setSettingsTab(picked === "settings");
   };
 
-  // Zanim ekran zniknie, niezapisany tekst w polach notatek jest zapisywany [D20].
+  // Niezapisany tekst w polach notatek [D20]: zapisywany, zanim ekran zniknie albo program się
+  // zrestartuje. `show` dostaje odświeżony ekran „Koniec gry” (zapisane notatki w złotych polach).
+  const flushDrafts = async (show: (view: PostgameView) => void) => {
+    const game = latestPostgame.current;
+    if (game) {
+      const dirty = dirtyNotes(drafts.current, savedOnScreen.current, game.gameId);
+      await Promise.all(
+        dirty.map((note) => api.saveNote(note.puuid, note.gameId, note.text).catch(() => null)),
+      );
+      if (dirty.length > 0) {
+        const fresh = await api.getPostgame().catch(() => null);
+        if (fresh) show(fresh);
+      }
+    }
+    // To samo dla niezapisanych notatek na ekranie „Historia”.
+    await Promise.all(
+      historyDrafts.current
+        .filter((note) => note.text.trim() !== "")
+        .map((note) => api.saveNote(note.puuid, note.gameId, note.text).catch(() => null)),
+    );
+    drafts.current = new Map();
+    historyDrafts.current = [];
+  };
+
+  // Zanim ekran zniknie, niezapisany tekst w polach notatek jest zapisywany.
   useEffect(() => {
     if (screen === shown) return;
     let cancelled = false;
     (async () => {
-      const game = latestPostgame.current;
-      if (game) {
-        const dirty = dirtyNotes(drafts.current, savedOnScreen.current, game.gameId);
-        await Promise.all(
-          dirty.map((note) => api.saveNote(note.puuid, note.gameId, note.text).catch(() => null)),
-        );
-        if (dirty.length > 0) {
-          // Ekran „Koniec gry” ma po powrocie pokazać zapisane notatki w ich złotych polach.
-          const fresh = await api.getPostgame().catch(() => null);
-          if (!cancelled && fresh) setPostgame(fresh);
-        }
-      }
-      // To samo dla niezapisanych notatek na ekranie „Historia”.
-      await Promise.all(
-        historyDrafts.current
-          .filter((note) => note.text.trim() !== "")
-          .map((note) => api.saveNote(note.puuid, note.gameId, note.text).catch(() => null)),
-      );
-      drafts.current = new Map();
-      historyDrafts.current = [];
+      await flushDrafts((view) => {
+        if (!cancelled) setPostgame(view);
+      });
       if (!cancelled) setShown(screen);
     })();
     return () => {
       cancelled = true;
     };
+    // `flushDrafts` czyta tylko bieżące wartości przez refy — nie zależy od renderu.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [screen, shown]);
+
+  // „Restartuj” [zgłoszenie 9, pkt 1]: najpierw zapis niezapisanych notatek jak przy zmianie ekranu,
+  // dopiero potem restart programu.
+  const restart = async () => {
+    await flushDrafts(() => {});
+    await api.restart();
+  };
 
   const gameId = postgame?.gameId;
   // Zapamiętane zapisane teksty dotyczą jednego meczu: w następnym ten sam gracz może chcieć
@@ -227,6 +243,7 @@ export default function App() {
         problem={appState?.problem ?? null}
         onTab={selectTab}
         updateVersion={updateVersion}
+        onRestart={restart}
         onMinimize={api.minimize}
         onToggleMaximize={api.toggleMaximize}
         onClose={api.hideWindow}

@@ -12,6 +12,7 @@ const openHistory = vi.mocked(api.openHistory);
 const closeHistory = vi.mocked(api.closeHistory);
 const postgameActivity = vi.mocked(api.postgameActivity);
 const postgameEditing = vi.mocked(api.postgameEditing);
+const restart = vi.mocked(api.restart);
 const saveNote = vi.mocked(api.saveNote);
 
 const idle: AppState = { clientConnected: true, phase: "Lobby", view: "now", setupDone: true, demo: true, problem: null, gameId: null, wakeOnGame: false, outside: null };
@@ -495,6 +496,22 @@ describe("App", () => {
       emit.lobby(null);
     });
     expect(await screen.findByText("Czekam na rozpoczęcie gry")).toBeInTheDocument();
+  });
+
+  it("„Restartuj” zapisuje niezapisany szkic notatki i restartuje program raz", async () => {
+    // Zgłoszenie 9, pkt 1: jak przy każdej zmianie ekranu [D20] — tekst z pola nie przepada.
+    getPostgame.mockResolvedValue(postgameView);
+    getAppState.mockResolvedValue({ ...idle, view: "postgame", gameId: 3 });
+    render(<App />);
+    await userEvent.click(await screen.findByTestId("note-add-p1"));
+    await userEvent.type(screen.getByPlaceholderText("Dodaj notatkę do tego meczu"), "Notatka przed restartem");
+    restart.mockClear();
+
+    await userEvent.click(screen.getByRole("button", { name: "Restartuj" }));
+
+    await waitFor(() => expect(restart).toHaveBeenCalledTimes(1));
+    // Zapis kończy się, zanim program dostaje polecenie restartu.
+    expect(saveNote).toHaveBeenCalledWith("p1", 3, "Notatka przed restartem");
   });
 
   it("ustawienia nie kończą ekranu „Koniec gry”", async () => {
