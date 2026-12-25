@@ -505,3 +505,102 @@ async fn the_lobby_is_sent_again_with_the_screen_and_read_anew() {
     wait_hits(&harness, LOBBY_PATH, reads + 1).await;
     harness.task.abort();
 }
+
+/// Gniazdo ruchliwe przez cały test (zdarzenia, ale nie o lobby): przy milczącym gnieździe program
+/// czytałby lobby wolnym tempem i pomiar liczyłby też te odczyty. `ticks` × 20 ms.
+fn keep_socket_busy(harness: &Harness, ticks: u64) {
+    let sender = harness.mock.sender();
+    tokio::spawn(async move {
+        for _ in 0..ticks {
+            sender
+                .send(r#"{"uri":"/lol-chat/v1/me","eventType":"Update","data":{}}"#)
+                .await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+}
+
+/// Odstępy dla testów serii ponowień: tyknięcie 160 ms, żeby gniazdo uznane za milczące (brak
+/// wiadomości przez całe tyknięcie) wymagało prawdziwej ciszy — przy krótkim tyknięciu i dużym
+/// obciążeniu procesora „ruchliwe” gniazdo potrafiło milczeć jedno tyknięcie i program robił
+/// wolny odczyt z odpytywania, który test liczył jako ponowienie.
+fn retry_timing() -> Timing {
+    let mut timing = timing();
+    timing.tick = Duration::from_millis(160);
+    timing
+}
+
+/// [zgłoszenie 12, pkt 7] Odczyt lobby, który nie wyszedł z innego powodu niż brak lobby (tu:
+/// niepoprawna odpowiedź), jest powtarzany na następnych tyknięciach — po jednym na tyknięcie,
+/// najwyżej `LOBBY_RETRIES` razy — a potem program czeka na zdarzenie gniazda albo siatkę co
+/// `phase_check`. Wcześniejsza wersja czekała do następnego zdarzenia albo 30 s.
+#[tokio::test]
+async fn a_failed_lobby_read_is_retried_on_next_ticks_up_to_a_limit() {
+    let mock = MockLcu::start(base_routes()).await;
+    mock.set(LOBBY_PATH, b"not json".to_vec()).await;
+    let harness = start_timing_at(mock, true, retry_timing(), "Lobby").await;
+    keep_socket_busy(&harness, 400);
+
+    // Czeka, aż liczba odczytów przestanie rosnąć.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut reads = 0;
+    loop {
+        tokio::time::sleep(retry_timing().tick * 3).await;
+        let now = harness.mock.hit_count(LOBBY_PATH);
+        if now > 0 && now == reads {
+            break;
+        }
+        reads = now;
+        assert!(
+            Instant::now() < deadline,
+            "ponowienia odczytu lobby nie ustają: {now}"
+        );
+    }
+    assert_eq!(
+        reads,
+        1 + usize::from(LOBBY_RETRIES),
+        "pierwszy odczyt i ponowienia"
+    );
+    assert_eq!(harness.events.count("lobby"), 0);
+    harness.task.abort();
+}
+
+/// Klient odpowiada poprawnie przy ponowieniu: lobby pokazuje się bez czekania na zdarzenie gniazda
+/// (gniazdo ruchliwe przez cały czas oczekiwania — bez tego wolne odpytywanie przy milczącym
+/// gnieździe pokazałoby lobby i bez ponowień).
+#[tokio::test]
+async fn a_retry_shows_the_lobby_once_the_client_answers() {
+    let mock = MockLcu::start(base_routes()).await;
+    mock.set(LOBBY_PATH, b"not json".to_vec()).await;
+    let harness = start_timing_at(mock, true, retry_timing(), "Lobby").await;
+    wait_hits(&harness, LOBBY_PATH, 1).await;
+    keep_socket_busy(&harness, 400);
+    harness.mock.set(LOBBY_PATH, lobby_body(&[1006])).await;
+
+    let lobby = harness.events.first("lobby", |view| !view.is_null()).await;
+
+    assert_eq!(lobby["members"].as_array().unwrap().len(), 2);
+    let reads = harness.mock.hit_count(LOBBY_PATH);
+    assert!(
+        (2..=1 + usize::from(LOBBY_RETRIES)).contains(&reads),
+        "odczyty do pokazania lobby: {reads}"
+    );
+    harness.task.abort();
+}
+
+/// Brak lobby (404) nie jest ponawiany szybciej niż dotąd: przy ruchliwym gnieździe jeden odczyt.
+#[tokio::test]
+async fn a_missing_lobby_is_not_retried_faster() {
+    let mock = MockLcu::start(base_routes()).await;
+    let harness = start_timing_at(mock, true, retry_timing(), "Lobby").await;
+    wait_hits(&harness, LOBBY_PATH, 1).await;
+    keep_socket_busy(&harness, 200);
+    tokio::time::sleep(retry_timing().tick * 8).await;
+
+    assert_eq!(
+        harness.mock.hit_count(LOBBY_PATH),
+        1,
+        "brak lobby ponawiany szybciej niż przed zmianą"
+    );
+    harness.task.abort();
+}

@@ -99,6 +99,12 @@ pub const SLOW_SESSION_EVERY: u8 = 2;
 /// które milczy [spec 2026-12-25, §5].
 pub const LOBBY_POLL_EVERY: u8 = 2;
 
+/// Ile razy z rzędu nieudany odczyt lobby — z innego powodu niż brak lobby — jest powtarzany na
+/// następnych tyknięciach, po jednym na tyknięcie [zgłoszenie 12, pkt 7]. Potem program czeka na
+/// zdarzenie gniazda albo na siatkę co `phase_check`; udany odczyt, brak lobby (404), zmiana fazy
+/// i powrót klienta licznik od nowa.
+pub const LOBBY_RETRIES: u8 = 5;
+
 /// Kanał, którym komendy interfejsu podają automatu wejścia (np. otwarcie „Historia”).
 pub type InputSender = UnboundedSender<Input>;
 
@@ -204,6 +210,10 @@ struct Live<S> {
     pending_lobby: bool,
     /// Tyknięcia od ostatniego odczytu lobby w wolnym tempie (patrz [`LOBBY_POLL_EVERY`]).
     lobby_ticks: u8,
+    /// Pozostałe ponowienia nieudanego odczytu lobby (limit [`LOBBY_RETRIES`]).
+    lobby_retries: u8,
+    /// Nieudany odczyt lobby umówił ponowienie: następne tyknięcie czyta lobby jeszcze raz.
+    lobby_retrying: bool,
     /// Poznane nazwy osób z lobby (klucz: `puuid`). Nieudane zapytanie nie jest zapamiętywane —
     /// przy następnym odczycie lobby jest próbowane znów.
     lobby_names: HashMap<String, (String, String)>,
@@ -276,6 +286,8 @@ impl<S> Live<S> {
             last_lobby_load: None,
             pending_lobby: false,
             lobby_ticks: 0,
+            lobby_retries: LOBBY_RETRIES,
+            lobby_retrying: false,
             lobby_names: HashMap::new(),
             queue_names: None,
         }
@@ -560,7 +572,10 @@ impl<S: Source> Supervisor<S> {
                             let stale = live
                                 .last_lobby_load
                                 .is_none_or(|at| at.elapsed() >= self.timing.phase_check);
+                            // Seria ponowień nieudanego odczytu [zgłoszenie 12, pkt 7].
+                            let retrying = live.lobby_retrying;
                             if live.pending_lobby
+                                || retrying
                                 || (silent && live.lobby_ticks >= LOBBY_POLL_EVERY)
                                 || stale
                             {
@@ -726,9 +741,10 @@ impl<S: Source> Supervisor<S> {
         }
         if matches!(input, Input::Phase(_)) {
             // Nowa faza: odczyty sesji rozpoczęte przed nią są przestarzałe, a licznik prób
-            // startuje od nowa.
+            // startuje od nowa — także seria ponowień odczytu lobby.
             live.phase_epoch += 1;
             live.session_retries = 0;
+            Self::reset_lobby_retries(live);
         }
         if matches!(
             input,
@@ -768,6 +784,7 @@ impl<S: Source> Supervisor<S> {
             live.queue_names = None;
             live.last_lobby_load = None;
             live.pending_lobby = false;
+            Self::reset_lobby_retries(live);
             self.clear_lobby(live);
         }
     }
@@ -1150,7 +1167,8 @@ impl<S: Source> Supervisor<S> {
 
     /// Czyta lobby klienta i wysyła jego obraz do interfejsu [spec 2026-12-25, §5]. Między
     /// odczytami jest przerwa jak przy sesji: zdarzenie w czasie przerwy umawia odczyt na
-    /// tyknięcie. Brak lobby (404) czyści obraz; inny błąd zostawia poprzedni obraz.
+    /// tyknięcie. Brak lobby (404) czyści obraz; inny błąd zostawia poprzedni obraz i umawia
+    /// ponowienie na następne tyknięcie — najwyżej [`LOBBY_RETRIES`] razy z rzędu.
     async fn load_lobby(&self, live: &mut Live<S>) {
         let Some(lcu) = live.lcu.clone() else {
             return;
@@ -1169,11 +1187,12 @@ impl<S: Source> Supervisor<S> {
             Ok(lobby) => lobby,
             Err(AppError::Lcu(LcuError::NotFound)) => {
                 journal::log("lobby", "none");
+                Self::reset_lobby_retries(live);
                 self.clear_lobby(live);
                 return;
             }
             Err(error) => {
-                journal::log("lobby", format!("retry kind={}", error.kind()));
+                self.retry_lobby(live, format!("kind={}", error.kind()));
                 return;
             }
         };
@@ -1190,7 +1209,7 @@ impl<S: Source> Supervisor<S> {
                 .filter(|account| !account.puuid.is_empty());
         }
         let Some(account) = live.account.clone() else {
-            journal::log("lobby", "retry reason=account");
+            self.retry_lobby(live, "reason=account");
             return;
         };
         let mut puuids = Vec::new();
@@ -1232,6 +1251,7 @@ impl<S: Source> Supervisor<S> {
         // Lobby bez graczy (użytkownik zawsze jest graczem swojego lobby) to brak lobby.
         if persons.is_empty() {
             journal::log("lobby", "none");
+            Self::reset_lobby_retries(live);
             self.clear_lobby(live);
             return;
         }
@@ -1254,6 +1274,7 @@ impl<S: Source> Supervisor<S> {
             &persons,
         ) {
             Ok(view) => {
+                Self::reset_lobby_retries(live);
                 // Niezmieniony obraz (sprawdzanie co 30 s) nie zasila ani interfejsu, ani dziennika.
                 if live.lobby.as_ref() != Some(&view) {
                     journal::log("lobby", format!("shown members={}", view.members.len()));
@@ -1263,6 +1284,22 @@ impl<S: Source> Supervisor<S> {
             }
             Err(error) => journal::log("lobby", format!("failed kind={}", error.kind())),
         }
+    }
+
+    /// Nieudany odczyt lobby z innego powodu niż brak lobby: następne tyknięcie czyta ponownie,
+    /// najwyżej [`LOBBY_RETRIES`] razy z rzędu [zgłoszenie 12, pkt 7]. Błąd bazy przy budowaniu
+    /// obrazu nie liczy się tu — to nie jest pytanie do klienta.
+    fn retry_lobby(&self, live: &mut Live<S>, why: impl std::fmt::Display) {
+        live.lobby_retrying = live.lobby_retries > 0;
+        live.lobby_retries = live.lobby_retries.saturating_sub(1);
+        journal::log("lobby", format!("retry {why} left={}", live.lobby_retries));
+    }
+
+    /// Seria ponowień się skończyła (udany odczyt, brak lobby) albo nic nie trwa (nowa faza,
+    /// klient wrócił): licznik i umówione ponowienie od nowa.
+    fn reset_lobby_retries(live: &mut Live<S>) {
+        live.lobby_retries = LOBBY_RETRIES;
+        live.lobby_retrying = false;
     }
 
     /// Lobby zniknęło: interfejs dostaje pusty obraz, a stary nie zostaje w pamięci.

@@ -16,7 +16,7 @@ use dejavu_queue_lib::db::matches::{get_match, has_match};
 use dejavu_queue_lib::db::{Db, open_in_memory};
 use dejavu_queue_lib::flow::state::Input;
 use dejavu_queue_lib::flow::supervisor::{
-    ACCOUNT_RETRIES, Emitter, InputSender, SESSION_RETRIES, Supervisor, Timing,
+    ACCOUNT_RETRIES, Emitter, InputSender, LOBBY_RETRIES, SESSION_RETRIES, Supervisor, Timing,
 };
 use dejavu_queue_lib::lcu::finder::Credentials;
 use dejavu_queue_lib::lcu::ws::ReconnectPolicy;
