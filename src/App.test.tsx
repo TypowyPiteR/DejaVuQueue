@@ -13,6 +13,7 @@ const closeHistory = vi.mocked(api.closeHistory);
 const postgameActivity = vi.mocked(api.postgameActivity);
 const postgameEditing = vi.mocked(api.postgameEditing);
 const restart = vi.mocked(api.restart);
+const getLobby = vi.mocked(api.getLobby);
 const saveNote = vi.mocked(api.saveNote);
 
 const idle: AppState = { clientConnected: true, phase: "Lobby", view: "now", setupDone: true, demo: true, problem: null, gameId: null, wakeOnGame: false, outside: null };
@@ -71,6 +72,7 @@ describe("App", () => {
     getAppState.mockReset().mockResolvedValue(idle);
     getNow.mockReset().mockResolvedValue(null);
     getPostgame.mockReset().mockResolvedValue(null);
+    getLobby.mockReset().mockResolvedValue(null);
     openHistory.mockReset().mockResolvedValue(undefined);
     closeHistory.mockReset().mockResolvedValue(undefined);
     postgameActivity.mockReset().mockResolvedValue(undefined);
@@ -512,6 +514,32 @@ describe("App", () => {
     await waitFor(() => expect(restart).toHaveBeenCalledTimes(1));
     // Zapis kończy się, zanim program dostaje polecenie restartu.
     expect(saveNote).toHaveBeenCalledWith("p1", 3, "Notatka przed restartem");
+  });
+
+  it("lobby zapamiętane przez rdzeń pokazuje się od razu po starcie interfejsu", async () => {
+    // Stan sprzed subskrypcji: rdzeń pamięta lobby, interfejs pyta o nie przy starcie (także po
+    // przeładowaniu w budowaniu deweloperskim).
+    getLobby.mockResolvedValue({
+      queueName: "Chaos",
+      capacity: 5,
+      members: [
+        { puuid: "ja", gameName: "TwojNick", tagLine: "EUNE", iconId: 29, isMe: true, summary: null, lastMatch: null, latestNote: null, recentMatches: [] },
+      ],
+    });
+    render(<App />);
+
+    await waitFor(() => expect(document.querySelector(".lobby")).not.toBeNull());
+    expect(screen.getByText("1/5")).toBeInTheDocument();
+  });
+
+  it("podwójne kliknięcie „Restartuj” restartuje program raz", async () => {
+    render(<App />);
+    await screen.findByText("Czekam na rozpoczęcie gry");
+
+    await userEvent.dblClick(screen.getByRole("button", { name: "Restartuj" }));
+
+    await waitFor(() => expect(restart).toHaveBeenCalledTimes(1));
+    expect(restart).toHaveBeenCalledTimes(1);
   });
 
   it("ustawienia nie kończą ekranu „Koniec gry”", async () => {

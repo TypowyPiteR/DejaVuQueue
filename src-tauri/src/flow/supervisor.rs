@@ -204,8 +204,12 @@ struct Live<S> {
     pending_lobby: bool,
     /// Tyknięcia od ostatniego odczytu lobby w wolnym tempie (patrz [`LOBBY_POLL_EVERY`]).
     lobby_ticks: u8,
-    /// Poznane nazwy osób z lobby (klucz: `puuid`; `None` — zapytanie się nie udało).
-    lobby_names: HashMap<String, Option<(String, String)>>,
+    /// Poznane nazwy osób z lobby (klucz: `puuid`). Nieudane zapytanie nie jest zapamiętywane —
+    /// przy następnym odczycie lobby jest próbowane znów.
+    lobby_names: HashMap<String, (String, String)>,
+    /// Identyfikator kolejki → opis z klienta, czytany raz na połączenie (to duża odpowiedź;
+    /// pusta mapa — nie udało się).
+    queue_names: Option<HashMap<i64, String>>,
 }
 
 struct StatsTask {
@@ -273,6 +277,7 @@ impl<S> Live<S> {
             pending_lobby: false,
             lobby_ticks: 0,
             lobby_names: HashMap::new(),
+            queue_names: None,
         }
     }
 
@@ -740,6 +745,7 @@ impl<S: Source> Supervisor<S> {
             _ => None,
         };
         let client_gone = matches!(input, Input::ClientGone);
+        let language_changed = matches!(input, Input::LanguageChanged);
         for effect in live.machine.step(input) {
             self.perform(live, effect).await;
         }
@@ -751,8 +757,15 @@ impl<S: Source> Supervisor<S> {
                 self.clear_lobby(live);
             }
         }
+        // Zmiana języka interfejsu: lobby czytane od nowa, żeby nazwa kolejki była w nowym języku
+        // (sam stan wysyła „Teraz” i lobby od nowa przez `EmitState`).
+        if language_changed && live.machine.phase().is_some_and(is_lobby_phase) {
+            live.last_lobby_load = None;
+            self.load_lobby(live).await;
+        }
         if client_gone {
             live.lobby_names.clear();
+            live.queue_names = None;
             live.last_lobby_load = None;
             live.pending_lobby = false;
             self.clear_lobby(live);
@@ -806,7 +819,10 @@ impl<S: Source> Supervisor<S> {
                 }
                 self.emit_state(live);
                 match view {
-                    View::Now => self.emit_now(live),
+                    View::Now => {
+                        self.emit_now(live);
+                        self.emit_lobby(live);
+                    }
                     View::Postgame => self.emit_postgame(live),
                     View::Setup | View::History => {}
                 }
@@ -814,7 +830,10 @@ impl<S: Source> Supervisor<S> {
             Effect::EmitState => {
                 self.emit_state(live);
                 match live.machine.view() {
-                    View::Now => self.emit_now(live),
+                    View::Now => {
+                        self.emit_now(live);
+                        self.emit_lobby(live);
+                    }
                     View::Postgame => self.emit_postgame(live),
                     View::Setup | View::History => {}
                 }
@@ -1186,16 +1205,18 @@ impl<S: Source> Supervisor<S> {
             let (game_name, tag_line) = if is_me {
                 (account.game_name.clone(), account.tag_line.clone())
             } else if let Some(name) = live.lobby_names.get(&member.puuid) {
-                name.clone().unwrap_or_default()
+                name.clone()
             } else {
-                // Nazwa jak przy meczu: z pytania o przywoływacza, puste, gdy się nie udało.
+                // Nazwa jak przy meczu: z pytania o przywoływacza. Nieudane pytanie niczego nie
+                // zapamiętuje — karta jest bez nazwy do następnego odczytu lobby.
                 let looked = lcu
                     .summoner(member.summoner_id)
                     .await
                     .ok()
                     .map(|summoner| (summoner.game_name, summoner.tag_line));
-                live.lobby_names
-                    .insert(member.puuid.clone(), looked.clone());
+                if let Some(name) = &looked {
+                    live.lobby_names.insert(member.puuid.clone(), name.clone());
+                }
                 looked.unwrap_or_default()
             };
             persons.push(LobbyPerson {
@@ -1208,9 +1229,20 @@ impl<S: Source> Supervisor<S> {
         }
         // Osób, których już nie ma w lobby, nazwy nie są potrzebne.
         live.lobby_names.retain(|puuid, _| puuids.contains(puuid));
-        let client_name = queue_names(lcu.as_ref(), &self.db)
-            .await
-            .get(&lobby.game_config.queue_id)
+        // Lobby bez graczy (użytkownik zawsze jest graczem swojego lobby) to brak lobby.
+        if persons.is_empty() {
+            journal::log("lobby", "none");
+            self.clear_lobby(live);
+            return;
+        }
+        // Lista kolejek to duża odpowiedź: czytana raz na połączenie, także gdy się nie uda.
+        if live.queue_names.is_none() {
+            live.queue_names = Some(queue_names(lcu.as_ref(), &self.db).await);
+        }
+        let client_name = live
+            .queue_names
+            .as_ref()
+            .and_then(|names| names.get(&lobby.game_config.queue_id))
             .cloned()
             .unwrap_or_default();
         let queue_name = display_name(lobby.game_config.queue_id, &client_name);
@@ -1222,8 +1254,11 @@ impl<S: Source> Supervisor<S> {
             &persons,
         ) {
             Ok(view) => {
-                journal::log("lobby", format!("shown members={}", view.members.len()));
-                self.emitter.emit("lobby", &json(&view));
+                // Niezmieniony obraz (sprawdzanie co 30 s) nie zasila ani interfejsu, ani dziennika.
+                if live.lobby.as_ref() != Some(&view) {
+                    journal::log("lobby", format!("shown members={}", view.members.len()));
+                    self.emitter.emit("lobby", &json(&view));
+                }
                 live.lobby = Some(view);
             }
             Err(error) => journal::log("lobby", format!("failed kind={}", error.kind())),
@@ -1234,6 +1269,14 @@ impl<S: Source> Supervisor<S> {
     fn clear_lobby(&self, live: &mut Live<S>) {
         if live.lobby.take().is_some() {
             self.emitter.emit("lobby", "null");
+        }
+    }
+
+    /// Wysyła interfejsowi lobby, które ma teraz na ekranie — razem ze stanem, jak „Teraz”
+    /// i „Koniec gry” (zmiana języka, powrót z pierwszego uruchomienia).
+    fn emit_lobby(&self, live: &Live<S>) {
+        if let Some(view) = &live.lobby {
+            self.emitter.emit("lobby", &json(view));
         }
     }
 

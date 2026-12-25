@@ -100,6 +100,13 @@ describe("Lobby", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
+  it("bez pojemności nie pokazuje liczby osób (sam „3/0” nic nie mówi)", () => {
+    render(<Lobby view={{ ...view, capacity: 0 }} searching={false} />);
+
+    expect(document.querySelector(".lobby-count")).toBeNull();
+    expect(cards()).toHaveLength(3);
+  });
+
   it("bez nazwy kolejki pokazuje samą liczbę osób", () => {
     render(<Lobby view={{ ...view, queueName: "" }} searching={false} />);
 

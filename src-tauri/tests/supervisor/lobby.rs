@@ -197,6 +197,17 @@ async fn the_lobby_stays_until_the_match_cards_and_leaves_after_the_game() {
         "dane lobby zniknęły, zanim przyszły karty meczu"
     );
 
+    // Ekran ładowania (GameStart) też ich nie czyści.
+    harness.mock.set_phase("GameStart").await;
+    tokio::time::sleep(timing().tick * 2).await;
+    assert!(
+        harness
+            .events
+            .matching("lobby", &|view: &Value| view.is_null())
+            .is_empty(),
+        "ekran ładowania wyczyścił dane lobby"
+    );
+
     harness.mock.set_phase("EndOfGame").await;
     harness.events.first("lobby", |view| view.is_null()).await;
     harness.task.abort();
@@ -278,5 +289,219 @@ async fn the_postgame_screen_leaves_to_the_lobby_that_exists_then() {
 
     // Po czasie bezczynności ekran wraca do „Teraz” z lobby, które klient ma w tej fazie.
     harness.events.wait("app-state", before, &left).await;
+    harness.task.abort();
+}
+
+/// Lobby zniknęło u klienta (404 po tym, jak było pokazane): interfejs dostaje pusty obraz.
+#[tokio::test]
+async fn a_lobby_that_disappears_clears_the_screen() {
+    let mock = MockLcu::start(base_routes()).await;
+    mock.set(LOBBY_PATH, lobby_body(&[1006])).await;
+    let harness = start_timing_at(mock, true, timing(), "Lobby").await;
+    harness.events.first("lobby", |view| !view.is_null()).await;
+
+    harness.mock.remove(LOBBY_PATH).await;
+    harness.mock.sender().send(LOBBY_EVENT).await;
+
+    harness.events.first("lobby", |view| view.is_null()).await;
+    harness.task.abort();
+}
+
+/// Klient wrócił do menu (faza `None`): danych lobby nie ma na ekranie czekania.
+#[tokio::test]
+async fn the_lobby_leaves_when_the_client_is_back_at_the_menu() {
+    let mock = MockLcu::start(base_routes()).await;
+    mock.set(LOBBY_PATH, lobby_body(&[1006])).await;
+    let harness = start_timing_at(mock, true, timing(), "Lobby").await;
+    harness.events.first("lobby", |view| !view.is_null()).await;
+
+    harness.mock.set_phase("None").await;
+
+    harness.events.first("lobby", |view| view.is_null()).await;
+    harness.task.abort();
+}
+
+/// Nazwy osób z lobby są pytane raz na osobę, nie przy każdym odczycie lobby (uwaga recenzenta:
+/// licznik żądań na trasach przywoływaczy).
+#[tokio::test]
+async fn lobby_names_are_asked_once_per_person() {
+    let mock = MockLcu::start(base_routes()).await;
+    mock.set(LOBBY_PATH, lobby_body(&[1006, 1007])).await;
+    let harness = start_timing_at(mock, true, timing(), "Lobby").await;
+    const NAMES: &str = "/lol-summoner/v1/summoners/";
+    // Nazwy są pytane tuż za pierwszym odczytem lobby.
+    wait_hits(&harness, NAMES, 2).await;
+    let asked = harness.mock.hit_count(NAMES);
+    assert_eq!(asked, 2, "każda osoba z lobby ma jedno pytanie o nazwę");
+
+    // Trzy kolejne odczyty tego samego składu — po zdarzeniach z gniazda.
+    for _ in 0..3 {
+        tokio::time::sleep(timing().session_reload + Duration::from_millis(80)).await;
+        harness.mock.sender().send(LOBBY_EVENT).await;
+    }
+    wait_hits(&harness, LOBBY_PATH, 4).await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    assert_eq!(
+        harness.mock.hit_count(NAMES),
+        asked,
+        "nazwy zostały pytane ponownie przy tym samym składzie"
+    );
+    harness.task.abort();
+}
+
+/// Nieudane pytanie o nazwę daje kartę bez nazwy, a przy następnym odczycie lobby jest próbowane
+/// znów — jedna chwilowa porażka nie zostawia osoby bez nazwy do końca lobby.
+#[tokio::test]
+async fn a_failed_name_lookup_is_tried_again() {
+    const MISSING: &str = "/lol-summoner/v1/summoners/1007";
+    let mock = MockLcu::start(base_routes()).await;
+    mock.remove(MISSING).await;
+    mock.set(LOBBY_PATH, lobby_body(&[1006, 1007])).await;
+    let harness = start_timing_at(mock, true, timing(), "Lobby").await;
+
+    let first = harness.events.first("lobby", |view| !view.is_null()).await;
+    assert_eq!(first["members"][2]["gameName"], json!(""));
+
+    let name = base_routes()
+        .into_iter()
+        .find(|(path, _)| path == MISSING)
+        .map(|(_, body)| body)
+        .unwrap();
+    harness.mock.set(MISSING, name).await;
+    tokio::time::sleep(timing().session_reload + Duration::from_millis(20)).await;
+    harness.mock.sender().send(LOBBY_EVENT).await;
+
+    let again = harness
+        .events
+        .first("lobby", |view| {
+            view["members"][2]["gameName"] == json!("Gracz1")
+        })
+        .await;
+    assert_eq!(again["members"][2]["gameName"], json!("Gracz1"));
+    harness.task.abort();
+}
+
+/// Ten sam skład nie jest wysyłany interfejsowi przy każdym odczycie, a przy żywym, lecz milczącym
+/// gnieździe lobby i tak jest czytane wolnym tempem.
+#[tokio::test]
+async fn an_unchanged_lobby_is_not_sent_again() {
+    let mock = MockLcu::start(base_routes()).await;
+    mock.set(LOBBY_PATH, lobby_body(&[1006])).await;
+    let harness = start_timing_at(mock, true, timing(), "Lobby").await;
+    wait_hits(&harness, LOBBY_PATH, 1).await;
+    tokio::time::sleep(timing().tick * 12).await;
+
+    let reads = harness.mock.hit_count(LOBBY_PATH);
+    assert!(
+        reads >= 3,
+        "odczyty lobby przy milczącym gnieździe: {reads}"
+    );
+    // Lobby jest wysyłane, gdy się zmieni, i razem ze stanem aplikacji — nie przy każdym odczycie.
+    let sent = harness.events.count("lobby");
+    assert!(
+        sent < reads,
+        "niezmienione lobby wysyłane przy każdym odczycie: {sent} na {reads} odczytów"
+    );
+    harness.task.abort();
+}
+
+/// Przy ruchliwym gnieździe (zdarzenia, ale nie o lobby) lobby jest czytane raz na `phase_check` —
+/// siatka bezpieczeństwa na wypadek zgubionego zdarzenia o zmianie lobby.
+#[tokio::test]
+async fn the_lobby_is_read_now_and_then_even_with_a_busy_socket() {
+    let mut timing = timing();
+    timing.phase_check = Duration::from_millis(150);
+    let mock = MockLcu::start(base_routes()).await;
+    mock.set(LOBBY_PATH, lobby_body(&[1006])).await;
+    let harness = start_timing_at(mock, true, timing, "Lobby").await;
+    wait_hits(&harness, LOBBY_PATH, 1).await;
+
+    let sender = harness.mock.sender();
+    tokio::spawn(async move {
+        for _ in 0..45 {
+            sender
+                .send(r#"{"uri":"/lol-chat/v1/me","eventType":"Update","data":{}}"#)
+                .await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(700)).await;
+
+    assert!(
+        harness.mock.hit_count(LOBBY_PATH) >= 3,
+        "odczyty lobby przy ruchliwym gnieździe: {}",
+        harness.mock.hit_count(LOBBY_PATH)
+    );
+    harness.task.abort();
+}
+
+/// Nieudane pytanie o listę kolejek nie jest powtarzane przy każdym odczycie lobby (to duża
+/// odpowiedź); nazwa kolejki jest do tego czasu pusta.
+#[tokio::test]
+async fn a_failed_queue_list_is_not_asked_for_at_every_lobby_read() {
+    let mock = MockLcu::start(base_routes()).await;
+    mock.set(LOBBY_PATH, lobby_body(&[1006])).await;
+    let harness = start_timing_at(mock, true, timing(), "Lobby").await;
+    // Kilka odczytów w wolnym tempie. Uzupełnianie historii przy połączeniu pyta o listę kolejek
+    // na własną rękę — dlatego punkt odniesienia bierze się po chwili spokoju.
+    wait_hits(&harness, LOBBY_PATH, 3).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let reads = harness.mock.hit_count(LOBBY_PATH);
+    let asked = harness.mock.hit_count(QUEUES_PATH);
+    tokio::time::sleep(timing().tick * 10).await;
+
+    assert!(harness.mock.hit_count(LOBBY_PATH) >= reads + 2);
+    assert_eq!(
+        harness.mock.hit_count(QUEUES_PATH),
+        asked,
+        "lista kolejek pytana ponownie po nieudanej próbie"
+    );
+    assert_eq!(
+        harness.events.first("lobby", |view| !view.is_null()).await["queueName"],
+        json!("")
+    );
+    harness.task.abort();
+}
+
+/// Lobby bez żadnej osoby to brak lobby: interfejs nic nie dostaje.
+#[tokio::test]
+async fn an_empty_lobby_is_no_lobby() {
+    let mock = MockLcu::start(base_routes()).await;
+    mock.set(
+        LOBBY_PATH,
+        serde_json::to_vec(&json!({
+            "members": [],
+            "gameConfig": { "queueId": 450, "maxLobbySize": 5 }
+        }))
+        .unwrap(),
+    )
+    .await;
+    let harness = start_timing_at(mock, true, timing(), "Lobby").await;
+    wait_hits(&harness, LOBBY_PATH, 1).await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    assert_eq!(harness.events.count("lobby"), 0);
+    harness.task.abort();
+}
+
+/// Zmiana języka interfejsu: lobby jest wysyłane od nowa razem ze stanem (jak „Teraz” i „Koniec
+/// gry”), a przy najbliższym tyknięciu czytane ponownie — nazwa kolejki w nowym języku.
+#[tokio::test]
+async fn the_lobby_is_sent_again_with_the_screen_and_read_anew() {
+    let mock = MockLcu::start(base_routes()).await;
+    mock.set(LOBBY_PATH, lobby_body(&[1006])).await;
+    let harness = start_timing_at(mock, true, timing(), "Lobby").await;
+    wait_hits(&harness, LOBBY_PATH, 1).await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let (sent, reads) = (
+        harness.events.count("lobby"),
+        harness.mock.hit_count(LOBBY_PATH),
+    );
+
+    harness.input.send(Input::LanguageChanged).unwrap();
+
+    harness.events.wait("lobby", sent, |_| true).await;
+    wait_hits(&harness, LOBBY_PATH, reads + 1).await;
     harness.task.abort();
 }

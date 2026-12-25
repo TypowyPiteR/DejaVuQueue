@@ -284,6 +284,14 @@ describe("Now", () => {
     expect(screen.getByText("Czekam na rozpoczęcie gry")).toBeInTheDocument();
   });
 
+  it("przed pierwszym stanem od rdzenia nie pokazuje lobby, choćby rdzeń je pamiętał", () => {
+    render(
+      <Now view={null} clientConnected={false} problem={null} phase="Lobby" lobby={lobbyView} unknown />,
+    );
+
+    expect(document.querySelector(".lobby")).toBeNull();
+  });
+
   it("przed pierwszym stanem od rdzenia nie pokazuje żadnego ekranu stanu", () => {
     // Na starcie „klient wyłączony” by mignęło na ułamek sekundy, zanim przyszedł pierwszy stan.
     render(<Now view={null} clientConnected={false} problem={null} unknown />);

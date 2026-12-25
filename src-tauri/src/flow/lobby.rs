@@ -9,9 +9,13 @@ use crate::model::{LobbyPlayer, LobbyView};
 /// Ile ostatnich wspólnych meczów pokazuje dymek karty.
 const RECENT_MATCHES: u32 = 8;
 
-/// Fazy klienta, w których jest lobby i wolno je czytać: lobby, szukanie gry, sprawdzenie gotowości.
+/// Fazy klienta, w których jest lobby i wolno je czytać: lobby, szukanie gry, sprawdzenie
+/// gotowości, zgłoszenie do turnieju (w Clashu zespół czeka w nim z lobby kilkanaście minut).
 pub fn is_lobby_phase(phase: &str) -> bool {
-    matches!(phase, "Lobby" | "Matchmaking" | "ReadyCheck")
+    matches!(
+        phase,
+        "Lobby" | "Matchmaking" | "ReadyCheck" | "CheckedIntoTournament"
+    )
 }
 
 /// Fazy, w których dane lobby zostają na ekranie: dopóki nie przyjdą karty meczu (wybór postaci,
@@ -156,8 +160,42 @@ mod tests {
     }
 
     #[test]
+    fn the_lobby_response_is_parsed_narrowly_and_tolerates_missing_fields() {
+        use crate::lcu::raw::Lobby;
+        // Pełna odpowiedź z polami-poświadczeniami (jak u prawdziwego klienta): czytane są tylko
+        // potrzebne pola, a poświadczenia nie trafiają do struktury.
+        let full: Lobby = serde_json::from_str(
+            r#"{"members":[{"summonerId":1006,"puuid":"p1","summonerIconId":29,"isBot":false,"isSpectator":false,"isLeader":true}],
+                "localMember":{"puuid":"me"},"gameConfig":{"queueId":450,"maxLobbySize":5,"gameMode":"KIWI"},
+                "multiUserChatPassword":"SECRET-chat","mucJwtDto":{"jwt":"SECRET.jwt"}}"#,
+        )
+        .unwrap();
+        assert_eq!(full.members.len(), 1);
+        assert_eq!(full.members[0].puuid, "p1");
+        assert_eq!(full.local_member.puuid, "me");
+        assert_eq!(
+            (full.game_config.queue_id, full.game_config.max_lobby_size),
+            (450, 5)
+        );
+        assert!(
+            !format!("{full:?}").contains("SECRET"),
+            "poświadczenia z odpowiedzi klienta zostały w strukturze"
+        );
+        // Niekompletna odpowiedź: brakujące pola dostają wartości domyślne, nic nie panikuje.
+        let bare: Lobby = serde_json::from_str("{}").unwrap();
+        assert!(bare.members.is_empty() && bare.game_config.queue_id == 0);
+        let no_config: Lobby = serde_json::from_str(r#"{"members":[{}]}"#).unwrap();
+        assert_eq!(no_config.members[0].puuid, "");
+    }
+
+    #[test]
     fn phase_rules() {
-        for phase in ["Lobby", "Matchmaking", "ReadyCheck"] {
+        for phase in [
+            "Lobby",
+            "Matchmaking",
+            "ReadyCheck",
+            "CheckedIntoTournament",
+        ] {
             assert!(is_lobby_phase(phase) && lobby_stays(phase), "{phase}");
         }
         for phase in ["ChampSelect", "GameStart"] {

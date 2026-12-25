@@ -49,6 +49,19 @@ describe("Portrait", () => {
     expect(container.querySelector("img")).toBeNull();
   });
 
+  it("z ikoną przywoływacza bierze ją z klienta, a do tego czasu pokazuje literę nazwy", async () => {
+    // Karta w lobby: nie ma jeszcze postaci, portret to ikona przywoływacza.
+    assetUrl.mockResolvedValue("data:image/jpeg;base64,AAA");
+    const { container } = render(<Portrait iconId={29} initial="Z" />);
+
+    expect(container.querySelector(".champ")).toHaveAttribute("data-k", "Z");
+    await waitFor(() =>
+      expect(container.querySelector(".champ img")).toHaveAttribute("src", "data:image/jpeg;base64,AAA"),
+    );
+    expect(assetUrl).toHaveBeenCalledWith("profile", 29);
+    expect(assetUrl).not.toHaveBeenCalledWith("champion", expect.anything());
+  });
+
   it("dziesięć portretów tej samej postaci to jedno żądanie", async () => {
     assetUrl.mockResolvedValue("data:image/png;base64,AAA");
     championNames.mockResolvedValue(new Map());

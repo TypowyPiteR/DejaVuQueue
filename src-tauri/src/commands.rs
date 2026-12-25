@@ -358,7 +358,7 @@ async fn install_checked(
 
 /// Argumenty startowe programu po restarcie: te, którymi uruchomiono bieżący proces, bez
 /// `--after-pid` i jego wartości — demo zostaje demem, autostart autostartem.
-fn restart_args(args: impl IntoIterator<Item = String>) -> Vec<String> {
+fn restart_args(args: impl IntoIterator<Item = String>, autostart: bool) -> Vec<String> {
     let mut kept = Vec::new();
     let mut skip_value = false;
     for argument in args {
@@ -366,6 +366,8 @@ fn restart_args(args: impl IntoIterator<Item = String>) -> Vec<String> {
             skip_value = false;
         } else if argument == "--after-pid" {
             skip_value = true;
+        } else if !autostart && argument == "--autostart" {
+            // „Restartuj” z okna: użytkownik siedzi przy oknie, więc nowy program ma je pokazać.
         } else {
             kept.push(argument);
         }
@@ -374,6 +376,7 @@ fn restart_args(args: impl IntoIterator<Item = String>) -> Vec<String> {
 }
 
 /// Startuje nowy program i kończy ten; nowy czeka na zakończenie starego (`--after-pid`).
+/// Po aktualizacji program startuje tak jak przed nią — także z `--autostart`, jeśli tak działał.
 fn restart(app: &AppHandle) {
     let failed = |message: String| {
         let _ = app.emit("update-failed", message);
@@ -381,7 +384,7 @@ fn restart(app: &AppHandle) {
     let Ok(exe) = std::env::current_exe() else {
         return failed(text("core.error.unknownProgramFile"));
     };
-    match spawn_replacement(exe) {
+    match spawn_replacement(exe, true) {
         Ok(_) => app.exit(0),
         Err(error) => failed(fill(
             &text("core.error.restartFailed"),
@@ -391,9 +394,9 @@ fn restart(app: &AppHandle) {
 }
 
 /// Nowy proces tego programu: dostał argumenty startowe bieżącego i czeka na jego zamknięcie.
-fn spawn_replacement(exe: PathBuf) -> std::io::Result<std::process::Child> {
+fn spawn_replacement(exe: PathBuf, autostart: bool) -> std::io::Result<std::process::Child> {
     let mut command = std::process::Command::new(exe);
-    command.args(restart_args(std::env::args().skip(1)));
+    command.args(restart_args(std::env::args().skip(1), autostart));
     command
         .arg("--after-pid")
         .arg(std::process::id().to_string());
@@ -420,7 +423,8 @@ pub fn restart_app(app: AppHandle, to_machine: State<'_, ToMachine>) {
     let Ok(exe) = std::env::current_exe() else {
         return failed(text("core.error.unknownProgramFile"));
     };
-    match spawn_replacement(exe) {
+    // Bez `--autostart`: ktoś kliknął „Restartuj” w oknie i chce je zobaczyć po restarcie.
+    match spawn_replacement(exe, false) {
         Ok(_) => app.exit(0),
         Err(error) => failed(fill(
             &text("core.error.restartFailed"),
@@ -846,23 +850,33 @@ mod data_tests {
 
     #[test]
     fn a_restart_hands_the_new_program_the_arguments_this_one_was_started_with() {
-        // Demo ma zostać demem, autostart — autostartem; `--after-pid` z wartością odpada.
-        let args = [
-            "--demo",
-            "--after-pid",
-            "4242",
-            "--demo-debug-port=9222",
-            "--autostart",
-        ]
-        .map(String::from);
+        // Demo ma zostać demem; `--after-pid` z wartością odpada.
+        let args = || {
+            [
+                "--demo",
+                "--after-pid",
+                "4242",
+                "--demo-debug-port=9222",
+                "--autostart",
+            ]
+            .map(String::from)
+        };
 
+        // Po aktualizacji program startuje tak jak przed nią: autostart zostaje.
         assert_eq!(
-            restart_args(args),
+            restart_args(args(), true),
             ["--demo", "--demo-debug-port=9222", "--autostart"]
+        );
+        // „Restartuj” z okna: użytkownik siedzi przy oknie, więc nowy program ma je pokazać —
+        // `--autostart` odpada, bo inaczej okno zniknęłoby do zasobnika zaraz po restarcie
+        // (uwaga recenzenta).
+        assert_eq!(
+            restart_args(args(), false),
+            ["--demo", "--demo-debug-port=9222"]
         );
         // `--after-pid` na końcu bez wartości też nic nie psuje.
         assert_eq!(
-            restart_args(["--demo".into(), "--after-pid".into()]),
+            restart_args(["--demo".into(), "--after-pid".into()], true),
             ["--demo"]
         );
     }

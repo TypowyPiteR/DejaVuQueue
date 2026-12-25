@@ -213,10 +213,19 @@ export default function App() {
   }, [screen, shown]);
 
   // „Restartuj” [zgłoszenie 9, pkt 1]: najpierw zapis niezapisanych notatek jak przy zmianie ekranu,
-  // dopiero potem restart programu.
+  // dopiero potem restart programu. Drugie kliknięcie nic nie robi: program i tak zaraz się
+  // kończy (w budowaniu deweloperskim interfejs przeładowuje się od nowa); gdy polecenie się nie
+  // udało, przycisk znów działa.
+  const restarting = useRef(false);
   const restart = async () => {
-    await flushDrafts(() => {});
-    await api.restart();
+    if (restarting.current) return;
+    restarting.current = true;
+    try {
+      await flushDrafts(() => {});
+      await api.restart();
+    } catch {
+      restarting.current = false;
+    }
   };
 
   const gameId = postgame?.gameId;

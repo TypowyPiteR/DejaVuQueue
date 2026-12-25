@@ -42,9 +42,12 @@ export function Lobby({ view, searching }: { view: LobbyView; searching: boolean
         <div className="col with">
           <div className="coltitle lobby-title">
             {view.queueName && <span className="lobby-queue">{view.queueName}</span>}
-            <span className="lobby-count">
-              {view.members.length}/{view.capacity}
-            </span>
+            {/* Bez pojemności od klienta sam „3/0” nic nie mówi. */}
+            {view.capacity > 0 && (
+              <span className="lobby-count">
+                {view.members.length}/{view.capacity}
+              </span>
+            )}
           </div>
           {view.members.map((member, index) => (
             <PlayerCard
