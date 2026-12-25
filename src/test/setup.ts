@@ -4,6 +4,7 @@ import { cleanup } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 import type {
   AppState,
+  LobbyView,
   MatchPlayerDetail,
   NoteRecord,
   NowView,
@@ -54,6 +55,7 @@ vi.mock("../api", () => ({
     getAppState: vi.fn(async (): Promise<AppState | null> => null),
     getNow: vi.fn(async (): Promise<NowView | null> => null),
     getPostgame: vi.fn(async (): Promise<PostgameView | null> => null),
+    getLobby: vi.fn(async (): Promise<LobbyView | null> => null),
     openHistory: vi.fn(async (): Promise<void> => {}),
     closeHistory: vi.fn(async (): Promise<void> => {}),
     postgameActivity: vi.fn(async (): Promise<void> => {}),
@@ -63,6 +65,7 @@ vi.mock("../api", () => ({
     onAppState: vi.fn(async () => () => {}),
     onNow: vi.fn(async () => () => {}),
     onPostgame: vi.fn(async () => () => {}),
+    onLobby: vi.fn(async () => () => {}),
     onOpenSettings: vi.fn(async () => () => {}),
     onUpdateAvailable: vi.fn(async () => () => {}),
     onUpdateProgress: vi.fn(async () => () => {}),

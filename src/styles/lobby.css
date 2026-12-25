@@ -1,0 +1,71 @@
+/* Ekran lobby [spec 2026-12-25]: jedna kolumna kart wyśrodkowana, szerokość kolumny jak w układzie
+   dwóch kolumn ekranu gry; w kolejce karty rozmyte, a na środku napis jak na ekranie stanu. */
+
+.app.now .lobby {
+  position: relative;
+  flex: 1 0 auto;
+  display: flex;
+}
+
+.app.now .lobby-cards {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  width: 100%;
+  /* Połowa dwukolumnowego układu kart (`.cols`: do 1600 px, odstęp 16 px). */
+  max-width: calc((min(100%, 1600px) - 16px) / 2);
+  max-height: calc(var(--cards, 5) * var(--card-max) + (var(--cards, 5) - 1) * 6px + 29px);
+  margin: auto;
+}
+
+.app.now .lobby-title {
+  flex: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--blue);
+  padding: 0 7px 6px 7px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 7px;
+}
+
+.app.now .lobby-count {
+  color: var(--muted);
+  letter-spacing: 0.06em;
+}
+
+.app.now .lobby[data-searching="true"] .lobby-cards {
+  filter: blur(6px);
+  pointer-events: none;
+  user-select: none;
+}
+
+.app.now .lobby-veil {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 0 24px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.app.now .lobby-veil .status-mark {
+  width: 48px;
+  height: 48px;
+  color: var(--gold);
+}
+
+.app.now .lobby-veil .status-caption {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--text);
+}

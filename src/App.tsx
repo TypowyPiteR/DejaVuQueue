@@ -10,10 +10,19 @@ import { Setup } from "./components/Setup";
 import { TopBar } from "./components/TopBar";
 import { dirtyNotes } from "./lib/notes";
 import type { MatchDraft } from "./lib/notes";
-import type { AppState, NoteRecord, NowView, PostgameView, Tab, View } from "./types";
+import type {
+  AppState,
+  LobbyView,
+  NoteRecord,
+  NowView,
+  PostgameView,
+  Tab,
+  View,
+} from "./types";
 import "./styles/base.css";
 import "./styles/cards.css";
 import "./styles/now.css";
+import "./styles/lobby.css";
 import "./styles/postgame.css";
 import "./styles/history.css";
 import "./styles/settings.css";
@@ -25,6 +34,8 @@ export default function App() {
   const [appState, setAppState] = useState<AppState | null>(null);
   const [now, setNow] = useState<NowView | null>(null);
   const [postgame, setPostgame] = useState<PostgameView | null>(null);
+  // Lobby klienta [spec 2026-12-25]: rdzeń wysyła jego obraz, gdy klient lobby ma, i pusty, gdy go nie ma.
+  const [lobby, setLobby] = useState<LobbyView | null>(null);
   // Ekran pokazywany z opóźnieniem względem stanu, gdy trzeba najpierw zapisać notatki [D20].
   const [shown, setShown] = useState<Screen>("now");
   // Zakładka ustawień istnieje tylko w interfejsie; pozostałe ekrany wyznacza rdzeń.
@@ -59,10 +70,12 @@ export default function App() {
       if (state.view === "setup") {
         setNow(null);
         setPostgame(null);
+        setLobby(null);
       }
     }).then(keep);
     api.onNow(setNow).then(keep);
     api.onPostgame(setPostgame).then(keep);
+    api.onLobby(setLobby).then(keep);
     // „Ustawienia” z menu zasobnika otwierają zakładkę ustawień.
     api
       .onOpenSettings(() => {
@@ -85,6 +98,7 @@ export default function App() {
       setNow((current) => current ?? (outdated || state?.gameId === null ? null : view));
     });
     api.getPostgame().then((view) => setPostgame((current) => current ?? view));
+    api.getLobby().then((view) => setLobby((current) => current ?? view));
     return () => {
       disposed = true;
       unlisteners.forEach((unlisten) => unlisten());
@@ -219,7 +233,7 @@ export default function App() {
       />
       <div className="dqcontent">
         {shown === "now" && (
-          <Now view={now} clientConnected={appState?.clientConnected ?? false} problem={appState?.problem ?? null} phase={appState?.phase ?? null} outside={appState?.outside ?? null} unknown={appState === null} />
+          <Now view={now} clientConnected={appState?.clientConnected ?? false} problem={appState?.problem ?? null} phase={appState?.phase ?? null} outside={appState?.outside ?? null} unknown={appState === null} lobby={lobby} />
         )}
         {shown === "postgame" &&
           (postgame ? (

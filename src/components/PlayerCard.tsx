@@ -47,15 +47,21 @@ export function PlayerCard({
   player,
   isMe = false,
   tip = "right",
+  iconId,
+  initial,
 }: {
   player: NowPlayer;
   isMe?: boolean;
   tip?: Tip;
+  /** Ikona przywoływacza z klienta — zamiast portretu postaci (karta w lobby). */
+  iconId?: number;
+  /** Litera w okręgu portretu, dopóki nie ma ikony przywoływacza. */
+  initial?: string;
 }) {
   const { t } = useTranslation();
   const head = (
     <div className="head">
-      <Portrait championId={player.championId} />
+      <Portrait championId={player.championId} iconId={iconId} initial={initial} />
       <span className="name">{playerName(player)}</span>
       {isMe && <span className="me">{t("common.me")}</span>}
       {!isMe && player.latestNote && <span className="note">📝 „{player.latestNote}”</span>}

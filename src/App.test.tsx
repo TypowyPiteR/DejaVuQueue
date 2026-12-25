@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { api } from "./api";
-import type { AppState, NowView, NoteRecord, PostgameView, SettingsView } from "./types";
+import type { AppState, LobbyView, NowView, NoteRecord, PostgameView, SettingsView } from "./types";
 
 const getAppState = vi.mocked(api.getAppState);
 const getNow = vi.mocked(api.getNow);
@@ -60,8 +60,9 @@ const emit: {
   state: (state: AppState) => void;
   now: (view: NowView) => void;
   postgame: (view: PostgameView) => void;
+  lobby: (view: LobbyView | null) => void;
   settings: () => void;
-} = { state: () => {}, now: () => {}, postgame: () => {}, settings: () => {} };
+} = { state: () => {}, now: () => {}, postgame: () => {}, lobby: () => {}, settings: () => {} };
 
 describe("App", () => {
   beforeEach(() => {
@@ -86,6 +87,10 @@ describe("App", () => {
     });
     vi.mocked(api.onPostgame).mockImplementation(async (handler) => {
       emit.postgame = handler;
+      return () => {};
+    });
+    vi.mocked(api.onLobby).mockImplementation(async (handler) => {
+      emit.lobby = handler;
       return () => {};
     });
     vi.mocked(api.onOpenSettings).mockImplementation(async (handler) => {
@@ -465,6 +470,31 @@ describe("App", () => {
     getAppState.mockResolvedValue({ ...idle, phase: "ChampSelect", gameId: 2 });
     render(<App />);
     expect(await screen.findByText("TwojNick#EUNE", { selector: ".name" })).toBeInTheDocument();
+  });
+
+  it("zdarzenie lobby pokazuje ekran lobby, puste zdarzenie wraca do czekania", async () => {
+    // Spec 2026-12-25: rdzeń wysyła lobby, gdy klient je ma, i pusty obraz, gdy go nie ma.
+    const lobby: LobbyView = {
+      queueName: "Chaos",
+      capacity: 5,
+      members: [
+        { puuid: "ja", gameName: "TwojNick", tagLine: "EUNE", iconId: 29, isMe: true, summary: null, lastMatch: null, latestNote: null, recentMatches: [] },
+        { puuid: "p1", gameName: "Zębak", tagLine: "EUNE", iconId: 29, isMe: false, summary: null, lastMatch: null, latestNote: null, recentMatches: [] },
+      ],
+    };
+    render(<App />);
+    await screen.findByText("Czekam na rozpoczęcie gry");
+
+    await act(async () => {
+      emit.lobby(lobby);
+    });
+    expect(document.querySelector(".lobby")).not.toBeNull();
+    expect(screen.queryByText("Czekam na rozpoczęcie gry")).toBeNull();
+
+    await act(async () => {
+      emit.lobby(null);
+    });
+    expect(await screen.findByText("Czekam na rozpoczęcie gry")).toBeInTheDocument();
   });
 
   it("ustawienia nie kończą ekranu „Koniec gry”", async () => {

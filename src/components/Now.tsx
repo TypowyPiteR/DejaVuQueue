@@ -2,7 +2,8 @@
 
 import type { CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
-import type { NowPlayer, NowView, Outside, Problem } from "../types";
+import type { LobbyView, NowPlayer, NowView, Outside, Problem } from "../types";
+import { Lobby } from "./Lobby";
 import { PlayerCard } from "./PlayerCard";
 import { IconAlert } from "./ui/Icons";
 import { Mark } from "./ui/Mark";
@@ -71,6 +72,7 @@ export function Now({
   phase,
   outside,
   unknown,
+  lobby,
 }: {
   view: NowView | null;
   clientConnected: boolean;
@@ -84,6 +86,9 @@ export function Now({
   /** Pierwszy stan od rdzenia jeszcze nie przyszedł: żaden ekran stanu nie pasuje, więc nic nie
    *  pokazujemy (inaczej na starcie mignęłoby „Klient League nie jest uruchomiony”). */
   unknown?: boolean;
+  /** Lobby klienta wg rdzenia [spec 2026-12-25]: pokazywane w miejscu czekania, gdy klient nie ma
+   *  meczu na ekranie — także w fazach przedgry meczu, dopóki nie przyjdą karty. */
+  lobby?: LobbyView | null;
 }) {
   const { t } = useTranslation();
   const cards = (players: NowPlayer[], enemy: boolean) =>
@@ -91,6 +96,11 @@ export function Now({
       <PlayerCard key={player.puuid} player={player} tip={tipFor(enemy, index, players.length)} />
     ));
   const allies = view ? [view.me, ...view.allies] : [];
+  const idle = idleState(problem, clientConnected, phase, outside);
+  // Lobby [spec 2026-12-25] jest treścią spoczynku: zamiast czekania, z nakładką w kolejce. Rdzeń
+  // zostawia je także w fazach przedgry meczu, więc karty meczu zastępują je bez mignięcia
+  // czekania; ekrany stanu (błąd, klient wyłączony, gra poza zakresem) wygrywają z lobby.
+  const showLobby = !view && !unknown && !!lobby && (idle === "waiting" || idle === "queued");
 
   return (
     <div className="app now">
@@ -110,7 +120,8 @@ export function Now({
           </div>
         </div>
       )}
-      {!view && !unknown && (
+      {showLobby && <Lobby view={lobby} searching={idle === "queued"} />}
+      {!view && !unknown && !showLobby && (
         <Status
           state={idleState(problem, clientConnected, phase, outside)}
           detail={problem?.kind === "failure" || problem?.kind === "unreachable" ? problem.text : undefined}

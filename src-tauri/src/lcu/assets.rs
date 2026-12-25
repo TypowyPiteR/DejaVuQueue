@@ -25,6 +25,8 @@ pub enum AssetKind {
     Item,
     Spell,
     Perk,
+    /// Ikona przywoływacza gracza (karta w lobby).
+    Profile,
 }
 
 impl AssetKind {
@@ -35,6 +37,7 @@ impl AssetKind {
             "item" => Some(Self::Item),
             "spell" => Some(Self::Spell),
             "perk" => Some(Self::Perk),
+            "profile" => Some(Self::Profile),
             _ => None,
         }
     }
@@ -45,6 +48,23 @@ impl AssetKind {
             Self::Item => "item",
             Self::Spell => "spell",
             Self::Perk => "perk",
+            Self::Profile => "profile",
+        }
+    }
+
+    /// Rozszerzenie pliku na dysku — jak format, w którym podaje ją klient.
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Profile => "jpg",
+            _ => "png",
+        }
+    }
+
+    /// Typ ikony w adresie `data:` dla interfejsu.
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Profile => "image/jpeg",
+            _ => "image/png",
         }
     }
 }
@@ -126,7 +146,7 @@ impl AssetCache {
         self.data_dir
             .join("ikony")
             .join(kind.folder())
-            .join(format!("{id}.png"))
+            .join(format!("{id}.{}", kind.extension()))
     }
 
     /// Ikona już pobrana wcześniej.
@@ -148,6 +168,8 @@ impl AssetCache {
         }
         let remote = match kind {
             AssetKind::Champion => format!("/lol-game-data/assets/v1/champion-icons/{id}.png"),
+            // Ikony przywoływaczy klient podaje tylko jako JPEG (sprawdzone na żywym kliencie 2026-12-25).
+            AssetKind::Profile => format!("/lol-game-data/assets/v1/profile-icons/{id}.jpg"),
             AssetKind::Item => icon_of::<ItemMeta>(db, lcu, "items", ITEMS_URL, id).await?,
             AssetKind::Spell => icon_of::<SpellMeta>(db, lcu, "spells", SPELLS_URL, id).await?,
             AssetKind::Perk => icon_of::<PerkMeta>(db, lcu, "perks", PERKS_URL, id).await?,
@@ -271,6 +293,20 @@ mod tests {
         assert_eq!(AssetKind::parse("spell"), Some(AssetKind::Spell));
         assert_eq!(AssetKind::parse("perk"), Some(AssetKind::Perk));
         assert_eq!(AssetKind::parse("rune"), None);
+    }
+
+    #[test]
+    fn profile_icons_are_kept_apart_from_champion_portraits() {
+        // Ikona przywoływacza (karta w lobby) to JPEG w osobnym folderze; portrety postaci to PNG.
+        let dir = tempfile::TempDir::new().unwrap();
+        let cache = AssetCache::new(dir.path());
+        let profile = AssetKind::parse("profile").expect("rodzaj ikony");
+        assert_eq!(
+            cache.path(profile, 29),
+            dir.path().join("ikony").join("profile").join("29.jpg")
+        );
+        assert_eq!(profile.mime(), "image/jpeg");
+        assert_eq!(AssetKind::Champion.mime(), "image/png");
     }
 
     #[test]

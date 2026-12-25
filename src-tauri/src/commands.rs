@@ -726,8 +726,9 @@ fn client() -> AppResult<LcuClient> {
     LcuClient::new(&creds)
 }
 
-/// Ikona jako adres `data:image/png;base64,…`. Bez klienta League i bez ikony w pamięci
-/// podręcznej odpowiada `NotFound` — interfejs pokazuje wtedy kafelek z literą.
+/// Ikona jako adres `data:image/…;base64,…` (portrety postaci to PNG, ikony przywoływaczy JPEG).
+/// Bez klienta League i bez ikony w pamięci podręcznej odpowiada `NotFound` — interfejs pokazuje
+/// wtedy kafelek z literą.
 #[tauri::command]
 pub async fn asset_url(db: State<'_, Arc<Db>>, kind: String, id: i64) -> AppResult<String> {
     let kind = AssetKind::parse(&kind)
@@ -743,7 +744,8 @@ pub async fn asset_url(db: State<'_, Arc<Db>>, kind: String, id: i64) -> AppResu
     };
     let bytes = joined(tokio::task::spawn_blocking(move || std::fs::read(path)).await)?;
     Ok(format!(
-        "data:image/png;base64,{}",
+        "data:{};base64,{}",
+        kind.mime(),
         base64::engine::general_purpose::STANDARD.encode(bytes)
     ))
 }

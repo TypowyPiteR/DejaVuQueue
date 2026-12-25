@@ -8,6 +8,7 @@ import type { Lang } from "./i18n";
 import type {
   AppState,
   ItemMeta,
+  LobbyView,
   MatchPlayerDetail,
   NoteRecord,
   NowView,
@@ -23,6 +24,8 @@ export const api = {
   getAppState: () => invoke<AppState | null>("get_app_state"),
   getNow: () => invoke<NowView | null>("get_now"),
   getPostgame: () => invoke<PostgameView | null>("get_postgame"),
+  /** Lobby klienta League wysłane ostatnio; `null`, gdy klient nie ma lobby. */
+  getLobby: () => invoke<LobbyView | null>("get_lobby"),
   hideWindow: () => invoke<void>("hide_window"),
   quit: () => invoke<void>("quit"),
   openHistory: () => invoke<void>("open_history"),
@@ -73,7 +76,7 @@ export const api = {
   installUpdate: () => invoke<void>("install_update"),
 
   // Ikona jako adres `data:image/png;base64,…`; `NotFound`, gdy nie ma klienta League ani ikony w pamięci.
-  assetUrl: (kind: "champion" | "item" | "spell" | "perk", id: number) =>
+  assetUrl: (kind: "champion" | "item" | "spell" | "perk" | "profile", id: number) =>
     invoke<string>("asset_url", { kind, id }),
   itemMeta: (id: number) => invoke<ItemMeta | null>("item_meta", { id }),
   /** Pusta fraza daje całą listę (najwięcej meczów na początku); `limit` — ilu graczy naraz. */
@@ -104,6 +107,9 @@ export const api = {
     listen<NowView>("now", (event) => handler(event.payload)),
   onPostgame: (handler: (view: PostgameView) => void): Promise<UnlistenFn> =>
     listen<PostgameView>("postgame", (event) => handler(event.payload)),
+  /** Lobby klienta: obraz, gdy klient lobby ma; `null`, gdy go nie ma. */
+  onLobby: (handler: (view: LobbyView | null) => void): Promise<UnlistenFn> =>
+    listen<LobbyView | null>("lobby", (event) => handler(event.payload)),
   onOpenSettings: (handler: () => void): Promise<UnlistenFn> =>
     listen<unknown>("open-settings", () => handler()),
   /** Sprawdzanie w tle znalazło nową wersję. */

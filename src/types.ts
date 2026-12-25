@@ -105,6 +105,31 @@ export interface NowView {
   enemies: NowPlayer[];
 }
 
+/** Osoba w lobby klienta; w lobby nie ma jeszcze postaci, więc portret to ikona przywoływacza. */
+export interface LobbyPlayer {
+  puuid: string;
+  gameName: string;
+  tagLine: string;
+  iconId: number;
+  isMe: boolean;
+  /** `null`, gdy nie było jeszcze wspólnego meczu ze statystykami. */
+  summary: Summary | null;
+  lastMatch: MatchLine | null;
+  latestNote: string | null;
+  /** Ostatnie wspólne mecze ze statystykami, od najnowszego (dymek karty). */
+  recentMatches: MatchLine[];
+}
+
+/** Lobby klienta League: osoby, które są w nim teraz, i ich wspólna historia z użytkownikiem. */
+export interface LobbyView {
+  /** Nazwa kolejki albo trybu; pusta, gdy klient jej nie podał. */
+  queueName: string;
+  /** Ile osób zmieści się w lobby. */
+  capacity: number;
+  /** Użytkownik pierwszy. */
+  members: LobbyPlayer[];
+}
+
 export interface PostgamePlayer {
   puuid: string;
   gameName: string;

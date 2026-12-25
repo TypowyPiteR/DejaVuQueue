@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { MatchLine, NowPlayer, NowView, Summary } from "../types";
+import type { LobbyView, MatchLine, NowPlayer, NowView, Summary } from "../types";
 import { Now } from "./Now";
 
 const history: { summary: Summary; lastMatch: MatchLine } = {
@@ -232,6 +232,56 @@ describe("Now", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // Ekran lobby [spec 2026-12-25]: w fazie lobby i w kolejce zamiast czekania, w fazach przedgry
+  // meczu dopóki nie ma kart, a poza tym ekrany stanu i karty meczu wygrywają.
+  const lobbyView: LobbyView = {
+    queueName: "Chaos",
+    capacity: 5,
+    members: [
+      { puuid: "ja", gameName: "TwojNick", tagLine: "EUNE", iconId: 29, isMe: true, summary: null, lastMatch: null, latestNote: null, recentMatches: [] },
+      { puuid: "p1", gameName: "Zębak", tagLine: "EUNE", iconId: 29, isMe: false, summary: null, lastMatch: null, latestNote: null, recentMatches: [] },
+    ],
+  };
+
+  it("w fazie Lobby pokazuje lobby zamiast czekania", () => {
+    render(<Now view={null} clientConnected problem={null} phase="Lobby" lobby={lobbyView} />);
+
+    expect(document.querySelector(".lobby")).not.toBeNull();
+    expect(screen.queryByText("Czekam na rozpoczęcie gry")).toBeNull();
+  });
+
+  it("w kolejce lobby zostaje z nakładką „Czekam w kolejce”", () => {
+    render(<Now view={null} clientConnected problem={null} phase="Matchmaking" lobby={lobbyView} />);
+
+    expect(document.querySelector(".lobby")?.getAttribute("data-searching")).toBe("true");
+    expect(screen.getByText("Czekam w kolejce")).toBeInTheDocument();
+  });
+
+  it("lobby zostaje w fazie ChampSelect, dopóki nie ma kart meczu", () => {
+    render(<Now view={null} clientConnected problem={null} phase="ChampSelect" lobby={lobbyView} />);
+
+    expect(document.querySelector(".lobby")).not.toBeNull();
+    expect(document.querySelector(".lobby")?.getAttribute("data-searching")).toBe("false");
+  });
+
+  it("karty meczu i ekrany stanu wygrywają z lobby", () => {
+    const first = render(<Now view={null} clientConnected={false} problem={null} phase="Lobby" lobby={lobbyView} />);
+    expect(document.querySelector(".lobby")).toBeNull();
+    expect(screen.getByText("Klient League nie jest uruchomiony")).toBeInTheDocument();
+    first.unmount();
+
+    render(<Now view={view} clientConnected problem={null} phase="ChampSelect" lobby={lobbyView} />);
+    expect(document.querySelector(".lobby")).toBeNull();
+    expect(screen.getByText("Sojusznicy")).toBeInTheDocument();
+  });
+
+  it("bez lobby w fazie Lobby jest czekanie", () => {
+    render(<Now view={null} clientConnected problem={null} phase="Lobby" lobby={null} />);
+
+    expect(document.querySelector(".lobby")).toBeNull();
+    expect(screen.getByText("Czekam na rozpoczęcie gry")).toBeInTheDocument();
   });
 
   it("przed pierwszym stanem od rdzenia nie pokazuje żadnego ekranu stanu", () => {
