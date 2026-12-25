@@ -8,6 +8,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::mpsc::Sender;
+use std::time::Duration;
 
 /// Nazwa pliku dziennika w folderze danych.
 pub const LOG_FILE: &str = "dejavu-queue.log";
@@ -93,6 +94,22 @@ pub fn settle() {
             let _ = done.recv();
         }
     }
+}
+
+/// Czeka najwyżej `wait`, aż wpisy nadane przed tym wywołaniem znajdą się w pliku
+/// [zgłoszenie 12, pkt 1]. Program woła to przed wyjściem: wątek dziennika ginie razem z procesem,
+/// więc wpisy czekające w kolejce nie zdążyłyby trafić do pliku. `true`, gdy nie było czego czekać
+/// albo wszystko zostało zapisane; `false`, gdy czas minął.
+pub fn drain(wait: Duration) -> bool {
+    let Some(queue) = QUEUE.get() else {
+        return true;
+    };
+    let (ack, done) = std::sync::mpsc::sync_channel(1);
+    // Nikt nie czyta kolejki: nie ma na co czekać.
+    if queue.send(Entry::Settled(ack)).is_err() {
+        return true;
+    }
+    done.recv_timeout(wait).is_ok()
 }
 
 /// Czas `ms` od epoki zapisany jak w ISO 8601 w UTC, z milisekundami.
@@ -474,7 +491,15 @@ mod tests {
         // Zmiana folderu danych: dalsze wpisy idą do nowego katalogu.
         start(second.path());
         log("phase", "None source=poll");
-        settle();
+        // Odczekanie przed wyjściem [zgłoszenie 12, pkt 1]: wpisy nadane przed nim trafiają do
+        // pliku, choć nikt nie woła `settle` — tak robi program przed zakończeniem.
+        for index in 0..300 {
+            log("entry", format!("number={index}"));
+        }
+        assert!(
+            drain(Duration::from_secs(5)),
+            "odczekanie dziennika nie zdążyło"
+        );
 
         let in_first = read(first.path(), LOG_FILE);
         let in_second = read(second.path(), LOG_FILE);
@@ -484,10 +509,23 @@ mod tests {
             "{in_first}"
         );
         assert!(in_second.contains("phase None source=poll"), "{in_second}");
+        for index in 0..300 {
+            assert!(
+                in_second.contains(&format!("entry number={index}")),
+                "brak wpisu {index}"
+            );
+        }
         // Drugi katalog dostał własny wpis o starcie, a żaden wpis nie wymienia nazw graczy.
         assert!(in_second.contains(" start version="), "{in_second}");
         assert!(
             !in_first.contains("dejavu-queue.sqlite") && !in_second.contains("dejavu-queue.sqlite")
         );
+    }
+
+    #[test]
+    fn drain_without_a_running_journal_is_harmless() {
+        // Dziennik działa w procesie wspólnie z innym testem albo wcale — w obu przypadkach
+        // odczekanie nie może nic zgubić ani zawiesić.
+        assert!(drain(Duration::from_secs(5)));
     }
 }

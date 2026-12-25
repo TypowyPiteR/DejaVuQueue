@@ -306,8 +306,19 @@ pub fn run() {
             commands::pending_update,
             commands::install_update,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_, event| {
+            // Przed wyjściem [zgłoszenie 12, pkt 1]: wpisy dziennika czekają w kolejce osobnego
+            // wątku, który ginie razem z procesem — trzeba je odczekać, z limitem czasu. Każde
+            // wyjście programu („Zakończ”, „Restartuj”, aktualizacja) przechodzi przez te zdarzenia.
+            if matches!(
+                event,
+                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+            ) {
+                journal::drain(Duration::from_secs(2));
+            }
+        });
 }
 
 /// Skąd brać wydania: sekcja `plugins.updater` konfiguracji. Zmienna środowiskowa
