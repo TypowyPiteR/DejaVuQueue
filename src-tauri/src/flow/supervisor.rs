@@ -14,7 +14,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{self, MissedTickBehavior};
 
 use crate::db::Db;
-use crate::db::matches::{delete_unfinished, get_match, upsert_skeleton};
+use crate::db::matches::{delete_unfinished, get_match, has_match, upsert_skeleton};
 use crate::error::{AppError, AppResult, LcuError};
 use crate::journal;
 use crate::lcu::finder::Credentials;
@@ -1372,8 +1372,29 @@ pub async fn wait_for_stats_with<S: Source>(
         if full.participants.is_empty() {
             continue;
         }
-        let account = lcu.current_summoner().await.ok();
-        let account_puuid = account.map_or(String::new(), |summoner| summoner.puuid);
+        // Konto użytkownika: niepełna odpowiedź klienta (konto bez identyfikatora) jest jak brak
+        // konta [zgłoszenie 12, pkt 2].
+        let account_puuid = asked_account(lcu)
+            .await
+            .ok()
+            .flatten()
+            .map_or(String::new(), |summoner| summoner.puuid);
+        // Mecz bez rekordu w bazie i bez znanego konta nie ma właściciela: to nie jest błąd
+        // działania — mecz dopisze uzupełnianie braków, gdy konto będzie znane. Rekord, który już
+        // jest (szkielet), ma zapisany identyfikator konta, więc statystyki można zapisać od razu.
+        if account_puuid.is_empty() {
+            // Bazy nie da się zapytać (zajęta, uszkodzona): mecz idzie dalej jak dotąd — sam zapis
+            // zgłosi ewentualny błąd bazy.
+            let known = db
+                .lock()
+                .ok()
+                .and_then(|conn| has_match(&conn, game_id).ok())
+                .unwrap_or(true);
+            if !known {
+                journal::log("stats", "waiting-for-account");
+                return false;
+            }
+        }
         return match crate::matches::save_full_match(db, game_id, &full, &account_puuid, "") {
             Ok(Saved::Match { .. }) => true,
             Ok(Saved::Filtered) => false,
@@ -1427,6 +1448,16 @@ async fn next_event(feed: Option<&mut Box<dyn EventFeed>>) -> Option<LcuEvent> {
 
 /// Komunikat ekranu „klient niedostępny”: przy błędzie połączenia sam szczegół techniczny,
 /// bo napis nad nim mówi już o braku połączenia.
+/// Pyta o konto klienta: `Ok(None)`, gdy klient jeszcze go nie podał (404) albo podał bez
+/// identyfikatora — niepełna odpowiedź w trakcie logowania nie jest kontem [zgłoszenie 12, pkt 2].
+async fn asked_account<S: Source>(lcu: &S) -> AppResult<Option<CurrentSummoner>> {
+    match lcu.current_summoner().await {
+        Ok(current) => Ok((!current.puuid.is_empty()).then_some(current)),
+        Err(AppError::Lcu(LcuError::NotFound)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// Czeka na konto klienta, który już odpowiada, a jeszcze się nie loguje (404 na pytanie o konto):
 /// pyta co `wait`, łącznie [`ACCOUNT_RETRIES`] + 1 razy. `Ok(None)` — klient nadal bez konta, a to
 /// nie jest błąd; inne błędy (klient zniknął, odrzucił poświadczenia) wracają do zgłoszenia.
@@ -1435,17 +1466,13 @@ async fn wait_for_account<S: Source>(
     wait: Duration,
 ) -> AppResult<Option<CurrentSummoner>> {
     for _ in 0..ACCOUNT_RETRIES {
-        match lcu.current_summoner().await {
-            Ok(current) => return Ok(Some(current)),
-            Err(AppError::Lcu(LcuError::NotFound)) => tokio::time::sleep(wait).await,
+        match asked_account(lcu).await {
+            Ok(Some(current)) => return Ok(Some(current)),
+            Ok(None) => tokio::time::sleep(wait).await,
             Err(error) => return Err(error),
         }
     }
-    match lcu.current_summoner().await {
-        Ok(current) => Ok(Some(current)),
-        Err(AppError::Lcu(LcuError::NotFound)) => Ok(None),
-        Err(error) => Err(error),
-    }
+    asked_account(lcu).await
 }
 
 fn unreachable_text(error: &AppError) -> String {

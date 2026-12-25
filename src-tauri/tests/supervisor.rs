@@ -453,6 +453,109 @@ async fn client_that_never_logs_in_is_asked_a_bounded_number_of_times() {
     harness.task.abort();
 }
 
+/// [zgłoszenie 12, pkt 2] Konto bez identyfikatora (niepełna odpowiedź klienta) nie jest kontem:
+/// program czeka na nie jak na logowanie — nie zgłasza błędu i nie rusza z uzupełnianiem. Wcześniejsza
+/// wersja brała takie konto za prawdziwe, a zapis meczu z pustym identyfikatorem kończył się
+/// „błędem bazy danych”.
+#[tokio::test]
+async fn an_account_without_an_id_is_waited_for_like_no_account() {
+    const INDEX: &str = "/lol-match-history/v1/products/lol/current-summoner/matches";
+    const NO_ID: &[u8] = br#"{"puuid":"","gameName":"Gracz","tagLine":"EUNE"}"#;
+    let mut routes = base_routes();
+    routes.retain(|(path, _)| path != ME_PATH);
+    let mock = MockLcu::start(routes).await;
+    mock.set(ME_PATH, NO_ID).await;
+    let harness = start_on(mock, true).await;
+
+    // Program pyta o konto ponownie (z przerwami), niczego nie zgłasza i nie rusza z uzupełnianiem.
+    wait_hits(&harness, ME_PATH, 2).await;
+    assert!(
+        problems(&harness).is_empty(),
+        "konto bez identyfikatora zgłoszone jako problem: {:?}",
+        problems(&harness).first()
+    );
+    assert_eq!(
+        harness.mock.hit_count(INDEX),
+        0,
+        "uzupełnianie ruszyło z kontem bez identyfikatora"
+    );
+
+    // Klient podaje pełne konto — uzupełnianie rusza, nadal bez błędu.
+    harness
+        .mock
+        .set(ME_PATH, fixture("current-summoner.json"))
+        .await;
+    wait_hits(&harness, INDEX, 1).await;
+    assert!(
+        problems(&harness).is_empty(),
+        "{:?}",
+        problems(&harness).first()
+    );
+    harness.task.abort();
+}
+
+/// [zgłoszenie 12, pkt 2] Statystyki meczu bez rekordu w bazie i konto bez identyfikatora: mecz nie ma
+/// właściciela — funkcja nie zgłasza błędu, nie zapisuje meczu i zostawia go uzupełnianiu braków.
+/// Gdy rekord już jest (szkielet zapisany z kontem), jego konto wystarcza i statystyki są zapisywane.
+#[tokio::test]
+async fn stats_without_a_record_and_a_known_account_wait_for_the_backfill() {
+    use std::collections::HashMap;
+
+    use dejavu_queue_lib::flow::source::{LiveSource, Source};
+    use dejavu_queue_lib::lcu::raw::{CurrentSummoner, GameflowSession};
+
+    const NO_ID: &[u8] = br#"{"puuid":"","gameName":"Gracz","tagLine":"EUNE"}"#;
+    let mut routes = base_routes();
+    routes.push((FULL_MATCH_PATH.to_string(), full_match_for(NEW_GAME)));
+    let mock = MockLcu::start(routes).await;
+    mock.set(ME_PATH, NO_ID).await;
+    let creds = Credentials {
+        port: mock.port,
+        token: mock.token.clone(),
+    };
+    let (source, _feed) = LiveSource::open(&creds, ReconnectPolicy::default(), false)
+        .await
+        .unwrap();
+    let db = Arc::new(open_in_memory().unwrap());
+    let events = Collector::default();
+    let delays = [Duration::from_millis(10)];
+
+    let saved = dejavu_queue_lib::flow::supervisor::wait_for_stats_with(
+        &source, &db, NEW_GAME, &events, &delays,
+    )
+    .await;
+
+    assert!(!saved, "mecz bez właściciela uznany za zapisany");
+    assert_eq!(events.count("error"), 0);
+    assert!(
+        !has_match(&db.lock().unwrap(), NEW_GAME).unwrap(),
+        "mecz zapisany bez znanego konta"
+    );
+
+    // Szkielet meczu zapisany wcześniej z kontem: statystyki są zapisywane od razu.
+    let session: GameflowSession =
+        serde_json::from_slice(&new_game_session("ChampSelect")).unwrap();
+    let account: CurrentSummoner =
+        serde_json::from_slice(&fixture("current-summoner.json")).unwrap();
+    let skeleton =
+        dejavu_queue_lib::matches::skeleton_from_session(&session, &account, &HashMap::new())
+            .unwrap();
+    dejavu_queue_lib::db::matches::upsert_skeleton(&db.lock().unwrap(), &skeleton).unwrap();
+
+    let saved = dejavu_queue_lib::flow::supervisor::wait_for_stats_with(
+        &source, &db, NEW_GAME, &events, &delays,
+    )
+    .await;
+
+    assert!(saved, "statystyki meczu ze szkieletem nie zostały zapisane");
+    let record = get_match(&db.lock().unwrap(), NEW_GAME).unwrap().unwrap();
+    assert_eq!(
+        (record.account_puuid.as_str(), record.stats_fetched),
+        (ME, true)
+    );
+    assert_eq!(events.count("error"), 0);
+}
+
 /// Klient znika, gdy program czeka na jego zalogowanie, i wraca już zalogowany (uwaga recenzenta
 /// do zgłoszenia 9, pkt 4). Czekanie z tamtego połączenia przerywa: po powrocie klienta
 /// uzupełnianie braków rusza od nowa i żaden błąd nie zostaje po starym połączeniu.
