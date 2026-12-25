@@ -110,6 +110,11 @@ async function putIcons(dataDir) {
   for (const id of pools.items) {
     jobs.push([join("item", `${id}.png`), `${images}/item/${id}.png`]);
   }
+  // Ikony przywoływaczy kart lobby demo (niskie numery, jak w `Demo::set_lobby`). Klient daje je
+  // jako JPEG, tu są PNG — program bierze każdą z tych dwóch postaci pliku.
+  for (const id of [0, 1, 2, 3, 4]) {
+    jobs.push([join("profile", `${id}.png`), `${images}/profileicon/${id}.png`]);
+  }
   // Runy: Data Dragon ich nie udostępnia, więc idą z CommunityDragon — lustra danych gry.
   // Ścieżka bierze się z jego listy run, tylko całkowicie małymi literami (w liście jest
   // „Styles/Domination/…”, w magazynie „styles/domination/…”). Gdy ich nie uda się pobrać, kółka
@@ -634,6 +639,24 @@ async function attempt() {
     return true;
   });
   await shot("screenshot-settings.png", ".app.settings");
+
+  // 5. „Lobby”: lobby przed grą w następnym cyklu demo (pod ustawieniami cykl szedł dalej) —
+  //    cztery osoby, zanim „klient” zacznie szukać gry. To okno trwa kilka sekund, więc zrzut
+  //    robi się zaraz po jego początku.
+  await run(async () => {
+    document.querySelectorAll(".dqtab")[0].click();
+    return true;
+  });
+  await waitFor(
+    `(() => {
+      const lobby = document.querySelector(".app.now .lobby");
+      return Boolean(lobby) && lobby.dataset.searching !== "true" && lobby.querySelectorAll(".pcard").length >= 4;
+    })()`,
+    "ekran „Lobby”",
+    330_000,
+  );
+  await sleep(700);
+  await shot("screenshot-lobby.png", ".app.now .lobby .pcard");
   return withoutIcons;
 }
 

@@ -117,6 +117,7 @@ jobs:
             ${{ steps.pack.outputs.zip }}
             ${{ steps.pack.outputs.zip }}.sig
             latest.json
+            shots/screenshot-lobby.png
             shots/screenshot-game.png
             shots/screenshot-postgame.png
             shots/screenshot-history.png

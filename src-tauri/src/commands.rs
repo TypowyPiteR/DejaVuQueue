@@ -18,7 +18,7 @@ use crate::error::{AppError, AppResult, LcuError};
 use crate::flow::source::{LiveSource, Source};
 use crate::flow::state::Input;
 use crate::lcu::assets::{
-    AssetCache, AssetKind, ItemMeta, champion_names as cached_champion_names,
+    AssetCache, AssetKind, ItemMeta, champion_names as cached_champion_names, image_mime,
 };
 use crate::lcu::finder::find_client;
 use crate::lcu::http::LcuClient;
@@ -794,7 +794,7 @@ pub async fn asset_url(db: State<'_, Arc<Db>>, kind: String, id: i64) -> AppResu
     let bytes = joined(tokio::task::spawn_blocking(move || std::fs::read(path)).await)?;
     Ok(format!(
         "data:{};base64,{}",
-        kind.mime(),
+        image_mime(kind, &bytes),
         base64::engine::general_purpose::STANDARD.encode(bytes)
     ))
 }

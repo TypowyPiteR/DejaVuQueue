@@ -59,13 +59,21 @@ impl AssetKind {
             _ => "png",
         }
     }
+}
 
-    /// Typ ikony w adresie `data:` dla interfejsu.
-    pub fn mime(self) -> &'static str {
-        match self {
-            Self::Profile => "image/jpeg",
-            _ => "image/png",
-        }
+/// Typ ikony w adresie `data:` dla interfejsu — wg zawartości pliku: klient daje ikony
+/// przywoływaczy jako JPEG, a skrypt zrzutów wydania wstawia je jako PNG. Dla nieznanej
+/// zawartości — wg rodzaju ikony.
+pub fn image_mime(kind: AssetKind, bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"\x89PNG") {
+        return "image/png";
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return "image/jpeg";
+    }
+    match kind {
+        AssetKind::Profile => "image/jpeg",
+        _ => "image/png",
     }
 }
 
@@ -149,10 +157,22 @@ impl AssetCache {
             .join(format!("{id}.{}", kind.extension()))
     }
 
-    /// Ikona już pobrana wcześniej.
+    /// Ikona już pobrana wcześniej. Klient zapisuje ikony przywoływaczy jako `.jpg`, a skrypt
+    /// zrzutów wydania wstawia je jako `.png` pod tym samym numerem — każda jest brana.
     pub fn cached(&self, kind: AssetKind, id: i64) -> Option<PathBuf> {
         let path = self.path(kind, id);
-        path.is_file().then_some(path)
+        if path.is_file() {
+            return Some(path);
+        }
+        if kind == AssetKind::Profile {
+            let png = self
+                .data_dir
+                .join("ikony")
+                .join(kind.folder())
+                .join(format!("{id}.png"));
+            return png.is_file().then_some(png);
+        }
+        None
     }
 
     /// Zwraca ścieżkę ikony; pobiera ją z klienta, jeśli jej jeszcze nie ma na dysku.
@@ -297,16 +317,29 @@ mod tests {
 
     #[test]
     fn profile_icons_are_kept_apart_from_champion_portraits() {
-        // Ikona przywoływacza (karta w lobby) to JPEG w osobnym folderze; portrety postaci to PNG.
+        // Ikona przywoływacza (karta w lobby) to osobny folder; klient daje JPEG, a skrypt zrzutów
+        // wstawia PNG pod tym samym numerem — każda jest brana, a typ w adresie `data:` wynika
+        // z zawartości pliku.
         let dir = tempfile::TempDir::new().unwrap();
         let cache = AssetCache::new(dir.path());
         let profile = AssetKind::parse("profile").expect("rodzaj ikony");
+        assert_eq!(cache.cached(profile, 29), None);
+        let png = dir.path().join("ikony").join("profile").join("29.png");
+        std::fs::create_dir_all(png.parent().unwrap()).unwrap();
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+        assert_eq!(cache.cached(profile, 29), Some(png));
+        assert_eq!(image_mime(profile, b"\x89PNG\r\n"), "image/png");
+        assert_eq!(image_mime(profile, b"\xFF\xD8\xFF\xE0"), "image/jpeg");
+        assert_eq!(image_mime(profile, b"??"), "image/jpeg");
+        assert_eq!(
+            image_mime(AssetKind::Champion, b"\xFF\xD8\xFF"),
+            "image/jpeg"
+        );
+        assert_eq!(image_mime(AssetKind::Champion, b"??"), "image/png");
         assert_eq!(
             cache.path(profile, 29),
             dir.path().join("ikony").join("profile").join("29.jpg")
         );
-        assert_eq!(profile.mime(), "image/jpeg");
-        assert_eq!(AssetKind::Champion.mime(), "image/png");
     }
 
     #[test]

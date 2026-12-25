@@ -34,8 +34,9 @@ function whatsNew() {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
-  // Zmiany, których użytkownik wydania nie zobaczy: poprawki po recenzji, skrypt zrzutów, dane demo.
-  const internal = /^(review findings|the (release )?screenshot script|the demo )/;
+  // Zmiany, których użytkownik wydania nie zobaczy: poprawki po recenzji, skrypt zrzutów, dane demo,
+  // sam opis wydania.
+  const internal = /^(review findings|the (release )?screenshot script|the demo'?s\b|the release notes\b)/i;
   const visible = subjects
     .filter((subject) => /^(feat|fix)(\([^)]*\))?!?:\s/.test(subject))
     .map((subject) => subject.replace(/^(feat|fix)(\([^)]*\))?!?:\s*/, ""))
@@ -48,13 +49,15 @@ function whatsNew() {
 
 const shot = (name) => `${github}/releases/download/${tag}/screenshot-${name}.png`;
 
-process.stdout.write(`**Déjà Queue** shows who you play League of Legends with. When a game starts it lists your teammates and opponents and whether you have met them before — when, in which mode, with what result and K/D/A. After the game you can leave a note on every player, and in **History** you search players and browse the matches you share, with the build, spells, runes and stats of each one. Everything stays on your computer: the app only reads the local League client (read-only) and has no telemetry.
+process.stdout.write(`**Déjà Queue** shows who you play League of Legends with. While the League client is in a lobby it lists the people in it; when a game starts it lists your teammates and opponents and whether you have met them before — when, in which mode, with what result and K/D/A. After the game you can leave a note on every player, and in **History** you search players and browse the matches you share, with the build, spells, runes and stats of each one. Everything stays on your computer: the app only reads the local League client (read-only) and has no telemetry.
 
-| Game | Postgame |
+| Lobby | Game |
 |:--:|:--:|
-| ![The Game screen](${shot("game")}) | ![The Postgame screen](${shot("postgame")}) |
-| **History** | **Settings** |
-| ![The History screen](${shot("history")}) | ![The Settings screen](${shot("settings")}) |
+| ![The Lobby screen](${shot("lobby")}) | ![The Game screen](${shot("game")}) |
+| **Postgame** | **History** |
+| ![The Postgame screen](${shot("postgame")}) | ![The History screen](${shot("history")}) |
+| **Settings** | |
+| ![The Settings screen](${shot("settings")}) | |
 
 *The screenshots show this version with sample data from the demo mode.*
 
