@@ -18,6 +18,10 @@ version.*
 
 ## What it does
 
+- **Lobby.** When the League client is in a lobby, the screen lists the people in it — the same cards
+  as on the Game screen, with summoner icons: the matches you share, your win–loss balance, the last
+  encounter and your notes. While the client is searching for a match the list stays, blurred, with
+  "Waiting in the queue" in the middle. When champion select starts, the match cards take its place.
 - **Game.** When a game is found, the screen lists allies and enemies with champion portraits, the
   number of matches you share, your win–loss balance against them and the last encounter; hover a
   card for the shared matches and your notes. The window does not jump in front of the game: only its
@@ -37,6 +41,9 @@ version.*
 
   ![The History screen](https://github.com/TypowyPiteR/DejaVuQueue/releases/latest/download/screenshot-history.png)
 
+- **Title bar.** The tabs Game / History / Settings sit in the middle; on the right there is
+  **Restart** (the circular arrow), which saves unsaved note text and restarts the app, and the
+  window buttons.
 - **Tray.** The close button hides the window to the tray (the app keeps running and detecting
   games); the tray menu has Open, History, Settings and Quit. Started with Windows, the app waits in
   the tray — autostart can be turned off in the settings.
