@@ -752,7 +752,13 @@ impl Demo {
         let person = |summoner_id: &u64| LobbyMember {
             puuid: format!("demo-{summoner_id}"),
             summoner_id: *summoner_id,
-            summoner_icon_id: *summoner_id as i64,
+            // Niskie numery ikon przywoływaczy ma każdy klient (sprawdzone na żywym 2026-12-25);
+            // użytkownik ma ikonę 0, żeby nie zgadzała się z pierwszym graczem demo.
+            summoner_icon_id: if *summoner_id == OWNER.summoner_id {
+                0
+            } else {
+                (*summoner_id % 100) as i64
+            },
             is_bot: false,
             is_spectator: false,
         };
@@ -822,15 +828,12 @@ pub async fn play(
         pause(10).await;
         demo.set_unreachable(false);
         pause(6).await;
-        if let Some(input) = &input {
-            let failure = AppError::core_args("core.error.db", &["database is locked"]);
-            let _ = input.send(Input::Problem(failure.to_string()));
-        }
-        pause(8).await;
 
         // Lobby przed grą [spec 2026-12-25]: użytkownik z dwoma osobami, po chwili dołącza
         // trzecia; potem szukanie gry i sprawdzenie gotowości — lobby z rozmyciem i napisem
-        // „Czekam w kolejce”. W wyborze postaci lobby już nie ma.
+        // „Czekam w kolejce”. W wyborze postaci lobby już nie ma. Błąd zapisu przychodzi po
+        // lobby: ekran błędu ma pierwszeństwo przed lobby i trzymałby je do następnego udanego
+        // zapisu (tutaj — szkieletu meczu), więc inaczej lobby w demo by nie było widać.
         demo.set_phase("Lobby");
         demo.set_lobby(&[1, 101, 102]);
         pause(8).await;
@@ -840,6 +843,11 @@ pub async fn play(
         pause(8).await;
         demo.set_phase("ReadyCheck");
         pause(3).await;
+        if let Some(input) = &input {
+            let failure = AppError::core_args("core.error.db", &["database is locked"]);
+            let _ = input.send(Input::Problem(failure.to_string()));
+        }
+        pause(8).await;
 
         let plan = plan_game(&mut rng, 1000 + index);
         demo.set_no_lobby();

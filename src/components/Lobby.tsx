@@ -1,5 +1,7 @@
-// Ekran lobby: osoby, które są teraz w lobby klienta League, jedna kolumna kart; w kolejce karty
-// są rozmyte, a na środku jest „Czekam w kolejce”.
+// Ekran lobby: osoby, które są teraz w lobby klienta League — karty w tej samej lewej kolumnie, w
+// której ekran gry pokazuje sojuszników (dymek historii otwiera się w prawo w wolną połowę okna,
+// a przy przejściu do kart meczu nic się nie przesuwa); w kolejce karty są rozmyte, a na środku
+// jest „Czekam w kolejce”.
 
 import type { CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
@@ -7,8 +9,7 @@ import type { LobbyPlayer, LobbyView, NowPlayer } from "../types";
 import { PlayerCard } from "./PlayerCard";
 import { Mark } from "./ui/Mark";
 
-// Karty w jednej kolumnie otwierają dymek w prawo; ostatnie dwie — do góry, żeby nie wychodzić
-// poza okno.
+// Dymek ostatnich kart w kolumnie otwiera się do góry, żeby nie wychodzić poza okno.
 function tipFor(index: number, count: number) {
   if (index >= count - 2) return "up-right" as const;
   return "right" as const;
@@ -33,26 +34,29 @@ export function Lobby({ view, searching }: { view: LobbyView; searching: boolean
   const { t } = useTranslation();
   return (
     <div className="lobby" data-searching={searching ? "true" : "false"}>
+      {/* Siatka ekranu gry z samą lewą kolumną: tu, gdzie staną karty sojuszników. */}
       <div
-        className="lobby-cards"
+        className="cols"
         style={{ "--cards": Math.max(view.members.length, 1) } as CSSProperties}
       >
-        <div className="lobby-title">
-          {view.queueName && <span className="lobby-queue">{view.queueName}</span>}
-          <span className="lobby-count">
-            {view.members.length}/{view.capacity}
-          </span>
+        <div className="col with">
+          <div className="coltitle lobby-title">
+            {view.queueName && <span className="lobby-queue">{view.queueName}</span>}
+            <span className="lobby-count">
+              {view.members.length}/{view.capacity}
+            </span>
+          </div>
+          {view.members.map((member, index) => (
+            <PlayerCard
+              key={member.puuid}
+              player={asPlayer(member)}
+              isMe={member.isMe}
+              iconId={member.iconId}
+              initial={member.gameName.charAt(0).toUpperCase() || "?"}
+              tip={tipFor(index, view.members.length)}
+            />
+          ))}
         </div>
-        {view.members.map((member, index) => (
-          <PlayerCard
-            key={member.puuid}
-            player={asPlayer(member)}
-            isMe={member.isMe}
-            iconId={member.iconId}
-            initial={member.gameName.charAt(0).toUpperCase() || "?"}
-            tip={tipFor(index, view.members.length)}
-          />
-        ))}
       </div>
       {searching && (
         <div className="lobby-veil" role="status">
