@@ -51,6 +51,7 @@ function player(puuid: string, gameName: string, isAlly: boolean, known: boolean
 const view: NowView = {
   gameId: 2,
   queueName: "ARAM: Chaos",
+  arena: false,
   me: player("ja", "TwojNick", true, false),
   allies: [player("p1", "Zębak", true, true), player("p2", "Nowy", true, false)],
   enemies: [player("e1", "Xanter", false, true)],
@@ -179,6 +180,33 @@ describe("Now", () => {
     expect(within(allies as HTMLElement).getByText("TwojNick#EUNE", { selector: ".name" })).toBeInTheDocument();
   });
 
+  // [zgłoszenie 12, pkt 8] Arena: klient nie dzieli graczy na drużyny w trakcie meczu, więc wszyscy
+  // stoją w dwóch kolumnach po kolei (użytkownik pierwszy), bez tytułów kolumn.
+  it("w Arenie wszyscy gracze stoją w dwóch kolumnach po kolei, bez tytułów", () => {
+    const arena: NowView = {
+      ...view,
+      arena: true,
+      allies: [],
+      enemies: [
+        player("a1", "Dwa", false, false),
+        player("a2", "Trzy", false, true),
+        player("a3", "Cztery", false, false),
+      ],
+    };
+    const { container } = render(<Now view={arena} clientConnected problem={null} />);
+
+    const grid = container.querySelector(".cols.arena");
+    expect(grid).not.toBeNull();
+    expect(container.querySelector(".col.with")).toBeNull();
+    expect(container.querySelector(".col.vs")).toBeNull();
+    const names = Array.from(grid?.querySelectorAll(".pcard .name") ?? []).map(
+      (name) => name.textContent,
+    );
+    expect(names).toEqual(["TwojNick#EUNE", "Dwa#EUNE", "Trzy#EUNE", "Cztery#EUNE"]);
+    expect(screen.queryByText("Sojusznicy")).toBeNull();
+    expect(screen.queryByText("Przeciwnicy")).toBeNull();
+  });
+
   it("ostatni mecz: godzina dla dzisiejszych, nazwa od liczby gier dla trzech poprzednich", () => {
     // Zgłoszenie 9, pkt 10: w jednym dniu bywa dużo meczów, więc mecz z dziś ma godzinę; trzy
     // poprzednie gry użytkownika mają nazwę od liczby gier; dalsze — czas, jaki minął.
@@ -275,6 +303,59 @@ describe("Now", () => {
     render(<Now view={view} clientConnected problem={null} phase="ChampSelect" lobby={lobbyView} />);
     expect(document.querySelector(".lobby")).toBeNull();
     expect(screen.getByText("Sojusznicy")).toBeInTheDocument();
+  });
+
+  // [zgłoszenie 12, pkt 6] nieudany zapis nie zasłania osób w lobby: błąd jest znacznikiem przy
+  // nazwie kolejki. Stan klienta (wyłączony, niedostępny) nadal wygrywa z lobby.
+  it("błąd działania z lobby na ekranie zostawia lobby ze znacznikiem błędu", () => {
+    const { container } = render(
+      <Now
+        view={null}
+        clientConnected
+        problem={{ kind: "failure", text: "Błąd bazy danych: database is locked" }}
+        phase="Lobby"
+        lobby={lobbyView}
+      />,
+    );
+
+    expect(container.querySelector(".lobby")).not.toBeNull();
+    expect(screen.queryByText("Coś poszło nie tak")).toBeNull();
+    const alert = container.querySelector(".lobby-alert");
+    expect(alert).not.toBeNull();
+    expect(alert).toHaveAttribute(
+      "data-tip",
+      "Coś poszło nie tak: Błąd bazy danych: database is locked",
+    );
+  });
+
+  it("błąd działania w kolejce zostawia nakładkę „Czekam w kolejce” na lobby", () => {
+    render(
+      <Now
+        view={null}
+        clientConnected
+        problem={{ kind: "failure", text: "Błąd bazy danych: database is locked" }}
+        phase="Matchmaking"
+        lobby={lobbyView}
+      />,
+    );
+
+    expect(document.querySelector(".lobby")?.getAttribute("data-searching")).toBe("true");
+    expect(screen.getByText("Czekam w kolejce")).toBeInTheDocument();
+  });
+
+  it("klient niedostępny nadal wygrywa z lobby", () => {
+    render(
+      <Now
+        view={null}
+        clientConnected
+        problem={{ kind: "unreachable", text: "Klient League nie odpowiada" }}
+        phase="Lobby"
+        lobby={lobbyView}
+      />,
+    );
+
+    expect(document.querySelector(".lobby")).toBeNull();
+    expect(screen.getByText("Nie można połączyć się z klientem League")).toBeInTheDocument();
   });
 
   it("bez lobby w fazie Lobby jest czekanie", () => {

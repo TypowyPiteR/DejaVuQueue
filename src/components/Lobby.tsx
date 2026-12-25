@@ -1,21 +1,23 @@
-// Ekran lobby: osoby, które są teraz w lobby klienta League — karty w tej samej lewej kolumnie, w
-// której ekran gry pokazuje sojuszników (dymek historii otwiera się w prawo w wolną połowę okna,
-// a przy przejściu do kart meczu nic się nie przesuwa); w kolejce karty są rozmyte, a na środku
-// jest „Czekam w kolejce”.
+// Ekran lobby: osoby, które są teraz w lobby klienta League — rząd wysokich kart na całej szerokości
+// okna, użytkownik pierwszy [zgłoszenie 12, pkt 4]; w kolejce karty są rozmyte, a na środku jest
+// „Czekam w kolejce”. Błąd działania (np. nieudany zapis) nie zasłania lobby [zgłoszenie 12, pkt 6] —
+// zostaje znacznikiem w linii tytułowej, z komunikatem w dymku. Dymek wspólnych meczów jest jeden na
+// rząd i otwiera się pod nim, poziomo przycięty do karty: 600 px nie mieści się z boku żadnej karty.
 
-import type { CSSProperties } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { LobbyPlayer, LobbyView, NowPlayer } from "../types";
-import { PlayerCard } from "./PlayerCard";
+import type { LobbyPlayer, LobbyView, NowPlayer, Problem } from "../types";
+import { PlayerCard, hasHistory } from "./PlayerCard";
+import { Popover } from "./Popover";
+import { IconAlert } from "./ui/Icons";
 import { Mark } from "./ui/Mark";
 
-// Dymek ostatnich kart w kolumnie otwiera się do góry, żeby nie wychodzić poza okno.
-function tipFor(index: number, count: number) {
-  if (index >= count - 2) return "up-right" as const;
-  return "right" as const;
-}
+/** Szerokość dymka ze wspólnymi meczami — jak na ekranie gry (`.now .tip`). */
+const TIP_WIDTH = 600;
+/** Odstęp między rzędem kart a dymkiem. */
+const TIP_GAP = 8;
 
-/** Karta lobby to karta sojusznika z ekranu gry — bez postaci (ikona przywoływacza w jej miejsce). */
+/** Karta lobby to karta gracza z ekranu gry — bez postaci (ikona przywoływacza w jej miejsce). */
 function asPlayer(member: LobbyPlayer): NowPlayer {
   return {
     puuid: member.puuid,
@@ -30,36 +32,77 @@ function asPlayer(member: LobbyPlayer): NowPlayer {
   };
 }
 
-export function Lobby({ view, searching }: { view: LobbyView; searching: boolean }) {
+export function Lobby({
+  view,
+  searching,
+  problem = null,
+}: {
+  view: LobbyView;
+  searching: boolean;
+  /** Nieudana operacja zgłoszona przez rdzeń: znacznik w linii tytułowej, nie ekran błędu. */
+  problem?: Problem | null;
+}) {
   const { t } = useTranslation();
+  const row = useRef<HTMLDivElement>(null);
+  // Dymek rzędu: osoba, której dotyczy, i jego miejsce — pod rzędem, poziomo przycięty do karty.
+  const [tip, setTip] = useState<{ player: NowPlayer; left: number; top: number } | null>(null);
+
+  const showTip = (player: NowPlayer) => (card: HTMLDivElement | null) => {
+    const host = row.current;
+    if (!card || !host) {
+      setTip(null);
+      return;
+    }
+    const width = Math.min(TIP_WIDTH, host.clientWidth);
+    setTip({
+      player,
+      left: Math.max(0, Math.min(card.offsetLeft, host.clientWidth - width)),
+      top: card.offsetTop + card.offsetHeight + TIP_GAP,
+    });
+  };
+
   return (
     <div className="lobby" data-searching={searching ? "true" : "false"}>
-      {/* Siatka ekranu gry z samą lewą kolumną: tu, gdzie staną karty sojuszników. */}
-      <div
-        className="cols"
-        style={{ "--cards": Math.max(view.members.length, 1) } as CSSProperties}
-      >
-        <div className="col with">
-          <div className="coltitle lobby-title">
-            {view.queueName && <span className="lobby-queue">{view.queueName}</span>}
-            {/* Bez pojemności od klienta sam „3/0” nic nie mówi. */}
-            {view.capacity > 0 && (
-              <span className="lobby-count">
-                {view.members.length}/{view.capacity}
-              </span>
-            )}
-          </div>
-          {view.members.map((member, index) => (
+      <div className="lobby-row" data-count={view.members.length} ref={row}>
+        <div className="coltitle lobby-title">
+          {view.queueName && <span className="lobby-queue">{view.queueName}</span>}
+          {/* Bez pojemności od klienta sam „3/0” nic nie mówi. */}
+          {view.capacity > 0 && (
+            <span className="lobby-count">
+              {view.members.length}/{view.capacity}
+            </span>
+          )}
+          {problem && (
+            <span
+              className="lobby-alert"
+              data-tip={`${t("now.status.failure")}: ${problem.text}`}
+            >
+              <IconAlert />
+            </span>
+          )}
+        </div>
+        {view.members.map((member) => {
+          const player = asPlayer(member);
+          return (
             <PlayerCard
               key={member.puuid}
-              player={asPlayer(member)}
+              layout="tall"
+              popover={false}
+              player={player}
               isMe={member.isMe}
               iconId={member.iconId}
               initial={member.gameName.charAt(0).toUpperCase() || "?"}
-              tip={tipFor(index, view.members.length)}
+              onHover={hasHistory(player) ? showTip(player) : undefined}
             />
-          ))}
-        </div>
+          );
+        })}
+        {tip && (
+          <Popover
+            className="lobby-tip"
+            style={{ left: tip.left, top: tip.top }}
+            player={tip.player}
+          />
+        )}
       </div>
       {searching && (
         <div className="lobby-veil" role="status">

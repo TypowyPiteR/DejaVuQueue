@@ -1,30 +1,199 @@
-/* Ekran lobby [spec 2026-12-25]: karty w tej samej lewej kolumnie, w której ekran gry pokazuje
-   sojuszników (ta sama siatka `.cols`, sama jedna kolumna); w kolejce karty rozmyte, a na środku
-   napis jak na ekranie stanu. */
+/* Ekran lobby [zgłoszenie 12, pkt 4]: rząd wysokich kart na całej szerokości — tyle kart, ile osób
+   (użytkownik pierwszy), blok wyśrodkowany i u góry ekranu, żeby pod nim był miejsce na dymek
+   wspólnych meczów. W kolejce karty są rozmyte, a na środku napis jak na ekranie stanu. */
 
 .app.now .lobby {
   position: relative;
   flex: 1 0 auto;
   display: flex;
+  flex-direction: column;
 }
 
-/* Linia tytułowa jak „Sojusznicy”, ale z liczbą osób przy prawej krawędzi kolumny. */
+/* Rząd: siatka `--c` kolumn, karta ma od ok. 150 do 280 px. Liczba kolumn zależy od liczby osób
+   i szerokości okna — żeby w drugim wierszu nie zostawała jedna karta: 4 osoby po 2 poniżej
+   860 px, 5 osób po 3 poniżej 1000 px. */
+.app.now .lobby-row {
+  --c: 1;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(var(--c), minmax(0, 1fr));
+  gap: 12px;
+  width: 100%;
+  max-width: calc(var(--c) * 280px + (var(--c) - 1) * 12px);
+  margin: 0 auto;
+}
+
+.app.now .lobby-row[data-count="2"] {
+  --c: 2;
+}
+
+.app.now .lobby-row[data-count="3"] {
+  --c: 3;
+}
+
+.app.now .lobby-row[data-count="4"] {
+  --c: 4;
+}
+
+.app.now .lobby-row[data-count="5"] {
+  --c: 5;
+}
+
+/* Sześć i więcej osób: tyle kolumn, ile się zmieści od 190 px. */
+.app.now
+  .lobby-row:is(
+    [data-count="6"],
+    [data-count="7"],
+    [data-count="8"],
+    [data-count="9"],
+    [data-count="10"]
+  ) {
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  max-width: none;
+}
+
+@media (max-width: 859px) {
+  .app.now .lobby-row[data-count="4"] {
+    --c: 2;
+  }
+}
+
+@media (max-width: 999px) {
+  .app.now .lobby-row[data-count="5"] {
+    --c: 3;
+  }
+}
+
+/* Linia tytułowa jak „Sojusznicy”: nazwa kolejki z lewej, liczba osób i znacznik błędu z prawej. */
 .app.now .lobby-title {
+  grid-column: 1 / -1;
   display: flex;
-  justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
+  gap: 8px;
   padding-right: 7px;
 }
 
 .app.now .lobby-count {
+  margin-left: auto;
   color: var(--muted);
   letter-spacing: 0.06em;
 }
 
-.app.now .lobby[data-searching="true"] .cols {
-  filter: blur(6px);
+.app.now .lobby-count + .lobby-alert {
+  margin-left: 0;
+}
+
+/* Znacznik nieudanej operacji przy liczbie osób [zgłoszenie 12, pkt 6]: błąd nie zasłania lobby,
+   a jego komunikat jest w dymku po najechaniu — jak etykiety pól karty. Bez liczby osób stoi
+   przy prawej krawędzi. */
+.app.now .lobby-alert {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  color: var(--red);
+}
+
+.app.now .lobby-alert svg {
+  width: 16px;
+  height: 16px;
+}
+
+.app.now .lobby-alert::after {
+  content: attr(data-tip);
+  position: absolute;
+  right: -1px;
+  top: calc(100% + 6px);
+  background: rgba(3, 8, 14, 0.97);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
+  padding: 4px 9px;
+  border-radius: 5px;
+  border: 1px solid #2a3b52;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+  z-index: 30;
+}
+
+.app.now .lobby-alert:hover::after {
+  opacity: 1;
+}
+
+/* Wysoka karta lobby: portret, nick i plakietka pionowo, niżej osiem pól w jednej kolumnie — te same
+   wartości i etykiety co w szerokiej karcie. Pola rosną równo, więc karty rzędu są jednej wysokości. */
+.app.now .pcard.tall {
+  padding: 12px 12px 10px;
+  text-align: center;
+}
+
+.app.now .pcard.tall .head {
+  flex-direction: column;
+  gap: 6px;
+}
+
+.app.now .pcard.tall .champ {
+  width: 64px;
+  height: 64px;
+}
+
+.app.now .pcard.tall .champ::before {
+  font-size: 20px;
+}
+
+.app.now .pcard.tall .name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.app.now .pcard.tall .note {
+  margin: 0;
+  max-width: 100%;
+  padding: 0;
+}
+
+.app.now .pcard.tall .rows {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.app.now .pcard.tall .cell {
+  min-height: 28px;
+}
+
+/* Przerwa między grupami pól — jak dwa rzędy szerokiej karty („Ogółem” i „Ostatni mecz”). */
+.app.now .pcard.tall .cell:nth-child(4) {
+  margin-bottom: 4px;
+}
+
+/* Etykiety czterech ostatnich pól otwierają się do góry — pod kartą może nie być miejsca. */
+.app.now .pcard.tall .cell:nth-child(n + 5)::after {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+/* Dymek rzędu: pod kartami, szerokość jak na ekranie gry; miejsce wylicza składnik (poziomo
+   przycięty do karty). */
+.app.now .lobby-tip {
+  width: min(600px, 100%);
+  opacity: 1;
+}
+
+.app.now .lobby[data-searching="true"] .lobby-row {
   pointer-events: none;
   user-select: none;
+}
+
+/* Rozmywają się same karty — linia tytułowa (także znacznik błędu) zostaje ostra. */
+.app.now .lobby[data-searching="true"] .pcard {
+  filter: blur(6px);
 }
 
 .app.now .lobby-veil {

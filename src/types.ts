@@ -100,6 +100,8 @@ export interface NowPlayer {
 export interface NowView {
   gameId: number;
   queueName: string;
+  /** Arena: klient w trakcie meczu nie dzieli graczy na drużyny — wszyscy w dwóch kolumnach po kolei. */
+  arena: boolean;
   me: NowPlayer;
   allies: NowPlayer[];
   enemies: NowPlayer[];

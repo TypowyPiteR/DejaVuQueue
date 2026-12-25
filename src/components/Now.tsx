@@ -96,15 +96,41 @@ export function Now({
       <PlayerCard key={player.puuid} player={player} tip={tipFor(enemy, index, players.length)} />
     ));
   const allies = view ? [view.me, ...view.allies] : [];
+  // Arena [zgłoszenie 12, pkt 8]: klient nie dzieli graczy na drużyny w trakcie meczu — wszyscy
+  // w dwóch kolumnach po kolei (użytkownik pierwszy), bez tytułów kolumn. Po meczu „Koniec gry”
+  // pokazuje już partnera z pary wśród sojuszników.
+  const arena = view?.arena ? [view.me, ...view.allies, ...view.enemies] : [];
+  const arenaRows = Math.ceil(arena.length / 2);
   const idle = idleState(problem, clientConnected, phase, outside);
   // Lobby [spec 2026-12-25] jest treścią spoczynku: zamiast czekania, z nakładką w kolejce. Rdzeń
   // zostawia je także w fazach przedgry meczu, więc karty meczu zastępują je bez mignięcia
-  // czekania; ekrany stanu (błąd, klient wyłączony, gra poza zakresem) wygrywają z lobby.
-  const showLobby = !view && !unknown && !!lobby && (idle === "waiting" || idle === "queued");
+  // czekania. Ekrany stanu klienta (wyłączony, niedostępny, gra poza zakresem) wygrywają z lobby;
+  // błąd działania nie zasłania go [zgłoszenie 12, pkt 6] — zostaje znacznikiem w linii tytułowej.
+  const showLobby =
+    !view &&
+    !unknown &&
+    !!lobby &&
+    (idle === "waiting" || idle === "queued" || idle === "failure");
+  const failure = problem?.kind === "failure" ? problem : null;
 
   return (
     <div className="app now">
-      {view && (
+      {view && view.arena && (
+        <div
+          className="cols arena"
+          style={{ "--cards": arenaRows } as CSSProperties}
+        >
+          {arena.map((player, index) => (
+            <PlayerCard
+              key={player.puuid}
+              player={player}
+              isMe={index === 0}
+              tip={tipFor(index % 2 === 1, Math.floor(index / 2), arenaRows)}
+            />
+          ))}
+        </div>
+      )}
+      {view && !view.arena && (
         <div
           className="cols"
           style={{ "--cards": Math.max(allies.length, view.enemies.length) } as CSSProperties}
@@ -120,7 +146,7 @@ export function Now({
           </div>
         </div>
       )}
-      {showLobby && <Lobby view={lobby} searching={idle === "queued"} />}
+      {showLobby && <Lobby view={lobby} searching={inQueue(phase)} problem={failure} />}
       {!view && !unknown && !showLobby && (
         <Status
           state={idleState(problem, clientConnected, phase, outside)}

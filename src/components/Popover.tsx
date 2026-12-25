@@ -1,5 +1,7 @@
-// Dymek po najechaniu na kartę gracza: wspólne mecze, po wierszu na mecz.
+// Dymek po najechaniu na kartę gracza: wspólne mecze, po wierszu na mecz. W karcie otwiera się
+// z jej boku; rząd kart lobby stawia go pod rzędem (`className`, `style`).
 
+import type { CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { formatEncounter, formatKda } from "../lib/format";
 import { playerName } from "../lib/players";
@@ -7,7 +9,15 @@ import type { NowPlayer } from "../types";
 import { Chip, relationChip, resultChip } from "./ui/Chip";
 import { Portrait } from "./ui/Portrait";
 
-export function Popover({ player }: { player: NowPlayer }) {
+export function Popover({
+  player,
+  className,
+  style,
+}: {
+  player: NowPlayer;
+  className?: string;
+  style?: CSSProperties;
+}) {
   const { t } = useTranslation();
   const relation = (isAlly: boolean) => {
     const chip = relationChip(isAlly);
@@ -19,7 +29,7 @@ export function Popover({ player }: { player: NowPlayer }) {
   };
 
   return (
-    <div className="tip" aria-hidden="true">
+    <div className={className ? `tip ${className}` : "tip"} style={style} aria-hidden="true">
       <div className="tip-h">
         {playerName(player)} <span>{t("common.sharedGames")}</span>
       </div>

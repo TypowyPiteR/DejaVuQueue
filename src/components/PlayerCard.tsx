@@ -1,4 +1,5 @@
-// Karta gracza na ekranie „Teraz”: portret i nick, notatka, dwa rzędy pól z historią.
+// Karta gracza na ekranie „Teraz”: portret i nick, notatka, dwa rzędy pól z historią. W lobby ma
+// układ wysoki (`layout="tall"`): to samo pionowo, a dymek wspólnych meczów należy do rzędu kart.
 
 import { useTranslation } from "react-i18next";
 import { formatEncounter, formatKda, formatMatches } from "../lib/format";
@@ -17,6 +18,11 @@ const TIP_CLASS: Record<Tip, string> = {
   "up-right": "tip-up",
   "up-left": "tip-up tip-left",
 };
+
+/** Czy karta ma pola z historią: nie „ja”, nie pierwsze spotkanie i historia wczytana. */
+export function hasHistory(player: NowPlayer): boolean {
+  return !isFirstMeeting(player) && player.summary !== null && player.lastMatch !== null;
+}
 
 function RowTag({ tip, last, children }: { tip: string; last?: boolean; children: React.ReactNode }) {
   return (
@@ -49,6 +55,9 @@ export function PlayerCard({
   tip = "right",
   iconId,
   initial,
+  layout = "wide",
+  popover = true,
+  onHover,
 }: {
   player: NowPlayer;
   isMe?: boolean;
@@ -57,8 +66,21 @@ export function PlayerCard({
   iconId?: number;
   /** Litera w okręgu portretu, dopóki nie ma ikony przywoływacza. */
   initial?: string;
+  /** Układ karty: szeroki (ekran gry) albo wysoki (rząd kart lobby). */
+  layout?: "wide" | "tall";
+  /** Dymek wspólnych meczów w karcie; w rzędzie kart lobby należy do rzędu. */
+  popover?: boolean;
+  /** Kursor wchodzi na kartę (jej element) albo ją opuszcza (`null`). */
+  onHover?: (card: HTMLDivElement | null) => void;
 }) {
   const { t } = useTranslation();
+  const cls = `pcard${layout === "tall" ? " tall" : ""}${TIP_CLASS[tip] ? ` ${TIP_CLASS[tip]}` : ""}`;
+  const hover = onHover
+    ? {
+        onMouseEnter: (event: React.MouseEvent<HTMLDivElement>) => onHover(event.currentTarget),
+        onMouseLeave: () => onHover(null),
+      }
+    : {};
   const head = (
     <div className="head">
       <Portrait championId={player.championId} iconId={iconId} initial={initial} />
@@ -69,14 +91,19 @@ export function PlayerCard({
   );
   const summary = player.summary;
   const last = player.lastMatch;
-  if (isMe || isFirstMeeting(player) || !summary || !last) {
-    return <div className={`pcard center ${TIP_CLASS[tip]}`}>{head}</div>;
+  // Dwa ostatnie warunki powtarzają `hasHistory`, ale tylko one zawężają typy pól poniżej.
+  if (isMe || !hasHistory(player) || summary === null || last === null) {
+    return (
+      <div className={`${cls} center`} {...hover}>
+        {head}
+      </div>
+    );
   }
 
   const relation = relationChip(last.isAlly);
   const result = resultChip(last.ownerWin);
   return (
-    <div className={`pcard ${TIP_CLASS[tip]}`}>
+    <div className={cls} {...hover}>
       {head}
       <div className="rows">
         <div className="row">
@@ -97,7 +124,7 @@ export function PlayerCard({
                 <span className="g">{summary.wins}</span> – <span className="r">{summary.losses}</span>
               </div>
             </Cell>
-            {/* Pole pokazuje godzinę albo liczbę gier, więc nie mówi o „czasie, jaki minął». */}
+            {/* Pole pokazuje godzinę albo liczbę gier, więc nie mówi o „czasie, jaki minął”. */}
             <Cell tip={t("common.tip.lastSharedGame")} edge="right">
               <div className="val">
                 {summary.lastAtMs === null
@@ -137,7 +164,7 @@ export function PlayerCard({
           </div>
         </div>
       </div>
-      <Popover player={player} />
+      {popover && <Popover player={player} />}
     </div>
   );
 }

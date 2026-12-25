@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { LobbyPlayer, LobbyView, MatchLine, Summary } from "../types";
 import { Lobby } from "./Lobby";
@@ -112,5 +112,66 @@ describe("Lobby", () => {
 
     expect(document.querySelector(".lobby-queue")).toBeNull();
     expect(screen.getByText("3/5")).toBeInTheDocument();
+  });
+
+  // [zgłoszenie 12, pkt 6] nieudany zapis: lobby zostaje, a błąd niesie znacznik w linii tytułowej.
+  it("bez błędu działania nie ma znacznika błędu", () => {
+    render(<Lobby view={view} searching={false} />);
+
+    expect(document.querySelector(".lobby-alert")).toBeNull();
+  });
+
+  it("przy błędzie działania znacznik w linii tytułowej niesie komunikat", () => {
+    render(
+      <Lobby
+        view={view}
+        searching={false}
+        problem={{ kind: "failure", text: "Błąd bazy danych: database is locked" }}
+      />,
+    );
+
+    const alert = document.querySelector<HTMLElement>(".lobby-alert");
+    expect(alert).not.toBeNull();
+    expect(alert).toHaveAttribute(
+      "data-tip",
+      "Coś poszło nie tak: Błąd bazy danych: database is locked",
+    );
+    expect(alert?.querySelector("svg")).not.toBeNull();
+  });
+
+  // [zgłoszenie 12, pkt 4] karty lobby w jednym rzędzie wysokich kart — tyle kart, ile osób.
+  it("karty stoją w jednym rzędzie jako wysokie karty — tyle, ile osób", () => {
+    render(<Lobby view={view} searching={false} />);
+
+    const row = document.querySelector<HTMLElement>(".lobby-row");
+    expect(row?.getAttribute("data-count")).toBe("3");
+    const shown = cards();
+    expect(shown).toHaveLength(3);
+    expect(shown.every((card) => card.parentElement === row)).toBe(true);
+    expect(shown.every((card) => card.classList.contains("tall"))).toBe(true);
+  });
+
+  // Dymek wspólnych meczów należy do rzędu (600 px nie mieści się z boku karty), nie do karty.
+  it("dymek wspólnych meczów należy do rzędu i otwiera się po najechaniu na kartę z historią", () => {
+    const { container } = render(<Lobby view={view} searching={false} />);
+    expect(container.querySelector(".pcard .tip")).toBeNull();
+    expect(container.querySelector(".lobby-tip")).toBeNull();
+
+    const card = cards()[1];
+    fireEvent.mouseEnter(card);
+    const tip = document.querySelector<HTMLElement>(".lobby-row > .lobby-tip");
+    expect(tip).not.toBeNull();
+    expect(within(tip as HTMLElement).getByText("Zębak#EUNE")).toBeInTheDocument();
+
+    fireEvent.mouseLeave(card);
+    expect(document.querySelector(".lobby-tip")).toBeNull();
+  });
+
+  it("najechanie na kartę bez historii nie otwiera dymka", () => {
+    render(<Lobby view={view} searching={false} />);
+
+    fireEvent.mouseEnter(cards()[2]);
+
+    expect(document.querySelector(".lobby-tip")).toBeNull();
   });
 });

@@ -316,6 +316,18 @@
   white-space: nowrap;
 }
 
+/* Arena [zgłoszenie 12, pkt 8]: wszyscy gracze w dwóch kolumnach po kolei, bez tytułów kolumn —
+   te same karty co na ekranie gry, w rzędach po dwóch; `--cards` to liczba rzędów. */
+.now .cols.arena {
+  grid-auto-rows: minmax(var(--card-min), 1fr);
+  gap: 6px 16px;
+  max-height: calc(var(--cards, 5) * var(--card-max) + (var(--cards, 5) - 1) * 6px);
+}
+
+.now .cols.arena .pcard {
+  margin-bottom: 0;
+}
+
 /* Wąskie okno: dymki pod kartą, żeby nie wychodzić poza ekran */
 @media (max-width: 1320px) {
   .now .pcard .tip,
@@ -325,5 +337,11 @@
     bottom: auto;
     left: 0;
     right: auto;
+  }
+
+  /* Arena: w wąskim oknie wszyscy gracze w jednej kolumnie, jak na ekranie gry. */
+  .now .cols.arena {
+    grid-template-columns: 1fr;
+    max-height: none;
   }
 }

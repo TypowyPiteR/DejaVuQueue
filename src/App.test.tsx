@@ -44,6 +44,7 @@ const player = (puuid: string, isAlly: boolean) => ({
 const nowView: NowView = {
   gameId: 2,
   queueName: "ARAM",
+  arena: false,
   me: { puuid: "ja", gameName: "TwojNick", tagLine: "EUNE", championId: 4, isAlly: true, summary: null, lastMatch: null, latestNote: null, recentMatches: [] },
   allies: [],
   enemies: [],
