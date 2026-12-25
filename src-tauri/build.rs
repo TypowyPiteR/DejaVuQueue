@@ -5,13 +5,15 @@ fn main() {
 
 /// Ikony są zaszywane w programie przez skrypt budowania, a on obserwuje zmiany konfiguracji,
 /// nie samych plików ikon: po samej zmianie ikon lokalna budowa zostawiała w programie starą
-/// (zgłoszenie 10, pkt 1). Każdy plik z katalogu `icons/` jest więc obserwowany, a znacznik ich
-/// rozmiarów i dat modyfikacji trafia do kompilatora jako zmienna — po zmianie ikony program
-/// zawsze jest przełączany od nowa razem z zasobem.
+/// (zgłoszenie 10, pkt 1). Każdy plik z katalogu `icons/` jest więc obserwowany.
+///
+/// O przełączeniu programu decyduje data pliku, nie jego treść: Cargo buduje pakiet od nowa, gdy
+/// którykolwiek obserwowany plik jest nowszy od programu — także po samym `touch` i także wtedy,
+/// gdy wynik skryptu się nie zmienił (sprawdzone 2026-12-25 na Cargo 1.100: to samo dzieje się po
+/// dotknięciu `tauri.conf.json`). Znacznik treści ikon niczego by nie zmienił, więc go nie ma
+/// [zgłoszenie 12, pkt 3].
 fn watch_icons() {
-    use std::fmt::Write as _;
     use std::path::PathBuf;
-    use std::time::UNIX_EPOCH;
 
     // Cargo uruchamia skrypt w katalogu pakietu; bierzemy jednak udokumentowaną zmienną.
     let Some(root) = std::env::var_os("CARGO_MANIFEST_DIR") else {
@@ -23,28 +25,7 @@ fn watch_icons() {
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return;
     };
-    let mut paths: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
-    paths.sort();
-    let mut stamp = String::new();
-    for path in paths {
+    for path in entries.flatten().map(|entry| entry.path()) {
         println!("cargo:rerun-if-changed={}", path.display());
-        let Ok(meta) = std::fs::metadata(&path) else {
-            continue;
-        };
-        let modified = meta
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |since| since.as_millis());
-        // Sama nazwa pliku: znacznik nie zależy od miejsca, gdzie leży kopia repozytorium.
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.display().to_string());
-        let _ = write!(stamp, "{name}:{}:{};", meta.len(), modified);
     }
-    // Tego znacznika nie czyta żaden kod. Działa sam fakt, że Cargo przełącza program od nowa,
-    // gdy wynik skryptu budowania się zmienia; samo obserwowanie plików bez zmiany wyniku nie
-    // wystarcza. Usunięcie tej linii przywraca starą ikonę w lokalnych budowach.
-    println!("cargo:rustc-env=DQ_ICON_STAMP={stamp}");
 }
