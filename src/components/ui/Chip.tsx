@@ -15,8 +15,10 @@ export function relationChip(isAlly: boolean): { kind: ChipKind; label: string }
     : { kind: "vs", label: i18n.t("common.opponent") };
 }
 
-export function resultChip(ownerWin: boolean): { kind: ChipKind; label: string } {
-  return ownerWin
+// Wynik, którego plakietkę pokazać: na „Koniec gry” własny wynik gracza, na pozostałych ekranach
+// wynik użytkownika z tamtego meczu.
+export function resultChip(win: boolean): { kind: ChipKind; label: string } {
+  return win
     ? { kind: "win", label: i18n.t("common.victory") }
     : { kind: "loss", label: i18n.t("common.defeat") };
 }
