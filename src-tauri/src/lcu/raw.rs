@@ -198,3 +198,33 @@ pub struct QueueInfo {
     pub description: String,
     pub map_id: i64,
 }
+
+/// `/lol-lobby/v2/lobby` — osoby, które są teraz w lobby klienta. Odpowiedź zawiera też
+/// poświadczenia czatu (`mucJwtDto`, `multiUserChatPassword`): serde pomija pola niewymienione
+/// tutaj, więc nigdzie nie są trzymane.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Lobby {
+    pub members: Vec<LobbyMember>,
+    /// Zalogowany gracz (`localMember`).
+    pub local_member: LobbyMember,
+    pub game_config: LobbyGameConfig,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LobbyMember {
+    /// Pusty dla bota.
+    pub puuid: String,
+    pub summoner_id: u64,
+    pub summoner_icon_id: i64,
+    pub is_bot: bool,
+    pub is_spectator: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LobbyGameConfig {
+    pub queue_id: i64,
+    pub max_lobby_size: i64,
+}

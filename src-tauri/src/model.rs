@@ -268,6 +268,35 @@ pub struct NowPlayer {
     pub recent_matches: Vec<MatchLine>,
 }
 
+/// Ekran lobby: osoby, które są teraz w lobby klienta, i ich wspólna historia z użytkownikiem.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LobbyView {
+    /// Nazwa kolejki albo trybu; pusta, gdy klient jej nie podał.
+    pub queue_name: String,
+    /// Ile osób zmieści się w lobby.
+    pub capacity: i64,
+    /// Użytkownik pierwszy.
+    pub members: Vec<LobbyPlayer>,
+}
+
+/// Osoba w lobby. W lobby nie ma jeszcze postaci, więc zamiast portretu jest ikona przywoływacza.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LobbyPlayer {
+    pub puuid: String,
+    pub game_name: String,
+    pub tag_line: String,
+    pub icon_id: i64,
+    pub is_me: bool,
+    /// `None`, gdy nie było jeszcze wspólnego meczu ze statystykami.
+    pub summary: Option<Summary>,
+    pub last_match: Option<MatchLine>,
+    pub latest_note: Option<String>,
+    /// Ostatnie wspólne mecze ze statystykami, od najnowszego (dymek karty).
+    pub recent_matches: Vec<MatchLine>,
+}
+
 /// Ekran „Koniec gry”: zakończony mecz i notatki do graczy z tego meczu.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

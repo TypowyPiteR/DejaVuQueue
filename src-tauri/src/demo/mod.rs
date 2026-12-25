@@ -24,8 +24,8 @@ use crate::flow::source::{EventFeed, Source};
 use crate::flow::state::Input;
 use crate::lcu::finder::Credentials;
 use crate::lcu::raw::{
-    CurrentSummoner, FullMatch, GameflowGameData, GameflowSession, Identity, IdentityPlayer,
-    MatchIndex, Participant, QueueInfo, Summoner, Team, TeamPlayer,
+    CurrentSummoner, FullMatch, GameflowGameData, GameflowSession, Identity, IdentityPlayer, Lobby,
+    LobbyGameConfig, LobbyMember, MatchIndex, Participant, QueueInfo, Summoner, Team, TeamPlayer,
 };
 use crate::lcu::ws::{LcuEvent, ReconnectPolicy};
 use crate::matches::{merge_full_match, skeleton_from_session};
@@ -649,6 +649,8 @@ struct DemoState {
     /// Trwa narzędzie treningowe: mecz poza zakresem [D17], ekran „Teraz” mówi o tym
     /// [zgłoszenie 9, pkt 2].
     training: bool,
+    /// Lobby klienta w scenariuszu: identyfikatory przywoływaczy, pierwszy to użytkownik.
+    lobby: Option<Lobby>,
 }
 
 /// Scenariusz demo: trzyma bieżącą fazę, sesję i gotowe mecze oraz ogłasza zmiany fazy.
@@ -742,6 +744,36 @@ impl Demo {
         self.lock()
             .matches
             .insert(plan.game_id, plan.full_match(now_ms()));
+    }
+
+    /// Lobby w scenariuszu: `members` to identyfikatory przywoływaczy (pierwszy — użytkownik).
+    /// Zmiana jest ogłaszana jak zdarzenie gniazda klienta.
+    pub fn set_lobby(&self, members: &[u64]) {
+        let person = |summoner_id: &u64| LobbyMember {
+            puuid: format!("demo-{summoner_id}"),
+            summoner_id: *summoner_id,
+            summoner_icon_id: *summoner_id as i64,
+            is_bot: false,
+            is_spectator: false,
+        };
+        let list: Vec<LobbyMember> = members.iter().map(person).collect();
+        let lobby = Lobby {
+            local_member: list.first().cloned().unwrap_or_default(),
+            game_config: LobbyGameConfig {
+                queue_id: QUEUES[0].id,
+                max_lobby_size: 5,
+            },
+            members: list,
+        };
+        self.lock().lobby = Some(lobby);
+        let _ = self.events.send(LcuEvent::LobbyChanged);
+    }
+
+    /// Klient opuścił lobby; bez lobby nie ma czego ogłaszać.
+    pub fn set_no_lobby(&self) {
+        if self.lock().lobby.take().is_some() {
+            let _ = self.events.send(LcuEvent::LobbyChanged);
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, DemoState> {
@@ -963,6 +995,16 @@ impl Source for DemoSource {
         Ok(session)
     }
 
+    /// Jak u klienta: bez lobby endpoint odpowiada 404.
+    async fn lobby(&self) -> AppResult<Lobby> {
+        self.answering()?;
+        self.demo
+            .lock()
+            .lobby
+            .clone()
+            .ok_or(LcuError::NotFound.into())
+    }
+
     async fn current_summoner(&self) -> AppResult<CurrentSummoner> {
         Ok(owner())
     }
@@ -990,8 +1032,16 @@ impl Source for DemoSource {
         Ok(MatchIndex::default())
     }
 
+    /// Kolejki widziane w demo — nazwa trybu dla ekranu lobby.
     async fn queues(&self) -> AppResult<Vec<QueueInfo>> {
-        Ok(Vec::new())
+        Ok(QUEUES
+            .iter()
+            .map(|queue| QueueInfo {
+                id: queue.id,
+                description: queue.name.into(),
+                map_id: queue.map_id,
+            })
+            .collect())
     }
 }
 
@@ -1198,6 +1248,7 @@ mod tests {
         for answer in [
             source.phase().await.map(|_| ()),
             source.session().await.map(|_| ()),
+            source.lobby().await.map(|_| ()),
         ] {
             assert!(
                 matches!(answer, Err(AppError::Lcu(LcuError::Transport(_)))),
@@ -1207,6 +1258,21 @@ mod tests {
 
         demo.set_running(true);
         assert_eq!(source.phase().await.unwrap(), "Lobby");
+    }
+
+    #[tokio::test]
+    async fn a_lobby_can_be_set_and_cleared() {
+        let demo = Demo::new();
+        let source = demo.source();
+        assert_eq!(source.lobby().await.unwrap_err().kind(), "lcu-not-found");
+
+        demo.set_lobby(&[1, 101, 102]);
+        let lobby = source.lobby().await.unwrap();
+        assert_eq!(lobby.members.len(), 3);
+        assert_eq!(lobby.local_member.puuid, OWNER.puuid());
+
+        demo.set_no_lobby();
+        assert_eq!(source.lobby().await.unwrap_err().kind(), "lcu-not-found");
     }
 
     #[tokio::test]

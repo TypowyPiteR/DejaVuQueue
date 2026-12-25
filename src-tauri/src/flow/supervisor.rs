@@ -436,7 +436,7 @@ impl<S: Source> Supervisor<S> {
                             }
                             // Strumień sam pomija zdarzenia innych typów; `None` znaczy, że klient
                             // zniknął na tyle długo, że poświadczenia trzeba poszukać od nowa.
-                            Some(LcuEvent::Other) => {}
+                            Some(LcuEvent::Other) | Some(LcuEvent::LobbyChanged) => {}
                             None => break,
                         }
                     }

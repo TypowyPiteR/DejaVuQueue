@@ -3,7 +3,9 @@
 use crate::error::AppResult;
 
 use super::http::LcuClient;
-use super::raw::{CurrentSummoner, FullMatch, GameflowSession, MatchIndex, QueueInfo, Summoner};
+use super::raw::{
+    CurrentSummoner, FullMatch, GameflowSession, Lobby, MatchIndex, QueueInfo, Summoner,
+};
 
 impl LcuClient {
     /// Aktualna faza, np. `Lobby`, `ChampSelect`, `InProgress`, `EndOfGame`, `None`.
@@ -13,6 +15,13 @@ impl LcuClient {
 
     pub async fn session(&self) -> AppResult<GameflowSession> {
         self.get_json("/lol-gameflow/v1/session").await
+    }
+
+    /// Osoby, które są teraz w lobby klienta; `NotFound`, gdy lobby nie istnieje.
+    /// Z odpowiedzi czytane są tylko pola opisane w [`Lobby`] — reszta (w tym poświadczenia czatu)
+    /// jest pomijana.
+    pub async fn lobby(&self) -> AppResult<Lobby> {
+        self.get_json("/lol-lobby/v2/lobby").await
     }
 
     pub async fn current_summoner(&self) -> AppResult<CurrentSummoner> {

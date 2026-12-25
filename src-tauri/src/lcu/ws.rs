@@ -28,6 +28,7 @@ use super::finder::Credentials;
 
 const PHASE_URI: &str = "/lol-gameflow/v1/gameflow-phase";
 const SESSION_URI: &str = "/lol-gameflow/v1/session";
+const LOBBY_URI: &str = "/lol-lobby/v2/lobby";
 /// Subskrypcja wszystkich zdarzeń JSON API klienta.
 const SUBSCRIBE: &str = "[5,\"OnJsonApiEvent\"]";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -37,10 +38,12 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 /// Czy klient wysyła zmiany fazy przez WebSocket; `false` oznacza odpytywanie co 5 s.
 pub const WS_PHASE_EVENTS: bool = true;
 
-/// Zdarzenie z gniazda klienta; aplikacja obserwuje tylko zmiany fazy gry.
+/// Zdarzenie z gniazda klienta; aplikacja obserwuje zmiany fazy gry i zmiany lobby.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LcuEvent {
     PhaseChanged(String),
+    /// Lobby klienta się zmieniło (ktoś wszedł, wyszedł, lobby zniknęło) — trzeba je przeczytać od nowa.
+    LobbyChanged,
     Other,
 }
 
@@ -73,6 +76,10 @@ pub fn parse_event(text: &str) -> LcuEvent {
         Some([_, _, payload, ..]) => payload,
         _ => &value,
     };
+    // Zmiana lobby ma własny sygnał; jej treść nie jest czytana — supervisor pyta o lobby od nowa.
+    if envelope["uri"].as_str() == Some(LOBBY_URI) {
+        return LcuEvent::LobbyChanged;
+    }
     let phase = match (envelope["uri"].as_str(), &envelope["data"]) {
         (Some(PHASE_URI), data) => data.as_str(),
         (Some(SESSION_URI), data) => data["phase"].as_str(),
@@ -134,7 +141,9 @@ impl EventStream {
         loop {
             match self.read().await? {
                 Received::Text(text) => match parse_event(&text) {
-                    event @ LcuEvent::PhaseChanged(_) => return Some(event),
+                    event @ (LcuEvent::PhaseChanged(_) | LcuEvent::LobbyChanged) => {
+                        return Some(event);
+                    }
                     LcuEvent::Other => {}
                 },
                 Received::Skipped | Received::Closed => {}
@@ -313,6 +322,21 @@ mod tests {
         );
         assert_eq!(parse_event(chat), LcuEvent::Other);
         assert_eq!(parse_event(""), LcuEvent::Other);
+    }
+
+    #[test]
+    fn parse_event_reads_lobby_changes() {
+        // Zmiana lobby (ktoś wszedł, wyszedł, lobby zniknęło) to sygnał do ponownego odczytu.
+        for event_type in ["Update", "Create", "Delete"] {
+            let text = format!(
+                r#"[8,"OnJsonApiEvent",{{"uri":"/lol-lobby/v2/lobby","eventType":"{event_type}","data":{{}}}}]"#
+            );
+            assert_eq!(parse_event(&text), LcuEvent::LobbyChanged, "{event_type}");
+        }
+        assert_eq!(
+            parse_event(r#"{"uri":"/lol-chat/v1/me","eventType":"Update","data":{}}"#),
+            LcuEvent::Other
+        );
     }
 
     #[test]
