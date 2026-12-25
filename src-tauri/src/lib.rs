@@ -47,6 +47,47 @@ fn debug_port(demo: bool, args: impl IntoIterator<Item = String>) -> Option<u16>
         .filter(|port: &u16| *port >= 1024)
 }
 
+/// Demo sterowane skryptem, które nie może przejąć aktywności od tego, co użytkownik ma na ekranie
+/// (np. trwającej gry): argument `--demo-unattended`. Okno dema pokazuje się wtedy poza ekranem i
+/// nigdy nie dostaje fokusu. Jak port debugowania działa tylko w trybie demo.
+fn unattended(demo: bool, args: impl IntoIterator<Item = String>) -> bool {
+    demo && args
+        .into_iter()
+        .any(|argument| argument == "--demo-unattended")
+}
+
+/// Flaga przeglądarki wyłączająca uznanawanie zasłoniętych okien za niewidoczne.
+const OCCLUSION_FEATURE: &str = "CalculateNativeWinOcclusion";
+
+/// Argumenty przeglądarki okna dema bez aktywności: okno stoi poza ekranem, a mimo to ma rysować —
+/// bez wyłączenia tej funkcji przeglądarka uzna je za zasłonięte i przestanie. Funkcja jest dopisywana
+/// do istniejącej listy `--disable-features`, bo przy dwóch takich listach zostaje tylko ostatnia.
+fn unattended_browser_args(base: &str) -> String {
+    let flag = format!("--disable-features={OCCLUSION_FEATURE}");
+    if base.contains(OCCLUSION_FEATURE) {
+        return base.to_string();
+    }
+    let Some((before, rest)) = base.split_once("--disable-features=") else {
+        return if base.trim().is_empty() {
+            flag
+        } else {
+            format!("{base} {flag}")
+        };
+    };
+    let list = rest.split_whitespace().next().unwrap_or("");
+    let tail = &rest[list.len()..];
+    format!("{before}--disable-features={list},{OCCLUSION_FEATURE}{tail}")
+}
+
+/// Okno dema, które nie może przejąć aktywności [zgłoszenie 12]: nie da się go uaktywnić, a stoi
+/// poza ekranem — na lewo od podstawowego monitora — więc niczego nie zasłania.
+fn show_unattended(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    window.set_focusable(false)?;
+    let width = window.outer_size()?.width as i32;
+    window.set_position(tauri::PhysicalPosition::new(-width - 64, 0))?;
+    window.show()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Po aktualizacji: najpierw czekamy, aż stary program się zakończy (trzyma on swój plik
@@ -58,6 +99,7 @@ pub fn run() {
 
     // Tryb demo ma własny katalog danych, czyszczony przy każdym starcie.
     let demo = demo::enabled();
+    let unattended = unattended(demo, std::env::args());
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init());
@@ -98,12 +140,18 @@ pub fn run() {
                 // aplikacja, a WebView2 odmawia współdzielenia profilu przy różnych argumentach
                 // — druga z nich nie wstałby, gdyby pierwsza już działała.
                 builder = builder.data_directory(demo::data_dir(&exe_dir).join("webview"));
-                builder = builder.additional_browser_args(&format!(
+                let args = format!(
                     "{} --remote-debugging-port={port}",
-                    window.additional_browser_args.clone().unwrap_or_default(),
-                ));
+                    window.additional_browser_args.clone().unwrap_or_default()
+                );
+                let args = if unattended {
+                    unattended_browser_args(&args)
+                } else {
+                    args
+                };
+                builder = builder.additional_browser_args(&args);
             }
-            builder.build()?;
+            let main = builder.build()?;
 
             let data_dir = if demo {
                 demo::data_dir(&exe_dir)
@@ -116,7 +164,7 @@ pub fn run() {
             // Dziennik zdarzeń [zgłoszenie 9, pkt 13]: fazy, odczyty i błędy bez nazw graczy
             // i bez poświadczeń — żeby zgłoszenie dało się odtworzyć po fakcie.
             journal::start(&data_dir);
-            journal::log("app", format!("demo={demo}"));
+            journal::log("app", format!("demo={demo} unattended={unattended}"));
 
             // Konfiguracja: czy pierwsze uruchomienie zostało już dokończone (ekran z zadania 17).
             let cfg = config::Config::load(&data_dir)?;
@@ -206,7 +254,11 @@ pub fn run() {
             // Uruchomiona przy logowaniu Windows aplikacja czeka w zasobniku (poza pierwszym
             // uruchomieniem, które trzeba dokończyć); w pozostałych przypadkach okno widać od razu.
             let at_login = std::env::args().any(|argument| argument == "--autostart");
-            if !(at_login && cfg.setup_done) {
+            if unattended {
+                // Demo sterowane skryptem, gdy użytkownik gra [zgłoszenie 12]: okno poza ekranem i
+                // bez aktywności — nic nie może zgubić gry z pierwszego planu.
+                show_unattended(&main)?;
+            } else if !(at_login && cfg.setup_done) {
                 tray::show_window(&handle);
             }
             Ok(())
@@ -293,7 +345,7 @@ fn start<S: Source>(
 
 #[cfg(test)]
 mod tests {
-    use super::debug_port;
+    use super::{debug_port, unattended, unattended_browser_args};
 
     fn args(values: &[&str]) -> Vec<String> {
         std::iter::once("dejavu-queue.exe".to_string())
@@ -322,5 +374,33 @@ mod tests {
             Some(65535)
         );
         assert_eq!(debug_port(true, args(&["--demo-debug-port=1023"])), None);
+    }
+
+    #[test]
+    fn unattended_comes_only_from_a_demo_that_asked_for_it() {
+        assert!(unattended(true, args(&["--demo", "--demo-unattended"])));
+        assert!(!unattended(true, args(&["--demo"])));
+        // Poza trybem demo argument nic nie robi.
+        assert!(!unattended(false, args(&["--demo", "--demo-unattended"])));
+    }
+
+    #[test]
+    fn unattended_browser_args_add_the_occlusion_feature_once() {
+        let base = "--disable-features=msWebOOUI,msSmartScreenProtection --disable-gpu";
+        assert_eq!(
+            unattended_browser_args(base),
+            "--disable-features=msWebOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-gpu"
+        );
+        assert_eq!(
+            unattended_browser_args("--disable-gpu"),
+            "--disable-gpu --disable-features=CalculateNativeWinOcclusion"
+        );
+        assert_eq!(
+            unattended_browser_args(""),
+            "--disable-features=CalculateNativeWinOcclusion"
+        );
+        // Już dopisane — bez zmian.
+        let done = "--disable-features=msWebOOUI,CalculateNativeWinOcclusion";
+        assert_eq!(unattended_browser_args(done), done);
     }
 }
