@@ -125,13 +125,24 @@ export default function App() {
   // czas bezczynności od nowa. Sygnały idą najwyżej raz na pół sekundy — zegar ma 30 s, więc
   // gęsty wpis niczego nie zmienia. Mierzone zegarem wydajności: zegar systemowy bywa cofany
   // (i wtedy gęsty wpis traciłby sygnały, aż minie pół sekundy od zapisanego czasu).
-  const lastActivity = useRef(0);
+  // Początek bez ograniczenia: zegar wydajności strony zaczyna się od zera, więc zapisane zero
+  // zdlawiłoby pierwszy sygnał zaraz po wczytaniu.
+  const lastActivity = useRef(Number.NEGATIVE_INFINITY);
   const postgameActivity = useCallback(() => {
     const now = performance.now();
     if (now - lastActivity.current < 500) return;
     lastActivity.current = now;
     void api.postgameActivity();
   }, []);
+
+  // Zamknięcie ustawień nad „Koniec gry” to akcja gracza: zegar bezczynności startuje od nowa,
+  // żeby ekran nie zniknął zaraz po powrocie (pod ustawieniami bowiem biegł dalej). Obie drogi
+  // powrotu idą tędy — zakładka „Gra” i Esc. Nie przez zakładkę „Gra”: to zamykałoby „Historię”
+  // otwartą pod ustawieniami.
+  const leaveSettings = () => {
+    if (view === "postgame") postgameActivity();
+    setSettingsTab(false);
+  };
 
   const selectTab = (picked: Tab) => {
     // Aktywna zakładka nie przełącza się sama sobą.
@@ -142,10 +153,8 @@ export default function App() {
     // w innym widoku kończy ekran „Koniec gry”, bo rdzeń wraca wtedy do „Teraz”.
     if (picked === "history") void api.openHistory();
     else if (view === "history") void api.closeHistory();
-    // Powrót z ustawień na „Koniec gry” to akcja gracza: zegar bezczynności startuje od nowa,
-    // żeby ekran nie zniknął zaraz po powrocie (pod ustawieniami bowiem biegł dalej).
-    if (picked === "game" && view === "postgame" && tab === "settings") postgameActivity();
-    setSettingsTab(picked === "settings");
+    if (picked === "game" && tab === "settings") leaveSettings();
+    else setSettingsTab(picked === "settings");
   };
 
   // Zanim ekran zniknie, niezapisany tekst w polach notatek jest zapisywany [D20].
@@ -240,8 +249,7 @@ export default function App() {
         )}
         {shown === "setup" && <Setup onComplete={api.completeSetup} />}
         {shown === "settings" && (
-          <Settings
-            onClose={() => setSettingsTab(false)}
+            <Settings onClose={leaveSettings}
             updateVersion={updateVersion}
             onUpdateAvailable={setUpdateVersion}
           />

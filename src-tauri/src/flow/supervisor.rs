@@ -54,7 +54,7 @@ pub struct Timing {
     pub absent_after: Duration,
     /// Jak długo ekran „Koniec gry” zostaje bez aktywności gracza, zanim ustąpi ekranowi „Teraz”
     /// [zgłoszenie 9, pkt 8]; zegar startuje od nowa przy zapisie statystyk i przy każdej akcji
-    /// przy polu notatki.
+    /// przy polu notatki, a stoi, dopóki jakieś pole notatki jest otwarte.
     pub postgame_idle: Duration,
 }
 
@@ -623,6 +623,19 @@ impl<S: Source> Supervisor<S> {
             // Otwarte pole notatki wstrzymuje zegar bezczynności „Koniec gry”; po zamknięciu pola
             // (zapis albo porzucenie) zegar startuje od nowa — ktoś otwiera pole i myśli dłużej
             // niż czas bezczynności, a ekran zostaje z niedokończonym tekstem w spokoju.
+            // Dziennik mówi, czemu ekran został: otwarte pole bez wpisu o zamknięciu to pole
+            // zostawione otwarte. Zgłoszenie „zamknięte” przy każdym pokazaniu ekranu nie jest
+            // zmianą i nic nie zapisuje.
+            if live.postgame_editing != open {
+                journal::log(
+                    "view",
+                    if open {
+                        "postgame-editing open"
+                    } else {
+                        "postgame-editing closed"
+                    },
+                );
+            }
             if live.postgame_editing && !open {
                 live.postgame_active_since = Some(Instant::now());
             }
@@ -932,7 +945,6 @@ impl<S: Source> Supervisor<S> {
             Self::retry_later(live);
             return;
         }
-        live.session_retries = 0;
 
         if live.names_game != Some(game_id) {
             // Nowy mecz poznany przez program: jedyny wpis o udanym odczycie sesji tego meczu.
@@ -978,21 +990,32 @@ impl<S: Source> Supervisor<S> {
         // Mecz adoptowany po swoim końcu [zgłoszenie 9, pkt 13] musi być meczem użytkownika: sesja
         // z fazy końca cudzej gry (oglądanie, powtórka) ma na liście innych graczy, a nie jego
         // konto. Niczego nie adoptuje i nie jest pytana ponownie w tej fazie. O własnej sesji
-        // program nie może zdecydować bez składu — wtedy czeka i pyta dalej.
+        // program nie może zdecydować bez składu albo gdy ktoś na liście nie ma identyfikatora —
+        // wtedy czeka i pyta dalej.
         if after_end {
-            let listed = session
+            let members = session
                 .game_data
                 .team_one
                 .iter()
-                .chain(&session.game_data.team_two)
+                .chain(&session.game_data.team_two);
+            let listed = members
+                .clone()
                 .filter(|member| !member.puuid.is_empty())
                 .count();
+            // Gracz bez identyfikatora (niekompletna odpowiedź klienta) może być użytkownikiem:
+            // takiej sesji nie da się uznać za cudzą.
+            let unidentified = members.clone().any(|member| member.puuid.is_empty());
             if listed == 0 {
                 journal::log("session", "retry reason=empty-roster");
                 Self::retry_later(live);
                 return;
             }
             if !session_lists(&session, &account.puuid) {
+                if unidentified {
+                    journal::log("session", "retry reason=roster-undecided");
+                    Self::retry_later(live);
+                    return;
+                }
                 journal::log("session", "skip reason=ended-game-not-ours");
                 live.session_epoch = Some(epoch);
                 return;
@@ -1028,6 +1051,10 @@ impl<S: Source> Supervisor<S> {
                 live.skeletons.insert(record.game_id, record);
             }
         }
+        // Licznik szybkich prób startuje od nowa dopiero przy odczycie, z którym program może coś
+        // zrobić. Odczyt, który z niczym nie wraca (brak konta, pusty albo nierozstrzygnięty
+        // skład), liczy się jak nieudany — inaczej pytania szłyby co tyknięcie do końca fazy.
+        live.session_retries = 0;
         live.session_epoch = Some(epoch);
         let _ = self.input.send(Input::Session(Box::new(session)));
     }

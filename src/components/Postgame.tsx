@@ -77,6 +77,9 @@ export function Postgame({
   useEffect(() => {
     reportEditing.current?.(editingOpen);
   }, [editingOpen]);
+  // Ekran znika z widoku (ustawienia, „Historia”, kolejna gra) razem z otwartym polem: rdzeń ma
+  // wiedzieć, że pola już nie ma — wstrzymanie zegara nie przeżywa edytora.
+  useEffect(() => () => reportEditing.current?.(false), []);
 
   // Pole, które pojawiło się po kliknięciu ramki albo „Edytuj”, dostaje kursor na końcu tekstu;
   // gdy pole właśnie się zamknęło, fokus wraca na element, który zajął jego miejsce.

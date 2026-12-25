@@ -25,9 +25,10 @@ version.*
   the window to come forward on its own and switch to the game, there is a setting for it.
 - **Postgame.** After the game the screen stays until the next one — or until you open History, enter
   the queue, close the League client for about ten seconds, or let thirty seconds pass without
-  touching a note. Opening a note field or typing in it starts that time anew, and an open note
-  field keeps the screen until you close it. A dashed box on every card opens the note field;
-  Enter saves and moves on, Esc discards. Text you have not saved is kept when the screen changes.
+  touching a note. That time starts anew when the statistics of the game arrive, when you open a
+  note field or type in it, and when you come back from the settings; while a note field is open it
+  does not run. A dashed box on every card opens the note field; Enter saves and moves on, Esc
+  discards. Text you have not saved is kept when the screen changes.
 
   ![The Postgame screen](https://github.com/TypowyPiteR/DejaVuQueue/releases/latest/download/screenshot-postgame.png)
 

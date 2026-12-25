@@ -287,6 +287,76 @@ describe("App", () => {
     expect(postgameActivity).toHaveBeenCalledTimes(1);
   });
 
+  it("Esc z ustawień nad „Koniec gry” też liczy się jako akcja gracza: zegar startuje od nowa", async () => {
+    // Trzecia recenzja: restart był tylko przy kliknięciu zakładki „Gra”, a Esc — druga droga
+    // powrotu — wracał bez sygnału i ekran znikał zaraz po powrocie.
+    getPostgame.mockResolvedValue(postgameView);
+    getAppState.mockResolvedValue({ ...idle, view: "postgame", gameId: 3 });
+    render(<App />);
+    await screen.findByTestId("note-add-p1");
+    await userEvent.click(screen.getByRole("button", { name: "Ustawienia" }));
+    await screen.findByRole("region", { name: "Ustawienia" });
+    postgameActivity.mockClear();
+
+    await userEvent.keyboard("{Escape}");
+
+    expect(await screen.findByTestId("note-add-p1")).toBeInTheDocument();
+    expect(postgameActivity).toHaveBeenCalledTimes(1);
+    // Zamknięcie ustawień nie zamyka „Historii”, której nie było.
+    expect(closeHistory).not.toHaveBeenCalled();
+  });
+
+  it("Esc z ustawień otwartych nad „Historią” zamyka tylko ustawienia", async () => {
+    render(<App />);
+    await screen.findByText("Czekam na rozpoczęcie gry");
+    await act(async () => {
+      emit.state({ ...idle, view: "history" });
+    });
+    await screen.findByPlaceholderText("Szukaj gracza");
+    // Kliknięcie zakładki „Ustawienia” przy otwartej „Historii” zamyka ją po stronie rdzenia —
+    // to jedno wywołanie jest poprawne; samo Esc niczego więcej zamykać nie może.
+    await userEvent.click(screen.getByRole("button", { name: "Ustawienia" }));
+    await screen.findByRole("region", { name: "Ustawienia" });
+    const closedByTab = closeHistory.mock.calls.length;
+
+    await userEvent.keyboard("{Escape}");
+
+    expect(screen.queryByRole("region", { name: "Ustawienia" })).toBeNull();
+    expect(screen.getByPlaceholderText("Szukaj gracza")).toBeInTheDocument();
+    expect(closeHistory.mock.calls.length).toBe(closedByTab);
+    expect(postgameActivity).not.toHaveBeenCalled();
+  });
+
+  it("pole notatki otwarte w chwili przejścia do ustawień jest zgłaszane rdzeniowi jako zamknięte", async () => {
+    // Trzecia recenzja: wstrzymanie zegara nie może przeżyć edytora — pole znika razem z ekranem,
+    // więc rdzeń ma liczyć dalej tak jak przy każdej innej wizycie w ustawieniach.
+    getPostgame.mockResolvedValue(postgameView);
+    getAppState.mockResolvedValue({ ...idle, view: "postgame", gameId: 3 });
+    render(<App />);
+    await userEvent.click(await screen.findByTestId("note-add-p1"));
+    expect(postgameEditing).toHaveBeenLastCalledWith(true);
+
+    await userEvent.click(screen.getByRole("button", { name: "Ustawienia" }));
+    await screen.findByRole("region", { name: "Ustawienia" });
+
+    expect(postgameEditing).toHaveBeenLastCalledWith(false);
+  });
+
+  it("pierwsza akcja zaraz po wczytaniu strony też zgłasza aktywność", async () => {
+    // Zegar wydajności strony zaczyna się od zera: pierwszy sygnał nie może być przez to zdlawiony.
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    try {
+      getPostgame.mockResolvedValue(postgameView);
+      getAppState.mockResolvedValue({ ...idle, view: "postgame", gameId: 3 });
+      render(<App />);
+      await userEvent.click(await screen.findByTestId("note-add-p1"));
+
+      expect(postgameActivity).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("klient wyłączony na dłużej: „Koniec gry” ustępuje ekranowi klienta, a szkic notatki zostaje zapisany", async () => {
     // Zgłoszenie 9, pkt 15: rdzeń zdejmuje mecz z ekranu dopiero, gdy klienta nie ma od dwóch
     // tyknięć; wcześniej gaśnie tylko kropka.

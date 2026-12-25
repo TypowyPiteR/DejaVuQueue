@@ -155,6 +155,28 @@ describe("Postgame", () => {
     await userEvent.click(screen.getByTestId("note-add-p1"));
     expect(onEditingChange).toHaveBeenLastCalledWith(true);
   });
+
+  it("zgłasza zamknięcie pola, gdy ekran znika z widoku — wstrzymanie zegara nie przeżywa edytora", async () => {
+    // Trzecia recenzja: z otwartym polem przechodzimy do ustawień — pole znika razem z ekranem,
+    // więc rdzeń ma dostać „zamknięte” i liczyć czas bezczynności dalej.
+    const onEditingChange = vi.fn();
+    const { unmount } = render(
+      <Postgame
+        view={view}
+        saveNote={vi.fn<(puuid: string, text: string) => Promise<NoteRecord>>()}
+        deleteNote={vi.fn<(puuid: string) => Promise<boolean>>()}
+        onDraftsChange={vi.fn()}
+        onEditingChange={onEditingChange}
+      />,
+    );
+    await userEvent.click(screen.getByTestId("note-add-p1"));
+    expect(onEditingChange).toHaveBeenLastCalledWith(true);
+
+    unmount();
+
+    expect(onEditingChange).toHaveBeenLastCalledWith(false);
+  });
+
   it("pokazuje kolumny, własną kartę bez pola notatki i ramki „Dodaj notatkę” zamiast pól", () => {
     setup();
 

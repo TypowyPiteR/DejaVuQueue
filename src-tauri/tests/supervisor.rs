@@ -1616,10 +1616,11 @@ async fn session_reads_come_back_slowly_while_a_game_is_not_current() {
     // Szybkie próby: pierwsza i tyle ponowień, ile wynosi limit.
     let quick = usize::from(SESSION_RETRIES) + 1;
     wait_hits(&harness, SESSION_PATH, quick).await;
-    // Potem wolne tempo: w czasie kilku tyknięć najwyżej kilka odczytów, nie co tyknięcie.
-    tokio::time::sleep(timing().tick * 8).await;
+    // Potem wolne tempo: w czterdziestu tyknięciach najwyżej nieco ponad połowa odczytów, nie
+    // co tyknięcie. Okno jest długie, żeby pomiar nie zależał od tempa runnera.
+    tokio::time::sleep(timing().tick * 40).await;
     let slow = harness.mock.hit_count(SESSION_PATH) - quick;
-    assert!(slow <= 5, "po limicie odczyty nadal co tyknięcie: {slow}");
+    assert!(slow <= 26, "po limicie odczyty nadal co tyknięcie: {slow}");
 
     // Sesja pojawia się u klienta bez żadnego zdarzenia fazy: mecz i tak trafia na ekran.
     harness
@@ -2078,20 +2079,21 @@ async fn an_open_note_editor_holds_the_postgame_screen_until_it_is_closed() {
 /// „Koniec gry” bieżącego meczu.
 #[tokio::test]
 async fn stats_of_another_game_do_not_extend_the_postgame_screen() {
-    let harness = postgame_with(Duration::from_millis(600), Vec::new(), Vec::new()).await;
+    let harness = postgame_with(Duration::from_millis(1000), Vec::new(), Vec::new()).await;
     let shown = Instant::now();
 
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
     harness
         .input
         .send(Input::FullMatchSaved(NEW_GAME + 5))
         .unwrap();
     harness.events.first("app-state", left_postgame).await;
 
-    // Zegar biegnie od pokazania ekranu (600 ms bezczynności + tyknięcie); bez poprawki cudze
-    // statystyki z 300. ms startowałyby go od nowa i ekran zostawał do ok. 900 ms.
+    // Zegar biegnie od pokazania ekranu (1000 ms bezczynności + tyknięcie); bez poprawki cudze
+    // statystyki z 500. ms startowałyby go od nowa i ekran zostawał do ok. 1500 ms. Górny margines
+    // 250 ms, żeby wolny runner nie podawał poprawnej wersji za błędną.
     assert!(
-        shown.elapsed() < Duration::from_millis(800),
+        shown.elapsed() < Duration::from_millis(1250),
         "cudze statystyki przedłużyły ekran: {:?}",
         shown.elapsed()
     );
@@ -2123,6 +2125,136 @@ async fn an_ended_game_is_adopted_once_the_account_is_known() {
     harness
         .mock
         .set(ME_PATH, fixture("current-summoner.json"))
+        .await;
+    harness
+        .events
+        .first("app-state", |state| {
+            state["view"] == "postgame" && state["gameId"] == json!(NEW_GAME)
+        })
+        .await;
+    harness.task.abort();
+}
+
+/// Odczyt sesji, który z niczym nie wraca (klient łączy się w fazie po meczu, a konto nie ma
+/// jeszcze identyfikatora), liczy się do limitu szybkich prób jak nieudany: po nim sesja jest
+/// czytana wolno, a nie przy każdym tyknięciu — razem z pytaniem o konto przy każdym odczycie.
+/// Uwaga trzeciej recenzji: licznik był zerowany przy każdym udanym odczycie, więc dla „brak
+/// konta” i „pusty skład” limit nie działał (żądania co tyknięcie do końca fazy).
+#[tokio::test]
+async fn session_reads_that_cannot_be_used_count_toward_the_quick_limit() {
+    let mut without_puuid: Value =
+        serde_json::from_slice(&fixture("current-summoner.json")).unwrap();
+    without_puuid["puuid"] = json!("");
+    let mut routes = base_routes();
+    routes.push((FULL_MATCH_PATH.to_string(), full_match_for(NEW_GAME)));
+    let mock = MockLcu::start(routes).await;
+    mock.set(ME_PATH, serde_json::to_vec(&without_puuid).unwrap())
+        .await;
+    mock.set(SESSION_PATH, new_game_session("EndOfGame")).await;
+    let harness = start_timing_at(mock, true, timing(), "EndOfGame").await;
+
+    // Szybkie próby: pierwsza i tyle ponowień, ile wynosi limit.
+    let quick = usize::from(SESSION_RETRIES) + 1;
+    wait_hits(&harness, SESSION_PATH, quick).await;
+    let account_asks = harness.mock.hit_count(ME_PATH);
+
+    // Potem wolne tempo: w czterdziestu tyknięciach najwyżej nieco ponad połowa odczytów, nie
+    // co tyknięcie. Okno jest długie, żeby pomiar nie zależał od tempa runnera.
+    tokio::time::sleep(timing().tick * 40).await;
+    let slow = harness.mock.hit_count(SESSION_PATH) - quick;
+    assert!(
+        slow <= 26,
+        "bez konta sesja jest czytana co tyknięcie: {slow}"
+    );
+    let asked = harness.mock.hit_count(ME_PATH) - account_asks;
+    assert!(
+        asked <= 26,
+        "bez identyfikatora program pyta o konto co tyknięcie: {asked}"
+    );
+    assert_eq!(harness.events.count("postgame"), 0);
+
+    // Klient odpowiada kompletnie: następny wolny odczyt przyjmuje mecz.
+    harness
+        .mock
+        .set(ME_PATH, fixture("current-summoner.json"))
+        .await;
+    harness
+        .events
+        .first("app-state", |state| {
+            state["view"] == "postgame" && state["gameId"] == json!(NEW_GAME)
+        })
+        .await;
+    harness.task.abort();
+}
+
+/// Sesja z fazy po meczu bez żadnego gracza na liście (klient jeszcze nie uzupełnił składu) jest
+/// czytana ponownie — też w limicie szybkich prób; gdy skład się pojawi, mecz dostaje ekran
+/// „Koniec gry”.
+#[tokio::test]
+async fn an_ended_game_with_an_empty_roster_is_read_again_until_the_roster_appears() {
+    let mut empty: Value = serde_json::from_slice(&new_game_session("EndOfGame")).unwrap();
+    empty["gameData"]["teamOne"] = json!([]);
+    empty["gameData"]["teamTwo"] = json!([]);
+    let mut routes = base_routes();
+    routes.push((FULL_MATCH_PATH.to_string(), full_match_for(NEW_GAME)));
+    let mock = MockLcu::start(routes).await;
+    mock.set(SESSION_PATH, serde_json::to_vec(&empty).unwrap())
+        .await;
+    let harness = start_timing_at(mock, true, timing(), "EndOfGame").await;
+
+    let quick = usize::from(SESSION_RETRIES) + 1;
+    wait_hits(&harness, SESSION_PATH, quick).await;
+    tokio::time::sleep(timing().tick * 40).await;
+    let slow = harness.mock.hit_count(SESSION_PATH) - quick;
+    assert!(
+        slow <= 26,
+        "przy pustym składzie sesja jest czytana co tyknięcie: {slow}"
+    );
+    assert_eq!(harness.events.count("postgame"), 0);
+    assert!(!has_match(&harness.db.lock().unwrap(), NEW_GAME).unwrap());
+
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("EndOfGame"))
+        .await;
+    harness
+        .events
+        .first("app-state", |state| {
+            state["view"] == "postgame" && state["gameId"] == json!(NEW_GAME)
+        })
+        .await;
+    harness.task.abort();
+}
+
+/// Na liście sesji nie ma konta użytkownika, ale jeden z graczy nie ma identyfikatora
+/// (niekompletna odpowiedź klienta): nie da się rozstrzygnąć, czy to cudza sesja. Taka sesja nie
+/// jest pomijana na całą fazę jak sesja cudza, tylko czytana ponownie — a gdy identyfikator się
+/// pojawi, własny mecz jest przyjmowany. Inaczej koniec gry przepadałby na stałe w tej fazie.
+#[tokio::test]
+async fn an_ended_session_with_a_player_without_an_id_is_not_given_up() {
+    let me: Value = serde_json::from_slice(&fixture("current-summoner.json")).unwrap();
+    let mut undecided: Value = serde_json::from_slice(&new_game_session("EndOfGame")).unwrap();
+    for team in ["teamOne", "teamTwo"] {
+        for member in undecided["gameData"][team].as_array_mut().unwrap() {
+            if member["puuid"] == me["puuid"] {
+                member["puuid"] = json!("");
+            }
+        }
+    }
+    let mut routes = base_routes();
+    routes.push((FULL_MATCH_PATH.to_string(), full_match_for(NEW_GAME)));
+    let mock = MockLcu::start(routes).await;
+    mock.set(SESSION_PATH, serde_json::to_vec(&undecided).unwrap())
+        .await;
+    let harness = start_timing_at(mock, true, timing(), "EndOfGame").await;
+
+    // Bez rozstrzygnięcia nic nie jest adoptowane, ale sesja nie jest też odpuszczana.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(harness.events.count("postgame"), 0);
+
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("EndOfGame"))
         .await;
     harness
         .events

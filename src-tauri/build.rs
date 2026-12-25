@@ -43,5 +43,8 @@ fn watch_icons() {
             .unwrap_or_else(|| path.display().to_string());
         let _ = write!(stamp, "{name}:{}:{};", meta.len(), modified);
     }
+    // Tego znacznika nie czyta żaden kod. Działa sam fakt, że Cargo przełącza program od nowa,
+    // gdy wynik skryptu budowania się zmienia; samo obserwowanie plików bez zmiany wyniku nie
+    // wystarcza. Usunięcie tej linii przywraca starą ikonę w lokalnych budowach.
     println!("cargo:rustc-env=DQ_ICON_STAMP={stamp}");
 }
