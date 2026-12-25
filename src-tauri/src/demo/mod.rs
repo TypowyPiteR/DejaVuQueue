@@ -314,6 +314,8 @@ impl Rng {
 struct Seat {
     player: &'static DemoPlayer,
     team: i64,
+    /// Para w Arenie (`stats.playerSubteamId` u klienta): 1–4; 0 poza Areną.
+    subteam: i64,
     champion: i64,
     kills: i64,
     deaths: i64,
@@ -341,49 +343,11 @@ fn plan_game(rng: &mut Rng, index: usize) -> GamePlan {
     players.extend(chosen[..4].iter().map(|&player| (player, 100)));
     players.extend(chosen[4..].iter().map(|&player| (player, 200)));
 
-    let aram = queue.map_id == 12;
+    // ARAM nie używa run.
+    let plain = queue.map_id == 12;
     let seats = players
         .into_iter()
-        .map(|(player, team)| Seat {
-            player,
-            team,
-            champion: *rng.pick(&CHAMPIONS),
-            kills: rng.between(0, 30),
-            deaths: rng.between(0, 20),
-            assists: rng.between(0, 28),
-            spells: (*rng.pick(&SPELLS), *rng.pick(&SPELLS)),
-            items: {
-                let mut items: [i64; 7] = std::array::from_fn(|slot| {
-                    if slot == 6 {
-                        *rng.pick(&TRINKETS)
-                    } else if slot >= 3 && rng.chance(25) {
-                        0
-                    } else {
-                        *rng.pick(&ITEMS)
-                    }
-                });
-                // Drugi rząd jak w grze: przedmioty od lewej, puste sloty na końcu.
-                items[3..6].sort_by_key(|id| *id == 0);
-                items
-            },
-            perks: if aram {
-                [0; 6]
-            } else {
-                std::array::from_fn(|slot| {
-                    *rng.pick(if slot == 0 { &KEYSTONES } else { &ROW_RUNES })
-                })
-            },
-            styles: if aram {
-                (0, 0)
-            } else {
-                let primary = rng.below(STYLES.len());
-                let secondary = rng.below(STYLES.len() - 1);
-                (
-                    STYLES[primary],
-                    STYLES[secondary + usize::from(secondary >= primary)],
-                )
-            },
-        })
+        .map(|(player, team)| seat(rng, player, team, plain))
         .collect();
 
     GamePlan {
@@ -391,6 +355,102 @@ fn plan_game(rng: &mut Rng, index: usize) -> GamePlan {
         owner_win: rng.chance(50),
         queue,
         duration_s: rng.between(900, 2100),
+        seats,
+    }
+}
+
+/// Miejsce z losowymi statystykami; `plain` — tryb bez run (ARAM, Arena).
+fn seat(rng: &mut Rng, player: &'static DemoPlayer, team: i64, plain: bool) -> Seat {
+    Seat {
+        player,
+        team,
+        subteam: 0,
+        champion: *rng.pick(&CHAMPIONS),
+        kills: rng.between(0, 30),
+        deaths: rng.between(0, 20),
+        assists: rng.between(0, 28),
+        spells: (*rng.pick(&SPELLS), *rng.pick(&SPELLS)),
+        items: {
+            let mut items: [i64; 7] = std::array::from_fn(|slot| {
+                if slot == 6 {
+                    *rng.pick(&TRINKETS)
+                } else if slot >= 3 && rng.chance(25) {
+                    0
+                } else {
+                    *rng.pick(&ITEMS)
+                }
+            });
+            // Drugi rząd jak w grze: przedmioty od lewej, puste sloty na końcu.
+            items[3..6].sort_by_key(|id| *id == 0);
+            items
+        },
+        perks: if plain {
+            [0; 6]
+        } else {
+            std::array::from_fn(|slot| *rng.pick(if slot == 0 { &KEYSTONES } else { &ROW_RUNES }))
+        },
+        styles: if plain {
+            (0, 0)
+        } else {
+            let primary = rng.below(STYLES.len());
+            let secondary = rng.below(STYLES.len() - 1);
+            (
+                STYLES[primary],
+                STYLES[secondary + usize::from(secondary >= primary)],
+            )
+        },
+    }
+}
+
+/// Kolejka Areny w demo [zgłoszenie 12, pkt 8].
+const ARENA: Queue = Queue {
+    id: 1700,
+    name: "Arena",
+    map_id: 30,
+};
+
+/// Mecz Areny: osiem osób w czterech parach, użytkownik z partnerem z pierwszej pary. Pary zajmują
+/// miejsca jak u klienta: pierwsze dwie pary to drużyna 100 (wygrana), ostatnie dwie — 200; gdy
+/// użytkownik wygrywa, jego para jest w pierwszej dwójce, inaczej w drugiej.
+fn plan_arena_game(rng: &mut Rng, index: usize) -> GamePlan {
+    let chosen = rng.sample(pool(), 7);
+    let owner_win = rng.chance(50);
+    // Miejsce pary użytkownika (0–3); pozostałe pary biorą resztę miejsc po kolei.
+    let owner_place = if owner_win {
+        rng.below(2)
+    } else {
+        2 + rng.below(2)
+    };
+    let mut places: Vec<usize> = (0..4).filter(|place| *place != owner_place).collect();
+    places.insert(0, owner_place);
+    let mut players: Vec<(&DemoPlayer, i64, i64)> = Vec::with_capacity(8);
+    for (pair, &place) in places.iter().enumerate() {
+        let team = if place < 2 { 100 } else { 200 };
+        let members: Vec<&DemoPlayer> = if pair == 0 {
+            vec![&OWNER, chosen[0]]
+        } else {
+            vec![chosen[pair * 2 - 1], chosen[pair * 2]]
+        };
+        players.extend(
+            members
+                .into_iter()
+                .map(|player| (player, team, pair as i64 + 1)),
+        );
+    }
+    // Pary po kolei, para użytkownika pierwsza — jak każda lista u klienta.
+    let seats = players
+        .into_iter()
+        .map(|(player, team, subteam)| Seat {
+            subteam,
+            ..seat(rng, player, team, true)
+        })
+        .collect();
+
+    GamePlan {
+        game_id: 5_000_000_000 + index as i64 * 7919 + rng.below(1000) as i64,
+        owner_win,
+        queue: ARENA,
+        duration_s: rng.between(600, 1200),
         seats,
     }
 }
@@ -415,18 +475,31 @@ impl GamePlan {
                 .map(|(index, seat)| member(index, seat))
                 .collect()
         };
+        // Arena: klient wkłada wszystkich graczy do jednej listy i nie podaje drużyn [D18].
+        let arena = self.queue.id == ARENA.id;
+        let everyone = || {
+            self.seats
+                .iter()
+                .enumerate()
+                .map(|(index, seat)| member(index, seat))
+                .collect()
+        };
         GameflowSession {
             phase: String::new(),
             game_data: GameflowGameData {
                 game_id: self.game_id,
-                game_mode: String::new(),
+                game_mode: if arena {
+                    "CHERRY".into()
+                } else {
+                    String::new()
+                },
                 queue: QueueInfo {
                     id: self.queue.id,
                     description: self.queue.name.into(),
                     map_id: self.queue.map_id,
                 },
-                team_one: split(100),
-                team_two: split(200),
+                team_one: if arena { everyone() } else { split(100) },
+                team_two: if arena { Vec::new() } else { split(200) },
             },
         }
     }
@@ -435,9 +508,15 @@ impl GamePlan {
     pub fn full_match(&self, created_ms: i64) -> FullMatch {
         let mut participant_identities = Vec::new();
         let mut participants = Vec::new();
+        // Arena: pary rozstrzygają (drużyna 100 = miejsca 1.–4.), bez względu na wynik użytkownika.
+        let arena = self.queue.id == ARENA.id;
         for (index, seat) in self.seats.iter().enumerate() {
             let participant_id = index as i64 + 1;
-            let won = (seat.team == 100) == self.owner_win;
+            let won = if arena {
+                seat.team == 100
+            } else {
+                (seat.team == 100) == self.owner_win
+            };
             participant_identities.push(Identity {
                 participant_id,
                 player: seat.player.identity(),
@@ -453,6 +532,7 @@ impl GamePlan {
                     "deaths": seat.deaths,
                     "assists": seat.assists,
                     "win": won,
+                    "playerSubteamId": seat.subteam,
                     "item0": seat.items[0], "item1": seat.items[1], "item2": seat.items[2],
                     "item3": seat.items[3], "item4": seat.items[4], "item5": seat.items[5],
                     "item6": seat.items[6],
@@ -472,16 +552,25 @@ impl GamePlan {
                 }),
             });
         }
-        let (top, bottom) = if self.owner_win {
-            ("Win", "Fail")
+        // Arena jak w próbce u klienta: drużyna 100 to miejsca 1.–4. (wygrana), reszta — 0.
+        let teams = if arena {
+            vec![
+                Team {
+                    team_id: 100,
+                    win: "Win".into(),
+                },
+                Team {
+                    team_id: 0,
+                    win: "Fail".into(),
+                },
+            ]
         } else {
-            ("Fail", "Win")
-        };
-        FullMatch {
-            game_id: self.game_id,
-            participant_identities,
-            participants,
-            teams: vec![
+            let (top, bottom) = if self.owner_win {
+                ("Win", "Fail")
+            } else {
+                ("Fail", "Win")
+            };
+            vec![
                 Team {
                     team_id: 100,
                     win: top.into(),
@@ -490,7 +579,13 @@ impl GamePlan {
                     team_id: 200,
                     win: bottom.into(),
                 },
-            ],
+            ]
+        };
+        FullMatch {
+            game_id: self.game_id,
+            participant_identities,
+            participants,
+            teams,
             queue_id: self.queue.id,
             map_id: self.queue.map_id,
             game_duration: self.duration_s,
@@ -832,8 +927,9 @@ pub async fn play(
         // Lobby przed grą [spec 2026-12-25]: użytkownik z dwoma osobami, po chwili dołącza
         // trzecia; potem szukanie gry i sprawdzenie gotowości — lobby z rozmyciem i napisem
         // „Czekam w kolejce”. W wyborze postaci lobby już nie ma. Błąd zapisu przychodzi po
-        // lobby: ekran błędu ma pierwszeństwo przed lobby i trzymałby je do następnego udanego
-        // zapisu (tutaj — szkieletu meczu), więc inaczej lobby w demo by nie było widać.
+        // lobby, w sprawdzeniu gotowości: od zgłoszenia 12 nie zasłania lobby — widać rząd kart
+        // z rozmyciem i znacznik błędu w linii tytułowej, a znika on przy następnym udanym
+        // zapisie (tutaj — szkieletu meczu).
         demo.set_phase("Lobby");
         demo.set_lobby(&[1, 101, 102]);
         pause(8).await;
@@ -920,6 +1016,29 @@ pub async fn play(
         pause(44).await;
         demo.set_phase("Lobby");
         pause(4).await;
+
+        // Mecz Areny [zgłoszenie 12, pkt 8]: w trakcie meczu klient nie dzieli graczy na drużyny,
+        // więc „Teraz” pokazuje wszystkich w dwóch kolumnach po kolei; po meczu partner z pary
+        // jest wśród sojuszników na „Koniec gry”.
+        let arena = plan_arena_game(&mut rng, 3000 + index);
+        demo.start_game(&arena);
+        for seat in 0..arena.seats.len() {
+            pause(1).await;
+            demo.pick(&arena, seat);
+        }
+        pause(4).await;
+        demo.set_phase("GameStart");
+        pause(1).await;
+        demo.set_phase("InProgress");
+        pause(8).await;
+        demo.set_phase("WaitingForStats");
+        pause(2).await;
+        demo.set_phase("EndOfGame");
+        pause(3).await;
+        demo.publish_full_match(&arena);
+        pause(12).await;
+        demo.set_phase("Lobby");
+        pause(3).await;
     }
 }
 
@@ -1103,6 +1222,76 @@ mod tests {
         assert_eq!(record.players.len(), 10);
         assert!(record.players.iter().all(|player| player.kills.is_some()));
         assert!(record.players.iter().any(|player| player.perks.is_some()));
+    }
+
+    /// [zgłoszenie 12, pkt 8] Mecz Areny w demo wygląda jak u klienta: w sesji wszyscy gracze w jednej
+    /// liście i tryb `CHERRY` (ekran „Teraz” ułoży ich w dwóch kolumnach po kolei), w pełnym meczu
+    /// pary łączy `playerSubteamId`, a `teamId` i `teams` są jak w próbce Areny — po meczu partner
+    /// z pary użytkownika jest sojusznikiem.
+    #[test]
+    fn an_arena_game_looks_like_the_client() {
+        use std::collections::HashMap;
+
+        let mut rng = Rng::new(11);
+        let plan = plan_arena_game(&mut rng, 3001);
+
+        assert_eq!(plan.seats.len(), 8);
+        let session = plan.session(8);
+        assert!(crate::matches::is_arena(&session));
+        assert_eq!(session.game_data.game_mode, "CHERRY");
+        assert_eq!(session.game_data.queue.id, 1700);
+        assert_eq!(session.game_data.team_one.len(), 8);
+        assert!(session.game_data.team_two.is_empty());
+        assert_eq!(session.game_data.team_one[0].puuid, OWNER.puuid());
+        let mut record =
+            skeleton_from_session(&session, &owner(), &HashMap::new()).expect("mecz do zapisu");
+        assert_eq!(record.queue_id, 1700);
+        // W trakcie meczu klient nie zna par: sam użytkownik wśród sojuszników.
+        assert_eq!(
+            record
+                .players
+                .iter()
+                .filter(|player| record.is_ally(player))
+                .count(),
+            1
+        );
+
+        let full = plan.full_match(1_000);
+        assert_eq!(full.participants.len(), 8);
+        let subteam = |index: usize| full.participants[index].stats["playerSubteamId"].as_i64();
+        assert_eq!(subteam(0), Some(1));
+        assert_eq!(subteam(1), Some(1), "partner z pary użytkownika");
+        assert!(subteam(2).is_some_and(|id| id > 1));
+        for (index, participant) in full.participants.iter().enumerate() {
+            let won = participant.stats["win"].as_bool().expect("wynik");
+            assert_eq!(won, participant.team_id == 100, "uczestnik {index}");
+        }
+        let places = full
+            .teams
+            .iter()
+            .map(|team| (team.team_id, team.win.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            places,
+            vec![(100, "Win".to_string()), (0, "Fail".to_string())]
+        );
+        // Zwycięstwo użytkownika zgadza się z planem meczu.
+        assert_eq!(
+            full.participants[0].stats["win"].as_bool(),
+            Some(plan.owner_win)
+        );
+
+        // Po meczu: partner z pary jest sojusznikiem użytkownika, pozostali — przeciwnikami.
+        merge_full_match(&mut record, &full).unwrap();
+        assert_eq!(
+            record
+                .players
+                .iter()
+                .filter(|player| record.is_ally(player))
+                .count(),
+            2
+        );
+        assert_eq!(record.owner_win, Some(plan.owner_win));
     }
 
     #[test]
