@@ -30,8 +30,11 @@ import "./styles/settings.css";
 /** Ekran pokazywany w danym momencie: widok z rdzenia albo zakładka ustawień. */
 type Screen = View | "settings";
 
-export default function App() {
+export default function App({ fixedWindow = false }: { fixedWindow?: boolean }) {
   const [appState, setAppState] = useState<AppState | null>(null);
+  // Stały rozmiar okna [zgłoszenie 13]: wtedy nie ma przycisku maksymalizacji. Stan startowy
+  // pochodzi z ustawień wczytanych przed pierwszym ekranem, zmiany zgłasza rdzeń zdarzeniem.
+  const [canMaximize, setCanMaximize] = useState(!fixedWindow);
   const [now, setNow] = useState<NowView | null>(null);
   const [postgame, setPostgame] = useState<PostgameView | null>(null);
   // Lobby klienta [spec 2026-12-25]: rdzeń wysyła jego obraz, gdy klient lobby ma, i pusty, gdy go nie ma.
@@ -76,6 +79,7 @@ export default function App() {
     api.onNow(setNow).then(keep);
     api.onPostgame(setPostgame).then(keep);
     api.onLobby(setLobby).then(keep);
+    api.onWindowSize((size) => setCanMaximize(size === null)).then(keep);
     // „Ustawienia” z menu zasobnika otwierają zakładkę ustawień.
     api
       .onOpenSettings(() => {
@@ -256,6 +260,7 @@ export default function App() {
         onMinimize={api.minimize}
         onToggleMaximize={api.toggleMaximize}
         onClose={api.hideWindow}
+        canMaximize={canMaximize}
       />
       <div className="dqcontent">
         {shown === "now" && (

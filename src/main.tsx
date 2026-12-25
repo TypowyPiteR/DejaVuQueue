@@ -10,7 +10,7 @@ async function start() {
   await applyLanguage(settings?.language ?? "pl");
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <React.StrictMode>
-      <App />
+      <App fixedWindow={settings?.windowSize != null} />
     </React.StrictMode>,
   );
 }

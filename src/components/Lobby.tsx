@@ -1,10 +1,11 @@
 // Ekran lobby: osoby, które są teraz w lobby klienta League — rząd wysokich kart na całej szerokości
 // okna, użytkownik pierwszy [zgłoszenie 12, pkt 4]; w kolejce karty są rozmyte, a na środku jest
-// „Czekam w kolejce”. Błąd działania (np. nieudany zapis) nie zasłania lobby [zgłoszenie 12, pkt 6] —
-// zostaje znacznikiem w linii tytułowej, z komunikatem w dymku. Dymek wspólnych meczów jest jeden na
-// rząd i otwiera się pod nim, poziomo przycięty do karty: 600 px nie mieści się z boku żadnej karty.
+// „Czekam w kolejce”. Błąd działania (np. nieudany zapis) nie zasłania lobby [zgłoszenie 12, pkt 6]
+// — zostaje znacznikiem w linii tytułowej, z komunikatem w dymku. Dymek wspólnych meczów jest jeden na
+// rząd i otwiera się pod nim, poziomo przycięty do karty (600 px nie mieści się z boku żadnej karty),
+// a gdyby wychodził dołem poza okno — wyżej, nad dolną krawędzią.
 
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { LobbyPlayer, LobbyView, NowPlayer, Problem } from "../types";
 import { PlayerCard, hasHistory } from "./PlayerCard";
@@ -14,8 +15,14 @@ import { Mark } from "./ui/Mark";
 
 /** Szerokość dymka ze wspólnymi meczami — jak na ekranie gry (`.now .tip`). */
 const TIP_WIDTH = 600;
-/** Odstęp między rzędem kart a dymkiem. */
+/** Odstęp dymka od dolnej krawędzi okna. */
 const TIP_GAP = 8;
+
+/** Górna krawędź dymka rzędu: na kartach, od góry najechanej karty (pod rzędem nie ma pustego
+ *  miejsca), a gdyby dołem wychodził poza okno — wyżej, nad dolną krawędzią. */
+export function tipTop(cardTop: number, tipHeight: number, viewHeight: number): number {
+  return Math.max(0, Math.min(cardTop, viewHeight - tipHeight - TIP_GAP));
+}
 
 /** Karta lobby to karta gracza z ekranu gry — bez postaci (ikona przywoływacza w jej miejsce). */
 function asPlayer(member: LobbyPlayer): NowPlayer {
@@ -44,8 +51,23 @@ export function Lobby({
 }) {
   const { t } = useTranslation();
   const row = useRef<HTMLDivElement>(null);
-  // Dymek rzędu: osoba, której dotyczy, i jego miejsce — pod rzędem, poziomo przycięty do karty.
-  const [tip, setTip] = useState<{ player: NowPlayer; left: number; top: number } | null>(null);
+  const tipElement = useRef<HTMLDivElement>(null);
+  // Dymek rzędu: osoba, której dotyczy, i jego miejsce — na kartach, poziomo przycięty do karty.
+  const [tip, setTip] = useState<{ player: NowPlayer; left: number; cardTop: number } | null>(null);
+  // Wysokość dymka bywa znana dopiero po dociążeniu jego treści (pierwszy układ bywa niższy):
+  // pozycja jest poprawiana przy pierwszym układzie i przy każdej zmianie rozmiaru dymka.
+  useLayoutEffect(() => {
+    const element = tipElement.current;
+    if (!element || !tip) return;
+    const place = () => {
+      element.style.top = `${tipTop(tip.cardTop, element.offsetHeight, window.innerHeight)}px`;
+    };
+    place();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(place);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [tip]);
 
   const showTip = (player: NowPlayer) => (card: HTMLDivElement | null) => {
     const host = row.current;
@@ -57,7 +79,7 @@ export function Lobby({
     setTip({
       player,
       left: Math.max(0, Math.min(card.offsetLeft, host.clientWidth - width)),
-      top: card.offsetTop + card.offsetHeight + TIP_GAP,
+      cardTop: card.offsetTop,
     });
   };
 
@@ -75,6 +97,8 @@ export function Lobby({
           {problem && (
             <span
               className="lobby-alert"
+              role="alert"
+              aria-label={`${t("now.status.failure")}: ${problem.text}`}
               data-tip={`${t("now.status.failure")}: ${problem.text}`}
             >
               <IconAlert />
@@ -96,10 +120,12 @@ export function Lobby({
             />
           );
         })}
-        {tip && (
+        {/* W kolejce karty są rozmyte i nie przyjmują kursora — dymek nie zostaje nad nakładką. */}
+        {tip && !searching && (
           <Popover
+            ref={tipElement}
             className="lobby-tip"
-            style={{ left: tip.left, top: tip.top }}
+            style={{ left: tip.left }}
             player={tip.player}
           />
         )}

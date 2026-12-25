@@ -67,6 +67,7 @@ vi.mock("../api", () => ({
     onNow: vi.fn(async () => () => {}),
     onPostgame: vi.fn(async () => () => {}),
     onLobby: vi.fn(async () => () => {}),
+    onWindowSize: vi.fn(async () => () => {}),
     onOpenSettings: vi.fn(async () => () => {}),
     onUpdateAvailable: vi.fn(async () => () => {}),
     onUpdateProgress: vi.fn(async () => () => {}),

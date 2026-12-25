@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api } from "../api";
 import i18n, { applyLanguage, type Lang } from "../i18n";
@@ -15,6 +16,20 @@ const LANGUAGE_NAMES: Record<Lang, string> = { pl: "Polski", en: "English" };
 
 /** Foldery synchronizowane w chmurze: dwa komputery naraz mogą uszkodzić bazę. */
 const SYNCED = /onedrive|dropbox|google drive/i;
+
+/** Nazwa rozmiaru okna jak w ustawieniach: `1920x1080` → „1920 × 1080 (Full HD)”. */
+function windowSizeLabel(t: TFunction, key: string) {
+  switch (key) {
+    case "1920x1080":
+      return t("settings.windowSize1920");
+    case "2560x1440":
+      return t("settings.windowSize2560");
+    case "3840x2160":
+      return t("settings.windowSize3840");
+    default:
+      return key;
+  }
+}
 
 export function Settings({
   onClose,
@@ -148,6 +163,7 @@ export function Settings({
     checkUpdates?: boolean;
     language?: Lang;
     wakeOnGame?: boolean;
+    windowSize?: string;
   }) => {
     setError(null);
     try {
@@ -264,6 +280,27 @@ export function Settings({
           </div>
         </section>
 
+        {/* Rozmiar okna [zgłoszenie 13]: jak w kliencie League — trzy stałe rozmiary, do wyboru te,
+            które mieszczą się na monitorze; gdy żaden się nie mieści, okno jest swobodne i wyboru nie ma. */}
+        {(settings?.windowSizes.length ?? 0) > 0 && (
+          <section>
+            <h3>{t("settings.group.window")}</h3>
+            <div className="counts" role="radiogroup" aria-label={t("settings.windowSize")}>
+              {settings?.windowSizes.map((key) => (
+                <label key={key} className="opt">
+                  <input
+                    type="radio"
+                    name="settings-window-size"
+                    value={key}
+                    checked={settings?.windowSize === key}
+                    onChange={() => void change({ windowSize: key })}
+                  />
+                  <span>{windowSizeLabel(t, key)}</span>
+                </label>
+              ))}
+            </div>
+          </section>
+        )}
         <section>
           <h3>{t("settings.group.data")}</h3>
           <div className="dir">

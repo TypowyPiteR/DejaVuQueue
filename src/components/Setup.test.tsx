@@ -17,6 +17,8 @@ const settings: SettingsView = {
   setupDone: false,
   language: "pl",
   wakeOnGame: false,
+  windowSize: null,
+  windowSizes: [],
   version: "0.1.0",
 };
 

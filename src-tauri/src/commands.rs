@@ -31,6 +31,7 @@ use crate::sync::{self, account_of};
 use crate::texts::{Lang, fill, text};
 use crate::tray;
 use crate::update::{self, PendingUpdate, Progress, ReleaseSource, Stage, Update};
+use crate::window_size::WindowSize;
 
 /// Ostatnio wysłane stan aplikacji i widoki — komendy oddają je bez czekania na zdarzenie.
 #[derive(Default)]
@@ -51,12 +52,14 @@ pub struct WakeOnGame(pub Arc<AtomicBool>);
 
 /// Ustawienia aplikacji i stan pierwszego uruchomienia.
 #[tauri::command]
-pub fn get_settings() -> AppResult<SettingsView> {
-    settings_view()
+pub fn get_settings(app: AppHandle) -> AppResult<SettingsView> {
+    settings_view(&app)
 }
 
 /// Zmienia ustawienia; `None` zostawia wartość bez zmian. Autostart jest od razu dopasowany
-/// do nowego ustawienia, a zmiana języka od razu zastosowana (także w menu zasobnika).
+/// do nowego ustawienia, a zmiana języka od razu zastosowana (także w menu zasobnika). Rozmiar
+/// okna [zgłoszenie 13]: pusty napis znaczy „największy mieszczący się na monitorze”, a wybrany
+/// rozmiar jest od razu zastosowany do okna.
 #[tauri::command]
 pub fn set_settings(
     app: AppHandle,
@@ -64,10 +67,12 @@ pub fn set_settings(
     check_updates: Option<bool>,
     language: Option<String>,
     wake_on_game: Option<bool>,
+    window_size: Option<String>,
 ) -> AppResult<SettingsView> {
     let data_dir = config::active_data_dir()?;
     let mut cfg = Config::load(&data_dir)?;
     let was_autostart = cfg.autostart;
+    let window_size_changed = window_size.is_some();
     let was_lang = cfg.lang();
     if let Some(value) = autostart {
         cfg.autostart = value;
@@ -77,6 +82,9 @@ pub fn set_settings(
     }
     if let Some(value) = &language {
         cfg.language = Some(parse_lang(value)?);
+    }
+    if let Some(value) = &window_size {
+        cfg.window_size = parse_window_size(value)?.map(|size| size.key());
     }
     if let Some(value) = wake_on_game {
         cfg.wake_on_game = value;
@@ -102,7 +110,45 @@ pub fn set_settings(
             let _ = crate::demo::relabel_notes(&db, cfg.lang());
         }
     }
-    settings_view()
+    // Rozmiar okna: poza trybem sterowanym skryptem (port debugowania), gdzie oknem rządzi skrypt.
+    if window_size_changed
+        && !crate::window_steered_by_script(crate::demo::enabled(), std::env::args())
+    {
+        let (chosen, _) = window_choices(&app, &cfg)?;
+        if let Some(window) = app.get_webview_window("main") {
+            let size = chosen.as_deref().and_then(WindowSize::from_key);
+            crate::window_size::apply(&window, size)
+                .map_err(|error| AppError::Message(error.to_string().into()))?;
+        }
+        let _ = app.emit("window-size", chosen);
+    }
+    settings_view(&app)
+}
+
+/// Rozmiar okna z ustawień [zgłoszenie 13] — nazwa jednego z trzech stałych rozmiarów albo
+/// pusty napis (największy mieszczący się na monitorze); każda inna jest błędem.
+fn parse_window_size(value: &str) -> AppResult<Option<WindowSize>> {
+    match value {
+        "" => Ok(None),
+        other => WindowSize::from_key(other)
+            .map(Some)
+            .ok_or_else(|| AppError::core_args("core.error.unknownWindowSize", &[other])),
+    }
+}
+
+/// Rozmiar okna zastosowany teraz (nazwa; `None` — okno swobodne) i rozmiary do wyboru w
+/// ustawieniach — według monitora, na którym stoi okno główne.
+fn window_choices(app: &AppHandle, cfg: &Config) -> AppResult<(Option<String>, Vec<String>)> {
+    let monitor = app
+        .get_webview_window("main")
+        .and_then(|window| window.current_monitor().ok().flatten())
+        .map(|monitor| *monitor.size());
+    let chosen = crate::window_size::from_config(cfg, monitor).map(|size| size.key());
+    let offered = crate::window_size::offered(monitor)
+        .into_iter()
+        .map(|size| size.key())
+        .collect();
+    Ok((chosen, offered))
 }
 
 /// Język z ustawień: „pl” albo „en”; każdy inny jest błędem.
@@ -132,12 +178,16 @@ pub async fn choose_data_dir(app: AppHandle) -> Option<String> {
 
 /// Przenosi dane do `new_dir` i zapamiętuje nowy katalog.
 #[tauri::command]
-pub async fn move_data_dir(db: State<'_, Arc<Db>>, new_dir: String) -> AppResult<SettingsView> {
+pub async fn move_data_dir(
+    app: AppHandle,
+    db: State<'_, Arc<Db>>,
+    new_dir: String,
+) -> AppResult<SettingsView> {
     if crate::demo::enabled() {
         return Err(AppError::core_invalid("core.error.demoNoDataDirChange"));
     }
     relocate(&db, &new_dir)?;
-    settings_view()
+    settings_view(&app)
 }
 
 /// Otwiera folder danych w Eksploratorze.
@@ -496,9 +546,10 @@ fn undo_restore(data_dir: &Path, backup_file: &str) {
     }
 }
 
-fn settings_view() -> AppResult<SettingsView> {
+fn settings_view(app: &AppHandle) -> AppResult<SettingsView> {
     let data_dir = config::active_data_dir()?;
     let cfg = Config::load(&data_dir)?;
+    let (window_size, window_sizes) = window_choices(app, &cfg)?;
     Ok(SettingsView {
         autostart: cfg.autostart,
         check_updates: cfg.check_updates,
@@ -506,6 +557,8 @@ fn settings_view() -> AppResult<SettingsView> {
         setup_done: cfg.setup_done,
         language: cfg.lang(),
         wake_on_game: cfg.wake_on_game,
+        window_size,
+        window_sizes,
         version: crate::VERSION.to_string(),
     })
 }
@@ -1005,5 +1058,21 @@ mod data_tests {
 
         assert_eq!(std::fs::read(&db_file).unwrap(), b"poprzednia");
         assert!(!dir.path().join("backup-20260101-000000.sqlite").exists());
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn a_window_size_setting_is_one_of_the_three_sizes_or_automatic() {
+        use crate::window_size::SIZES;
+
+        assert_eq!(parse_window_size("").unwrap(), None);
+        assert_eq!(parse_window_size("1920x1080").unwrap(), Some(SIZES[0]));
+        assert_eq!(parse_window_size("3840x2160").unwrap(), Some(SIZES[2]));
+        let error = parse_window_size("1400x860").unwrap_err();
+        assert_eq!(error.to_string(), "nieznany rozmiar okna: 1400x860");
     }
 }

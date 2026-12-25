@@ -163,6 +163,9 @@ pub struct Config {
     pub language: Option<Lang>,
     /// „Wzbudź aplikację po wykryciu gry”: okno samo się pokazuje i dostaje fokus.
     pub wake_on_game: bool,
+    /// Rozmiar okna wybrany w ustawieniach — nazwa jednego z trzech stałych rozmiarów
+    /// (`2560x1440`); `None` — największy mieszczący się na monitorze.
+    pub window_size: Option<String>,
 }
 
 impl Default for Config {
@@ -173,6 +176,7 @@ impl Default for Config {
             setup_done: false,
             language: None,
             wake_on_game: false,
+            window_size: None,
         }
     }
 }
@@ -341,6 +345,7 @@ mod tests {
                 setup_done: false,
                 language: None,
                 wake_on_game: false,
+                window_size: None,
             }
         );
 
@@ -350,6 +355,7 @@ mod tests {
             setup_done: true,
             language: Some(Lang::En),
             wake_on_game: true,
+            window_size: Some("1920x1080".to_string()),
         };
         changed.save(dir.path()).unwrap();
 
@@ -378,6 +384,21 @@ mod tests {
                 ..Config::default()
             }
         );
+    }
+
+    #[test]
+    fn window_size_is_automatic_by_default_and_a_chosen_size_survives_saving() {
+        assert_eq!(Config::default().window_size, None);
+        let saved = serde_json::to_string(&Config {
+            window_size: Some("2560x1440".to_string()),
+            ..Config::default()
+        })
+        .unwrap();
+        assert!(saved.contains("\"windowSize\":\"2560x1440\""), "{saved}");
+        let loaded: Config = serde_json::from_str(&saved).unwrap();
+        assert_eq!(loaded.window_size.as_deref(), Some("2560x1440"));
+        let old: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.window_size, None);
     }
 
     /// Katalog z danymi z trzema rzeczami, które przenosimy.

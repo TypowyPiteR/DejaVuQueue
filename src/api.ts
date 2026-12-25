@@ -50,12 +50,16 @@ export const api = {
     checkUpdates?: boolean;
     language?: Lang;
     wakeOnGame?: boolean;
+    /** Nazwa jednego z trzech stałych rozmiarów, pusty napis — największy mieszczący się na
+     *  monitorze, `null` — bez zmian. */
+    windowSize?: string | null;
   }) =>
     invoke<SettingsView>("set_settings", {
       autostart: changes.autostart ?? null,
       checkUpdates: changes.checkUpdates ?? null,
       language: changes.language ?? null,
       wakeOnGame: changes.wakeOnGame ?? null,
+      window_size: changes.windowSize ?? null,
     }),
   /** Okno wyboru folderu; `null`, gdy użytkownik je zamknął. */
   chooseDataDir: () => invoke<string | null>("choose_data_dir"),
@@ -110,6 +114,9 @@ export const api = {
   onPostgame: (handler: (view: PostgameView) => void): Promise<UnlistenFn> =>
     listen<PostgameView>("postgame", (event) => handler(event.payload)),
   /** Lobby klienta: obraz, gdy klient lobby ma; `null`, gdy go nie ma. */
+  /** Rozmiar okna zmienił się w rdzeniu: nazwa rozmiaru albo `null` (okno swobodne). */
+  onWindowSize: (handler: (size: string | null) => void): Promise<UnlistenFn> =>
+    listen<string | null>("window-size", (event) => handler(event.payload)),
   onLobby: (handler: (view: LobbyView | null) => void): Promise<UnlistenFn> =>
     listen<LobbyView | null>("lobby", (event) => handler(event.payload)),
   onOpenSettings: (handler: () => void): Promise<UnlistenFn> =>

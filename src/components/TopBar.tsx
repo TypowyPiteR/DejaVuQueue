@@ -45,9 +45,12 @@ export function TopBar({
   onMinimize,
   onToggleMaximize,
   onClose,
+  canMaximize = true,
 }: {
   tab: Tab;
   clientConnected: boolean;
+  /** Czy okno da się maksymalizować: nie przy stałym rozmiarze okna (zgłoszenie 13). */
+  canMaximize?: boolean;
   demo?: boolean;
   /** Numer nowej wersji, gdy jest do pobrania. */
   updateVersion?: string | null;
@@ -154,15 +157,17 @@ export function TopBar({
         >
           <IconMin />
         </button>
-        <button
-          type="button"
-          className="dqctl"
-          aria-label={t("topbar.maximize")}
-          title={t("topbar.maximize")}
-          onClick={onToggleMaximize}
-        >
-          <IconMax />
-        </button>
+        {canMaximize && (
+          <button
+            type="button"
+            className="dqctl"
+            aria-label={t("topbar.maximize")}
+            title={t("topbar.maximize")}
+            onClick={onToggleMaximize}
+          >
+            <IconMax />
+          </button>
+        )}
         <button
           type="button"
           className="dqctl dqclose"

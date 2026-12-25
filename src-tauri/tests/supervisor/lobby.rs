@@ -604,3 +604,44 @@ async fn a_missing_lobby_is_not_retried_faster() {
     );
     harness.task.abort();
 }
+
+/// Błąd bazy przy budowaniu obrazu lobby — po odczycie, który u klienta się powiódł — nie zamienia
+/// się w odczyt co tyknięcie (uwaga recenzenta): seria ponowień kończy się razem z tym odczytem.
+#[tokio::test]
+async fn a_database_error_while_building_the_lobby_ends_the_retry_series() {
+    let mock = MockLcu::start(base_routes()).await;
+    mock.set(LOBBY_PATH, b"not json".to_vec()).await;
+    let harness = start_timing_at(mock, true, retry_timing(), "Lobby").await;
+    wait_hits(&harness, LOBBY_PATH, 1).await;
+    keep_socket_busy(&harness, 400);
+    // Tabela notatek znika: odczyt lobby powiedzie się, ale obrazu lobby nie da się zbudować.
+    harness
+        .db
+        .lock()
+        .unwrap()
+        .execute_batch("DROP TABLE note")
+        .unwrap();
+    harness.mock.set(LOBBY_PATH, lobby_body(&[1006])).await;
+
+    // Czeka, aż liczba odczytów przestanie rosnąć.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut reads = 0;
+    loop {
+        tokio::time::sleep(retry_timing().tick * 3).await;
+        let now = harness.mock.hit_count(LOBBY_PATH);
+        if now > 1 && now == reads {
+            break;
+        }
+        reads = now;
+        assert!(
+            Instant::now() < deadline,
+            "odczyty lobby nie ustają po błędzie bazy: {now}"
+        );
+    }
+    assert!(
+        reads <= 1 + usize::from(LOBBY_RETRIES),
+        "odczytów po błędzie bazy: {reads}"
+    );
+    assert_eq!(harness.events.count("lobby"), 0);
+    harness.task.abort();
+}

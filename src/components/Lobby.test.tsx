@@ -1,7 +1,8 @@
+import { readFileSync } from "node:fs";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { LobbyPlayer, LobbyView, MatchLine, Summary } from "../types";
-import { Lobby } from "./Lobby";
+import { Lobby, tipTop } from "./Lobby";
 
 const history: { summary: Summary; lastMatch: MatchLine } = {
   summary: {
@@ -132,11 +133,22 @@ describe("Lobby", () => {
 
     const alert = document.querySelector<HTMLElement>(".lobby-alert");
     expect(alert).not.toBeNull();
-    expect(alert).toHaveAttribute(
-      "data-tip",
-      "Coś poszło nie tak: Błąd bazy danych: database is locked",
-    );
+    const message = "Coś poszło nie tak: Błąd bazy danych: database is locked";
+    expect(alert).toHaveAttribute("data-tip", message);
     expect(alert?.querySelector("svg")).not.toBeNull();
+    // Znacznik jest samą ikoną: czytnik ekranu dostaje komunikat jako nazwę alarmu.
+    expect(alert).toHaveAttribute("role", "alert");
+    expect(alert).toHaveAttribute("aria-label", message);
+  });
+
+  it("w kolejce dymek znika, choć kursor został na karcie", () => {
+    const { rerender } = render(<Lobby view={view} searching={false} />);
+    fireEvent.mouseEnter(cards()[1]);
+    expect(document.querySelector(".lobby-tip")).not.toBeNull();
+
+    rerender(<Lobby view={view} searching />);
+
+    expect(document.querySelector(".lobby-tip")).toBeNull();
   });
 
   // [zgłoszenie 12, pkt 4] karty lobby w jednym rzędzie wysokich kart — tyle kart, ile osób.
@@ -173,5 +185,43 @@ describe("Lobby", () => {
     fireEvent.mouseEnter(cards()[2]);
 
     expect(document.querySelector(".lobby-tip")).toBeNull();
+  });
+
+  // Wysoka karta: dwie grupy pól („Ogółem”, „Ostatni mecz”), każda z czterema polami w jednej
+  // kolumnie — bez rzędów szerokiej karty, które wychodziłyby poza wąską kartę.
+  it("wysoka karta ma etykiety grup i osiem pól w jednej kolumnie", () => {
+    render(<Lobby view={view} searching={false} />);
+
+    const card = cards()[1];
+    expect(card.querySelector(".row")).toBeNull();
+    expect(card.querySelectorAll(".cell")).toHaveLength(8);
+    expect(card.querySelectorAll(".tgroup")).toHaveLength(2);
+    expect(within(card).getByText("Ogółem")).toBeInTheDocument();
+    expect(within(card).getByText("Ostatni mecz")).toBeInTheDocument();
+  });
+
+  // Pola wysokości jak na ekranie gry (słowo użytkownika: „wysokość komórek taka sama jak minimalna
+  // w trybie „w grze””) — odstęp nad i pod znacznikiem ten sam co w grze.
+  it("pola wysokiej karty mają wysokość rzędu pól karty z ekranu gry", () => {
+    const lobbyCss = readFileSync("src/styles/lobby.css", "utf8");
+    const nowCss = readFileSync("src/styles/now.css", "utf8");
+    const gameRow = nowCss.match(/\.now \.row\s*\{[^}]*height:\s*(\d+px)/);
+    const tallCell = lobbyCss.match(
+      /\.app\.now \.pcard\.tall \.tgroup \.cell\s*\{[^}]*height:\s*(\d+px)/,
+    );
+    expect(gameRow?.[1]).toBe("38px");
+    expect(tallCell?.[1]).toBe(gameRow?.[1]);
+    // Niewidoczne etykiety pól (dymki po najechaniu) wystawały poza prawą krawędź wąskiego okna
+    // i poszerzały obszar przewijania — ekran lobby nie przewija się w poziomie.
+    expect(lobbyCss).toMatch(/\.app\.now \.lobby\s*\{[^}]*overflow-x:\s*clip/);
+  });
+
+  // Dymek (do ośmiu wspólnych meczów, ok. 360 px) otwiera się NA kartach — nad podświetloną kartą
+  // (słowo użytkownika: „hover historii powinien pojawiać się po prostu na graczach a nie pod
+  // nimi”), więc pod rzędem nie ma pustego miejsca; gdyby wychodził dołem poza okno — wyżej.
+  it("dymek otwiera się na kartach, a gdy się nie mieści w oknie — wyżej", () => {
+    expect(tipTop(97, 361, 1023)).toBe(97);
+    expect(tipTop(500, 361, 816)).toBe(447);
+    expect(tipTop(97, 361, 300)).toBe(0);
   });
 });

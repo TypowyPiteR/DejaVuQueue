@@ -199,4 +199,11 @@ describe("TopBar", () => {
     rerender(<TopBar tab="game" clientConnected {...noActions} />);
     expect(screen.getByRole("button", { name: "Ustawienia" })).toHaveAttribute("data-update", "false");
   });
+  it("przy stałym rozmiarze okna nie ma przycisku maksymalizacji", () => {
+    render(<TopBar tab="game" clientConnected canMaximize={false} {...noActions} />);
+
+    expect(screen.queryByRole("button", { name: "Maksymalizuj" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Minimalizuj" })).toBeInTheDocument();
+  });
 });
+

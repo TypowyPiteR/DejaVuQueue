@@ -1,5 +1,7 @@
-// Karta gracza na ekranie „Teraz”: portret i nick, notatka, dwa rzędy pól z historią. W lobby ma
-// układ wysoki (`layout="tall"`): to samo pionowo, a dymek wspólnych meczów należy do rzędu kart.
+// Karta gracza na ekranie „Teraz”: portret i nick, notatka, dwie grupy pól z historią („Ogółem”,
+// „Ostatni mecz”). W układzie szerokim (ekran gry) grupy to rzędy z ikoną i czterema polami obok
+// siebie; w układzie wysokim (`layout="tall"`, rząd kart lobby) każda grupa ma widoczną etykietę, a
+// jej pola stoją w jednej kolumnie. Dymek wspólnych meczów należy wtedy do rzędu kart.
 
 import { useTranslation } from "react-i18next";
 import { formatEncounter, formatKda, formatMatches } from "../lib/format";
@@ -102,68 +104,99 @@ export function PlayerCard({
 
   const relation = relationChip(last.isAlly);
   const result = resultChip(last.ownerWin);
+  const groups = [
+    {
+      tip: t("common.tip.total"),
+      label: t("common.groupTotal"),
+      icon: <IconChart />,
+      cells: (
+        <>
+          <Cell tip={t("common.tip.matches")} edge="left">
+            <div className="val">{formatMatches(summary.matches)}</div>
+          </Cell>
+          <Cell tip={t("common.tip.relation")}>
+            <div className="val duo">
+              <span className="b">{summary.allies}</span> / <span className="r">{summary.enemies}</span>
+            </div>
+          </Cell>
+          <Cell tip={t("common.tip.balance")}>
+            <div className="val">
+              <span className="g">{summary.wins}</span> – <span className="r">{summary.losses}</span>
+            </div>
+          </Cell>
+          {/* Pole pokazuje godzinę albo liczbę gier, więc nie mówi o „czasie, jaki minął”. */}
+          <Cell tip={t("common.tip.lastSharedGame")} edge="right">
+            <div className="val">
+              {summary.lastAtMs === null
+                ? "—"
+                : formatEncounter(summary.lastAtMs, summary.gamesSinceLast ?? 0)}
+            </div>
+          </Cell>
+        </>
+      ),
+    },
+    {
+      tip: t("common.tip.lastGame"),
+      label: t("common.groupLast"),
+      icon: <IconClock />,
+      cells: (
+        <>
+          <Cell tip={t("common.tip.lastRelation")} edge="left">
+            <div className="val small">
+              <Chip kind={relation.kind}>{relation.label}</Chip>
+            </div>
+          </Cell>
+          <Cell tip={t("common.tip.lastResult")}>
+            <div className="val small">
+              <Chip kind={result.kind}>{result.label}</Chip>
+            </div>
+          </Cell>
+          <Cell tip={t("common.tip.lastKda")}>
+            <div className="val small kda">
+              <span className="tag">K/D/A</span>
+              {last.statsFetched ? formatKda(last) : "—"}
+            </div>
+          </Cell>
+          <Cell tip={t("common.tip.lastChampion")} edge="right">
+            <div className="val small">
+              <Portrait championId={last.championId} size="mini" />
+              <span className="qname">{last.queueName}</span>
+            </div>
+          </Cell>
+        </>
+      ),
+    },
+  ];
+  const rows =
+    layout === "tall" ? (
+      // Wysoka karta: grupa z etykietą nad polami w jednej kolumnie — etykiety pól są w dymkach.
+      <div className="rows">
+        {groups.map((group) => (
+          <div className="tgroup" key={group.label}>
+            <div className="tlabel">
+              {group.icon}
+              <span>{group.label}</span>
+            </div>
+            <div className="cells">{group.cells}</div>
+          </div>
+        ))}
+      </div>
+    ) : (
+      <div className="rows">
+        {groups.map((group, index) => (
+          <div className={`row${index === 1 ? " last" : ""}`} key={group.label}>
+            <RowTag tip={group.tip} last={index === 1}>
+              {group.icon}
+            </RowTag>
+            <div className="cells">{group.cells}</div>
+          </div>
+        ))}
+      </div>
+    );
   return (
     <div className={cls} {...hover}>
       {head}
-      <div className="rows">
-        <div className="row">
-          <RowTag tip={t("common.tip.total")}>
-            <IconChart />
-          </RowTag>
-          <div className="cells">
-            <Cell tip={t("common.tip.matches")} edge="left">
-              <div className="val">{formatMatches(summary.matches)}</div>
-            </Cell>
-            <Cell tip={t("common.tip.relation")}>
-              <div className="val duo">
-                <span className="b">{summary.allies}</span> / <span className="r">{summary.enemies}</span>
-              </div>
-            </Cell>
-            <Cell tip={t("common.tip.balance")}>
-              <div className="val">
-                <span className="g">{summary.wins}</span> – <span className="r">{summary.losses}</span>
-              </div>
-            </Cell>
-            {/* Pole pokazuje godzinę albo liczbę gier, więc nie mówi o „czasie, jaki minął”. */}
-            <Cell tip={t("common.tip.lastSharedGame")} edge="right">
-              <div className="val">
-                {summary.lastAtMs === null
-                  ? "—"
-                  : formatEncounter(summary.lastAtMs, summary.gamesSinceLast ?? 0)}
-              </div>
-            </Cell>
-          </div>
-        </div>
-        <div className="row last">
-          <RowTag tip={t("common.tip.lastGame")} last>
-            <IconClock />
-          </RowTag>
-          <div className="cells">
-            <Cell tip={t("common.tip.lastRelation")} edge="left">
-              <div className="val small">
-                <Chip kind={relation.kind}>{relation.label}</Chip>
-              </div>
-            </Cell>
-            <Cell tip={t("common.tip.lastResult")}>
-              <div className="val small">
-                <Chip kind={result.kind}>{result.label}</Chip>
-              </div>
-            </Cell>
-            <Cell tip={t("common.tip.lastKda")}>
-              <div className="val small kda">
-                <span className="tag">K/D/A</span>
-                {last.statsFetched ? formatKda(last) : "—"}
-              </div>
-            </Cell>
-            <Cell tip={t("common.tip.lastChampion")} edge="right">
-              <div className="val small">
-                <Portrait championId={last.championId} size="mini" />
-                <span className="qname">{last.queueName}</span>
-              </div>
-            </Cell>
-          </div>
-        </div>
-      </div>
+      {rows}
       {popover && <Popover player={player} />}
     </div>
   );

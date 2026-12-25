@@ -263,6 +263,11 @@ export interface SettingsView {
   language: Lang;
   /** „Wzbudź aplikację po wykryciu gry”: okno samo się pokazuje i dostaje fokus. */
   wakeOnGame: boolean;
+  /** Rozmiar okna zastosowany teraz: nazwa jednego z trzech stałych rozmiarów (np. "2560x1440");
+   *  `null` — okno ma swobodny rozmiar. */
+  windowSize: string | null;
+  /** Rozmiary do wyboru (te, które mieszczą się na monitorze), od najmniejszego. */
+  windowSizes: string[];
   /** Wersja tego programu. */
   version: string;
 }

@@ -15,6 +15,7 @@ const postgameEditing = vi.mocked(api.postgameEditing);
 const restart = vi.mocked(api.restart);
 const getLobby = vi.mocked(api.getLobby);
 const saveNote = vi.mocked(api.saveNote);
+const onWindowSize = vi.mocked(api.onWindowSize);
 
 const idle: AppState = { clientConnected: true, phase: "Lobby", view: "now", setupDone: true, demo: true, problem: null, gameId: null, wakeOnGame: false, outside: null };
 const settings: SettingsView = {
@@ -24,6 +25,8 @@ const settings: SettingsView = {
   setupDone: true,
   language: "pl",
   wakeOnGame: false,
+  windowSize: null,
+  windowSizes: [],
   version: "0.1.0",
 };
 const player = (puuid: string, isAlly: boolean) => ({
@@ -101,6 +104,7 @@ describe("App", () => {
       emit.settings = handler;
       return () => {};
     });
+    onWindowSize.mockReset().mockImplementation(async () => () => {});
   });
 
   it("pasek okna przełącza ekran gry i ustawienia", async () => {
@@ -669,4 +673,17 @@ describe("App", () => {
 
     expect(await screen.findByRole("region", { name: "Ustawienia" })).toBeInTheDocument();
   });
+  it("przy stałym rozmiarze okna nie ma przycisku maksymalizacji; wraca, gdy okno znów jest swobodne", async () => {
+    const { unmount } = render(<App fixedWindow />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Minimalizuj" })).toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: "Maksymalizuj" })).toBeNull();
+
+    await act(async () => {
+      onWindowSize.mock.calls[0]?.[0](null);
+    });
+
+    expect(screen.getByRole("button", { name: "Maksymalizuj" })).toBeInTheDocument();
+    unmount();
+  });
 });
+

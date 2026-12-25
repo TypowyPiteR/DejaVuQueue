@@ -18,15 +18,19 @@ version.*
 
 ## What it does
 
-- **Lobby.** When the League client is in a lobby, the screen lists the people in it — the same cards
-  as on the Game screen, with summoner icons: the matches you share, your win–loss balance, the last
-  encounter and your notes. While the client is searching for a match the list stays, blurred, with
-  "Waiting in the queue" in the middle. When champion select starts, the match cards take its place.
+- **Lobby.** When the League client is in a lobby, the screen lists the people in it side by side, one
+  tall card each, the summoner icon on top: the matches you share, your win–loss balance, the last
+  encounter and your notes; hover a card for the shared matches. While the client is searching for a
+  match the cards stay, blurred, with "Waiting in the queue" in the middle. When champion select
+  starts, the match cards take their place. If a save fails meanwhile, the lobby stays and a small
+  alert mark by the queue name carries the message.
 - **Game.** When a game is found, the screen lists allies and enemies with champion portraits, the
   number of matches you share, your win–loss balance against them and the last encounter; hover a
-  card for the shared matches and your notes. The window does not jump in front of the game: only its
-  taskbar button flashes, and if you are in History or in the settings you stay there. If you prefer
-  the window to come forward on its own and switch to the game, there is a setting for it.
+  card for the shared matches and your notes. In Arena, where the client does not name the teams
+  during the game, the screen lists everyone in two columns, you first. The window does not jump in
+  front of the game: only its taskbar button flashes, and if you are in History or in the settings you
+  stay there. If you prefer the window to come forward on its own and switch to the game, there is a
+  setting for it.
 - **Postgame.** After the game the screen stays until the next one — or until you open History, enter
   the queue, close the League client for about ten seconds, or let thirty seconds pass without
   touching a note. That time starts anew when the statistics of the game arrive, when you open a
@@ -44,12 +48,16 @@ version.*
 - **Title bar.** The tabs Game / History / Settings sit in the middle; on the right there is
   **Restart** (the circular arrow), which saves unsaved note text and restarts the app, and the
   window buttons.
+- **Window size.** Like the League client, the window comes in three fixed sizes — 1920×1080,
+  2560×1440 and 3840×2160 — and the interface scales with the size. By default it takes the largest
+  size that fits the monitor; the others can be chosen in the settings. On a screen where none fits,
+  the window keeps a free size as before.
 - **Tray.** The close button hides the window to the tray (the app keeps running and detecting
   games); the tray menu has Open, History, Settings and Quit. Started with Windows, the app waits in
   the tray — autostart can be turned off in the settings.
 - **Settings** (the gear in the title bar): launch at startup, automatic update checks, bringing the
-  window forward when a game is found, interface language, the data folder, a backup to one ZIP file
-  and deleting all data.
+  window forward when a game is found, interface language, window size, the data folder, a backup to
+  one ZIP file and deleting all data.
 
   ![The Settings screen](https://github.com/TypowyPiteR/DejaVuQueue/releases/latest/download/screenshot-settings.png)
 

@@ -21,6 +21,7 @@ pub mod sync;
 pub mod texts;
 pub mod tray;
 pub mod update;
+pub mod window_size;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -59,6 +60,12 @@ fn unattended(demo: bool, args: impl IntoIterator<Item = String>) -> bool {
 /// Flaga przeglądarki wyłączająca uznanawanie zasłoniętych okien za niewidoczne.
 const OCCLUSION_FEATURE: &str = "CalculateNativeWinOcclusion";
 
+/// Demo sterowane skryptem przez port debugowania: oknem rządzi wtedy skrypt (zrzuty wydania,
+/// pomiary), więc program nie zmienia mu rozmiaru ani skali.
+pub fn window_steered_by_script(demo: bool, args: impl IntoIterator<Item = String>) -> bool {
+    debug_port(demo, args).is_some()
+}
+
 /// Argumenty przeglądarki okna dema bez aktywności: okno stoi poza ekranem, a mimo to ma rysować —
 /// bez wyłączenia tej funkcji przeglądarka uzna je za zasłonięte i przestanie. Funkcja jest dopisywana
 /// do istniejącej listy `--disable-features`, bo przy dwóch takich listach zostaje tylko ostatnia.
@@ -79,12 +86,54 @@ fn unattended_browser_args(base: &str) -> String {
     format!("{before}--disable-features={list},{OCCLUSION_FEATURE}{tail}")
 }
 
+/// Gdzie ma stanąć okno dema bez aktywności [zgłoszenie 12]: na lewo od monitora położonego
+/// najbardziej po lewo (na jego poziomie) — na żadnym monitorze nie będzie go widać. `monitors`
+/// to położenia lewych górnych narożników monitorów; gdy lista jest pusta — na lewo od
+/// podstawowego.
+fn unattended_position(width: i32, monitors: &[(i32, i32)]) -> (i32, i32) {
+    match monitors.iter().copied().min_by_key(|(x, _)| *x) {
+        Some((x, y)) => (x - width - 64, y),
+        None => (-width - 64, 0),
+    }
+}
+
+/// Styl okna powiększony o `WS_EX_NOACTIVATE`: system sam nie uaktywnia takiego okna — drugi
+/// zabezpieczenie obok `set_focusable(false)`.
+fn no_activate_style(
+    style: windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE,
+) -> windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE {
+    use windows::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE;
+
+    style | WS_EX_NOACTIVATE
+}
+
 /// Okno dema, które nie może przejąć aktywności [zgłoszenie 12]: nie da się go uaktywnić, a stoi
-/// poza ekranem — na lewo od podstawowego monitora — więc niczego nie zasłania.
+/// poza ekranem — na lewo od wszystkich monitorów — więc niczego nie zasłania.
 fn show_unattended(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongW, SetWindowLongW, WINDOW_EX_STYLE,
+    };
+
     window.set_focusable(false)?;
+    if let Ok(hwnd) = window.hwnd() {
+        let hwnd = windows::Win32::Foundation::HWND(hwnd.0);
+        // Bezpieczne: uchwyt istniejącego okna; obie funkcje tylko czytają i zmieniają jego styl.
+        unsafe {
+            let style = WINDOW_EX_STYLE(GetWindowLongW(hwnd, GWL_EXSTYLE) as u32);
+            SetWindowLongW(hwnd, GWL_EXSTYLE, no_activate_style(style).0 as i32);
+        }
+    }
     let width = window.outer_size()?.width as i32;
-    window.set_position(tauri::PhysicalPosition::new(-width - 64, 0))?;
+    let monitors: Vec<(i32, i32)> = window
+        .available_monitors()?
+        .iter()
+        .map(|monitor| {
+            let position = monitor.position();
+            (position.x, position.y)
+        })
+        .collect();
+    let (x, y) = unattended_position(width, &monitors);
+    window.set_position(tauri::PhysicalPosition::new(x, y))?;
     window.show()
 }
 
@@ -135,20 +184,20 @@ pub fn run() {
                 .find(|window| window.label == "main" && !window.create)
                 .ok_or("brak okna „main” z create: false w konfiguracji")?;
             let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), window)?;
+            let configured = window.additional_browser_args.clone().unwrap_or_default();
+            let mut args = configured.clone();
             if let Some(port) = debug_port(demo, std::env::args()) {
                 // Własny profil przeglądarki: z portem demo ma inne argumenty niż prawdziwa
                 // aplikacja, a WebView2 odmawia współdzielenia profilu przy różnych argumentach
                 // — druga z nich nie wstałby, gdyby pierwsza już działała.
                 builder = builder.data_directory(demo::data_dir(&exe_dir).join("webview"));
-                let args = format!(
-                    "{} --remote-debugging-port={port}",
-                    window.additional_browser_args.clone().unwrap_or_default()
-                );
-                let args = if unattended {
-                    unattended_browser_args(&args)
-                } else {
-                    args
-                };
+                args = format!("{args} --remote-debugging-port={port}");
+            }
+            // Demo bez aktywności rysuje poza ekranem — także bez portu debugowania.
+            if unattended {
+                args = unattended_browser_args(&args);
+            }
+            if args != configured {
                 builder = builder.additional_browser_args(&args);
             }
             let main = builder.build()?;
@@ -168,6 +217,13 @@ pub fn run() {
 
             // Konfiguracja: czy pierwsze uruchomienie zostało już dokończone (ekran z zadania 17).
             let cfg = config::Config::load(&data_dir)?;
+            // Rozmiar okna [zgłoszenie 13]: stały rozmiar jak w kliencie League, z przeskalowanym
+            // interfejsem — poza trybem sterowanym skryptem, gdzie oknem rządzi skrypt.
+            if !window_steered_by_script(demo, std::env::args()) {
+                let monitor = main.current_monitor()?.map(|monitor| *monitor.size());
+                window_size::apply(&main, window_size::from_config(&cfg, monitor))
+                    .map_err(|error| error.to_string())?;
+            }
             // Język tekstów rdzenia (zasobnik, okna, komunikaty) — przed pierwszym z nich.
             texts::set_lang(cfg.lang());
             // Ustawienie wzbudzania okna: wspólne dla ustawień i automatu stanów.
@@ -227,15 +283,18 @@ pub fn run() {
             };
             app.manage(input);
 
-            // Ikona w zasobniku [D10] — bez niej schowane okno nie miałoby jak wrócić.
-            tray::create(
-                &handle,
-                if demo {
-                    "Déjà Queue — demo"
-                } else {
-                    "Déjà Queue"
-                },
-            )?;
+            // Ikona w zasobniku [D10] — bez niej schowane okno nie miałoby jak wrócić. Demo bez
+            // aktywności zasobnika nie dostaje: jego „Pokaż” dałoby oknu fokus.
+            if !unattended {
+                tray::create(
+                    &handle,
+                    if demo {
+                        "Déjà Queue — demo"
+                    } else {
+                        "Déjà Queue"
+                    },
+                )?;
+            }
             if !demo {
                 let autostart = tray::PluginAutostart(handle.clone());
                 if let Err(error) = tray::sync_autostart(&cfg, &autostart) {
@@ -356,7 +415,9 @@ fn start<S: Source>(
 
 #[cfg(test)]
 mod tests {
-    use super::{debug_port, unattended, unattended_browser_args};
+    use super::{
+        debug_port, no_activate_style, unattended, unattended_browser_args, unattended_position,
+    };
 
     fn args(values: &[&str]) -> Vec<String> {
         std::iter::once("dejavu-queue.exe".to_string())
@@ -393,6 +454,29 @@ mod tests {
         assert!(!unattended(true, args(&["--demo"])));
         // Poza trybem demo argument nic nie robi.
         assert!(!unattended(false, args(&["--demo", "--demo-unattended"])));
+    }
+
+    #[test]
+    fn the_unattended_window_stands_left_of_the_leftmost_monitor() {
+        // Dwa monitory, drugi na lewo od podstawowego: okno ma być na lewo od niego, nie na nim.
+        assert_eq!(
+            unattended_position(1400, &[(0, 0), (-1920, 120)]),
+            (-3384, 120)
+        );
+        assert_eq!(unattended_position(1400, &[(0, 0)]), (-1464, 0));
+        // Lista monitorów nieznana: jak dotąd, na lewo od podstawowego.
+        assert_eq!(unattended_position(1400, &[]), (-1464, 0));
+    }
+
+    #[test]
+    fn the_unattended_window_gets_the_style_windows_do_not_activate() {
+        use windows::Win32::UI::WindowsAndMessaging::{WS_EX_APPWINDOW, WS_EX_NOACTIVATE};
+
+        let style = no_activate_style(WS_EX_APPWINDOW);
+        assert!(style.contains(WS_EX_NOACTIVATE));
+        assert!(style.contains(WS_EX_APPWINDOW));
+        // Drugi raz nic nie zmienia.
+        assert_eq!(no_activate_style(style), style);
     }
 
     #[test]

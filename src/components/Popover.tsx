@@ -13,10 +13,13 @@ export function Popover({
   player,
   className,
   style,
+  ref,
 }: {
   player: NowPlayer;
   className?: string;
   style?: CSSProperties;
+  /** Element dymka — rząd kart lobby mierzy jego wysokość, by zmieścić go w oknie. */
+  ref?: React.Ref<HTMLDivElement>;
 }) {
   const { t } = useTranslation();
   const relation = (isAlly: boolean) => {
@@ -29,7 +32,12 @@ export function Popover({
   };
 
   return (
-    <div className={className ? `tip ${className}` : "tip"} style={style} aria-hidden="true">
+    <div
+      ref={ref}
+      className={className ? `tip ${className}` : "tip"}
+      style={style}
+      aria-hidden="true"
+    >
       <div className="tip-h">
         {playerName(player)} <span>{t("common.sharedGames")}</span>
       </div>

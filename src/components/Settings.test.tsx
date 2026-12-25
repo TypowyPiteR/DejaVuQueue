@@ -25,6 +25,8 @@ const settings: SettingsView = {
   setupDone: true,
   language: "pl",
   wakeOnGame: false,
+  windowSize: null,
+  windowSizes: [],
   version: "0.1.0",
 };
 function panel() {
@@ -250,4 +252,31 @@ describe("Settings", () => {
     expect(panel()).not.toHaveTextContent("Jednym plikiem");
     expect(panel()).not.toHaveTextContent("Sprawdzanie przy starcie i co 6 godzin");
   });
+  // Rozmiar okna [zgłoszenie 13]: jak w kliencie League — trzy stałe rozmiary, do wyboru te, które
+  // mieszczą się na monitorze; wybrany jest zaznaczony, a zmiana trafia do rdzenia.
+  it("pokazuje rozmiary okna mieszczące się na monitorze i zapisuje wybrany", async () => {
+    getSettings.mockResolvedValue({
+      ...settings,
+      windowSize: "2560x1440",
+      windowSizes: ["1920x1080", "2560x1440"],
+    });
+    render(<Settings onClose={onClose} />);
+    const group = await screen.findByRole("radiogroup", { name: "Rozmiar okna" });
+    const options = within(group).getAllByRole("radio") as HTMLInputElement[];
+    expect(options.map((option) => option.value)).toEqual(["1920x1080", "2560x1440"]);
+    expect(within(group).getByRole("radio", { name: "2560 × 1440 (WQHD)" })).toBeChecked();
+
+    await userEvent.click(within(group).getByRole("radio", { name: "1920 × 1080 (Full HD)" }));
+
+    expect(setSettings).toHaveBeenLastCalledWith({ windowSize: "1920x1080" });
+  });
+
+  it("gdy żaden rozmiar nie mieści się na monitorze, wyboru rozmiaru okna nie ma", async () => {
+    getSettings.mockResolvedValue({ ...settings, windowSize: null, windowSizes: [] });
+    render(<Settings onClose={onClose} />);
+    await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
+
+    expect(screen.queryByRole("radiogroup", { name: "Rozmiar okna" })).toBeNull();
+  });
 });
+

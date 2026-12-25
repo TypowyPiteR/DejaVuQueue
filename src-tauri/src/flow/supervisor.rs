@@ -1080,11 +1080,7 @@ impl<S: Source> Supervisor<S> {
             .as_ref()
             .is_none_or(|account| account.puuid.is_empty())
         {
-            live.account = lcu
-                .current_summoner()
-                .await
-                .ok()
-                .filter(|account| !account.puuid.is_empty());
+            live.account = asked_account(lcu.as_ref()).await.ok().flatten();
         }
         let Some(account) = live.account.clone() else {
             // Chwilowa porażka odczytu konta: spróbuj ponownie, bo bez niej nie ma ani szkieletu,
@@ -1202,11 +1198,7 @@ impl<S: Source> Supervisor<S> {
             .as_ref()
             .is_none_or(|account| account.puuid.is_empty())
         {
-            live.account = lcu
-                .current_summoner()
-                .await
-                .ok()
-                .filter(|account| !account.puuid.is_empty());
+            live.account = asked_account(lcu.as_ref()).await.ok().flatten();
         }
         let Some(account) = live.account.clone() else {
             self.retry_lobby(live, "reason=account");
@@ -1282,7 +1274,12 @@ impl<S: Source> Supervisor<S> {
                 }
                 live.lobby = Some(view);
             }
-            Err(error) => journal::log("lobby", format!("failed kind={}", error.kind())),
+            // Odczyt u klienta się powiódł — to nie jest powód do ponawiania pytania (uwaga
+            // recenzenta: bez tego seria ponowień czytałaby lobby co tyknięcie).
+            Err(error) => {
+                Self::reset_lobby_retries(live);
+                journal::log("lobby", format!("failed kind={}", error.kind()));
+            }
         }
     }
 
@@ -1483,8 +1480,6 @@ async fn next_event(feed: Option<&mut Box<dyn EventFeed>>) -> Option<LcuEvent> {
     }
 }
 
-/// Komunikat ekranu „klient niedostępny”: przy błędzie połączenia sam szczegół techniczny,
-/// bo napis nad nim mówi już o braku połączenia.
 /// Pyta o konto klienta: `Ok(None)`, gdy klient jeszcze go nie podał (404) albo podał bez
 /// identyfikatora — niepełna odpowiedź w trakcie logowania nie jest kontem [zgłoszenie 12, pkt 2].
 async fn asked_account<S: Source>(lcu: &S) -> AppResult<Option<CurrentSummoner>> {
@@ -1512,6 +1507,8 @@ async fn wait_for_account<S: Source>(
     asked_account(lcu).await
 }
 
+/// Komunikat ekranu „klient niedostępny”: przy błędzie połączenia sam szczegół techniczny,
+/// bo napis nad nim mówi już o braku połączenia.
 fn unreachable_text(error: &AppError) -> String {
     match error {
         AppError::Lcu(LcuError::Transport(detail)) => detail.clone(),

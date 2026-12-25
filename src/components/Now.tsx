@@ -101,16 +101,13 @@ export function Now({
   // pokazuje już partnera z pary wśród sojuszników.
   const arena = view?.arena ? [view.me, ...view.allies, ...view.enemies] : [];
   const arenaRows = Math.ceil(arena.length / 2);
-  const idle = idleState(problem, clientConnected, phase, outside);
   // Lobby [spec 2026-12-25] jest treścią spoczynku: zamiast czekania, z nakładką w kolejce. Rdzeń
   // zostawia je także w fazach przedgry meczu, więc karty meczu zastępują je bez mignięcia
-  // czekania. Ekrany stanu klienta (wyłączony, niedostępny, gra poza zakresem) wygrywają z lobby;
+  // czekania. Stan klienta (wyłączony, niedostępny) i mecz poza zakresem wygrywają z lobby;
   // błąd działania nie zasłania go [zgłoszenie 12, pkt 6] — zostaje znacznikiem w linii tytułowej.
-  const showLobby =
-    !view &&
-    !unknown &&
-    !!lobby &&
-    (idle === "waiting" || idle === "queued" || idle === "failure");
+  const clientState =
+    problem?.kind === "unreachable" || !clientConnected || Boolean(outside);
+  const shownLobby = !view && !unknown && !clientState && lobby ? lobby : null;
   const failure = problem?.kind === "failure" ? problem : null;
 
   return (
@@ -146,8 +143,10 @@ export function Now({
           </div>
         </div>
       )}
-      {showLobby && <Lobby view={lobby} searching={inQueue(phase)} problem={failure} />}
-      {!view && !unknown && !showLobby && (
+      {shownLobby && (
+        <Lobby view={shownLobby} searching={inQueue(phase)} problem={failure} />
+      )}
+      {!view && !unknown && !shownLobby && (
         <Status
           state={idleState(problem, clientConnected, phase, outside)}
           detail={problem?.kind === "failure" || problem?.kind === "unreachable" ? problem.text : undefined}

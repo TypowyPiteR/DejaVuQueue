@@ -227,6 +227,11 @@ pub struct SettingsView {
     pub language: crate::texts::Lang,
     /// „Wzbudź aplikację po wykryciu gry”: okno samo się pokazuje i dostaje fokus.
     pub wake_on_game: bool,
+    /// Rozmiar okna zastosowany teraz [zgłoszenie 13]: nazwa jednego z trzech stałych rozmiarów
+    /// (np. `2560x1440`); `None` — okno ma swobodny rozmiar.
+    pub window_size: Option<String>,
+    /// Rozmiary do wyboru w ustawieniach (te, które mieszczą się na monitorze), od najmniejszego.
+    pub window_sizes: Vec<String>,
     /// Wersja tego programu.
     pub version: String,
 }

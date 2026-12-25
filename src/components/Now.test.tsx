@@ -358,6 +358,24 @@ describe("Now", () => {
     expect(screen.getByText("Nie można połączyć się z klientem League")).toBeInTheDocument();
   });
 
+  // Mecz poza zakresem (i stan klienta) nie ustępuje lobby nawet przy błędzie działania: jak przed
+  // zgłoszeniem 12 zostaje ekran stanu — tu ekran błędu, który zawsze wygrywał z komunikatem o treningu.
+  it("mecz poza zakresem nie ustępuje lobby także przy błędzie działania", () => {
+    render(
+      <Now
+        view={null}
+        clientConnected
+        problem={{ kind: "failure", text: "Błąd bazy danych: database is locked" }}
+        phase="ChampSelect"
+        outside="training"
+        lobby={lobbyView}
+      />,
+    );
+
+    expect(document.querySelector(".lobby")).toBeNull();
+    expect(screen.getByText("Coś poszło nie tak")).toBeInTheDocument();
+  });
+
   it("bez lobby w fazie Lobby jest czekanie", () => {
     render(<Now view={null} clientConnected problem={null} phase="Lobby" lobby={null} />);
 
@@ -393,5 +411,14 @@ describe("Now", () => {
     expect(time?.[1]).toMatch(/grid-column:\s*span 5/);
     // Drugi rząd karty bez zmian: cztery równe pola.
     expect(nowCss).toMatch(/\.now \.row \.cell\s*\{[^}]*grid-column:\s*span 3/);
+  });
+
+  it("karta „Koniec gry” ma wysokość swojej treści i nie rośnie wraz z oknem", () => {
+    // Słowo użytkownika: rozciągnięte okno zostawiało puste miejsce pod „Dodaj notatkę”. Karty
+    // nie rozciągają się do wysokości kolumny (Arena: dwóch sojuszników wobec sześciu
+    // przeciwników), a blok kart ma wysokość treści — puste miejsce zostaje poza nim.
+    const postgameCss = readFileSync("src/styles/postgame.css", "utf8");
+    expect(postgameCss).toMatch(/\.post \.pcard\s*\{[^}]*flex:\s*0 1 auto/);
+    expect(postgameCss).toMatch(/\.post \.cols\s*\{[^}]*flex:\s*0 1 auto/);
   });
 });

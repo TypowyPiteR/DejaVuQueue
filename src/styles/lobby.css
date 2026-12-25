@@ -2,16 +2,19 @@
    (użytkownik pierwszy), blok wyśrodkowany i u góry ekranu, żeby pod nim był miejsce na dymek
    wspólnych meczów. W kolejce karty są rozmyte, a na środku napis jak na ekranie stanu. */
 
+/* Ekran lobby nie przewija się w poziomie: niewidoczne etykiety pól (dymki po najechaniu) mogą
+   wystawać poza prawą krawędź wąskiego okna i poszerzały obszar przewijania. */
 .app.now .lobby {
   position: relative;
   flex: 1 0 auto;
   display: flex;
   flex-direction: column;
+  overflow-x: clip;
 }
 
-/* Rząd: siatka `--c` kolumn, karta ma od ok. 150 do 280 px. Liczba kolumn zależy od liczby osób
-   i szerokości okna — żeby w drugim wierszu nie zostawała jedna karta: 4 osoby po 2 poniżej
-   860 px, 5 osób po 3 poniżej 1000 px. */
+/* Rząd: siatka `--c` kolumn, karta ma od ok. 160 do 280 px. Cztery osoby stoją zawsze w jednym
+   rzędzie (przy najwęższym oknie karta ma 161 px); pięć osób w jednym rzędzie od 1000 px, poniżej
+   po trzy — żeby w drugim wierszu nie zostawała jedna karta. */
 .app.now .lobby-row {
   --c: 1;
   position: relative;
@@ -50,12 +53,6 @@
   ) {
   grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
   max-width: none;
-}
-
-@media (max-width: 859px) {
-  .app.now .lobby-row[data-count="4"] {
-    --c: 2;
-  }
 }
 
 @media (max-width: 999px) {
@@ -113,7 +110,11 @@
   padding: 4px 9px;
   border-radius: 5px;
   border: 1px solid #2a3b52;
-  white-space: nowrap;
+  text-align: left;
+  /* Długi komunikat zawija się zamiast wychodzić poza lewą krawędź wąskiego okna. */
+  max-width: min(560px, calc(100vw - 40px));
+  white-space: normal;
+  overflow-wrap: anywhere;
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.12s;
@@ -124,8 +125,9 @@
   opacity: 1;
 }
 
-/* Wysoka karta lobby: portret, nick i plakietka pionowo, niżej osiem pól w jednej kolumnie — te same
-   wartości i etykiety co w szerokiej karcie. Pola rosną równo, więc karty rzędu są jednej wysokości. */
+/* Wysoka karta lobby: portret, nick i plakietka pionowo, niżej dwie grupy pól („Ogółem”, „Ostatni
+   mecz”) — każda z małą etykietą i polami w jednej kolumnie; te same wartości co w szerokiej karcie.
+   Pola rosną równo, więc karty rzędu są jednej wysokości. */
 .app.now .pcard.tall {
   padding: 12px 12px 10px;
   text-align: center;
@@ -158,23 +160,47 @@
 }
 
 .app.now .pcard.tall .rows {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 6px;
+  gap: 10px;
   margin-top: 10px;
 }
 
-.app.now .pcard.tall .cell {
-  min-height: 28px;
+.app.now .pcard.tall .tgroup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
-/* Przerwa między grupami pól — jak dwa rzędy szerokiej karty („Ogółem” i „Ostatni mecz”). */
-.app.now .pcard.tall .cell:nth-child(4) {
-  margin-bottom: 4px;
+/* Etykieta grupy jak tytuły kolumn: małe wersaliki z ikoną rzędu. */
+.app.now .pcard.tall .tlabel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
 }
 
-/* Etykiety czterech ostatnich pól otwierają się do góry — pod kartą może nie być miejsca. */
-.app.now .pcard.tall .cell:nth-child(n + 5)::after {
+.app.now .pcard.tall .tlabel svg {
+  width: 13px;
+  height: 13px;
+}
+
+.app.now .pcard.tall .tgroup .cells {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+
+/* Pole wysokiej karty ma wysokość rzędu pól karty z ekranu gry: znacznik z takim samym odstępem
+   nad sobą i pod sobą jak w grze (słowo użytkownika). */
+.app.now .pcard.tall .tgroup .cell {
+  height: 38px;
+}
+
+/* Etykiety pól drugiej grupy otwierają się do góry — pod kartą może nie być miejsca. */
+.app.now .pcard.tall .tgroup:last-child .cell::after {
   top: auto;
   bottom: calc(100% + 6px);
 }
