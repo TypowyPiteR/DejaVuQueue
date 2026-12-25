@@ -19,6 +19,7 @@ impl Emitter for AppEmitter {
             "app-state" => remember(&self.latest.app_state, payload),
             "now" => remember(&self.latest.now, payload),
             "postgame" => remember(&self.latest.postgame, payload),
+            "lobby" => remember(&self.latest.lobby, payload),
             _ => {}
         }
         // Interfejs ma dostać obiekt JSON, nie jego tekst.
@@ -29,9 +30,15 @@ impl Emitter for AppEmitter {
 }
 
 fn remember<T: serde::de::DeserializeOwned>(slot: &Mutex<Option<T>>, payload: &str) {
-    if let Ok(value) = serde_json::from_str::<T>(payload)
+    // `null` znaczy „nie ma”: pusty slot, a nie poprzednia wartość.
+    let value = if payload == "null" {
+        Some(None)
+    } else {
+        serde_json::from_str::<T>(payload).ok().map(Some)
+    };
+    if let Some(value) = value
         && let Ok(mut slot) = slot.lock()
     {
-        *slot = Some(value);
+        *slot = value;
     }
 }

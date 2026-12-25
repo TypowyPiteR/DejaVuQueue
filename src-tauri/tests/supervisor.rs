@@ -3,6 +3,10 @@
 #[path = "mock_lcu.rs"]
 mod mock_lcu;
 
+// Testy ekranu lobby — w osobnym pliku, z dostępem do pomocników tego pliku.
+#[path = "supervisor/lobby.rs"]
+mod lobby;
+
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};

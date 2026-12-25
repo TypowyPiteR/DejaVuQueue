@@ -21,9 +21,11 @@ use crate::lcu::finder::Credentials;
 use crate::lcu::raw::{CurrentSummoner, GameflowSession, Summoner};
 use crate::lcu::ws::{LcuEvent, ReconnectPolicy};
 use crate::matches::{Saved, skeleton_from_session};
-use crate::model::{AppState, MatchRecord, Problem, ProblemKind};
-use crate::sync::{Filtered, account_of, backfill_missing_filtered};
+use crate::model::{AppState, LobbyView, MatchRecord, Problem, ProblemKind};
+use crate::queues::display_name;
+use crate::sync::{Filtered, account_of, backfill_missing_filtered, queue_names};
 
+use super::lobby::{LobbyPerson, build_lobby, is_lobby_phase, lobby_stays};
 use super::now::build_now;
 use super::postgame::build_postgame;
 use super::source::{EventFeed, LiveSource, Source};
@@ -92,6 +94,10 @@ pub const SESSION_RETRIES: u8 = 6;
 /// zmiana fazy, mecz bieżący, a w fazach po meczu także pierwsza dostarczona sesja tej fazy
 /// (patrz `Live.session_epoch`).
 pub const SLOW_SESSION_EVERY: u8 = 2;
+
+/// Co ile tyknięć lobby jest czytane w wolnym tempie — bez gniazda zdarzeń albo przy gnieździe,
+/// które milczy [spec 2026-12-25, §5].
+pub const LOBBY_POLL_EVERY: u8 = 2;
 
 /// Kanał, którym komendy interfejsu podają automatu wejścia (np. otwarcie „Historia”).
 pub type InputSender = UnboundedSender<Input>;
@@ -189,6 +195,17 @@ struct Live<S> {
     /// (słowa użytkownika z 2026-12-23 — „gdy otwarto edytor, resetuj zegar i startuj dopiero
     /// po zapisaniu”).
     postgame_editing: bool,
+    /// Ostatni obraz lobby wysłany interfejsowi [spec 2026-12-25]: zostaje też w fazach
+    /// przedgry meczu, dopóki nie przyjdą karty meczu.
+    lobby: Option<LobbyView>,
+    /// Kiedy lobby było ostatnio czytane (przerwa między odczytami jak przy sesji).
+    last_lobby_load: Option<Instant>,
+    /// Zdarzenie lobby przyszło w czasie przerwy: odczyt na najbliższym tyknięciu.
+    pending_lobby: bool,
+    /// Tyknięcia od ostatniego odczytu lobby w wolnym tempie (patrz [`LOBBY_POLL_EVERY`]).
+    lobby_ticks: u8,
+    /// Poznane nazwy osób z lobby (klucz: `puuid`; `None` — zapytanie się nie udało).
+    lobby_names: HashMap<String, Option<(String, String)>>,
 }
 
 struct StatsTask {
@@ -251,6 +268,11 @@ impl<S> Live<S> {
             absence_settled: false,
             postgame_active_since: None,
             postgame_editing: false,
+            lobby: None,
+            last_lobby_load: None,
+            pending_lobby: false,
+            lobby_ticks: 0,
+            lobby_names: HashMap::new(),
         }
     }
 
@@ -434,9 +456,16 @@ impl<S: Source> Supervisor<S> {
                                 journal::log("phase", format!("{phase} source=event"));
                                 self.apply(&mut live, Input::Phase(phase)).await;
                             }
+                            // Ktoś wszedł do lobby albo z niego wyszedł: lobby czytane od nowa,
+                            // ale tylko wtedy, gdy faza klienta mówi, że lobby jest.
+                            Some(LcuEvent::LobbyChanged) => {
+                                if live.machine.phase().is_some_and(is_lobby_phase) {
+                                    self.load_lobby(&mut live).await;
+                                }
+                            }
                             // Strumień sam pomija zdarzenia innych typów; `None` znaczy, że klient
                             // zniknął na tyle długo, że poświadczenia trzeba poszukać od nowa.
-                            Some(LcuEvent::Other) | Some(LcuEvent::LobbyChanged) => {}
+                            Some(LcuEvent::Other) => {}
                             None => break,
                         }
                     }
@@ -516,6 +545,24 @@ impl<S: Source> Supervisor<S> {
                                     }
                                 }
                             }
+                        }
+                        // Lobby [spec 2026-12-25, §5]: bez gniazda i przy milczącym gnieździe raz na
+                        // `LOBBY_POLL_EVERY` tyknięć; przy żywym gnieździe tylko raz na `phase_check`
+                        // (o zmianach mówią zdarzenia, to jest siatka bezpieczeństwa). Umówiony
+                        // odczyt też przypada na tyknięcie — najwyżej jeden odczyt na tyknięcie.
+                        if live.machine.phase().is_some_and(is_lobby_phase) {
+                            live.lobby_ticks = live.lobby_ticks.saturating_add(1);
+                            let stale = live
+                                .last_lobby_load
+                                .is_none_or(|at| at.elapsed() >= self.timing.phase_check);
+                            if live.pending_lobby
+                                || (silent && live.lobby_ticks >= LOBBY_POLL_EVERY)
+                                || stale
+                            {
+                                self.load_lobby(&mut live).await;
+                            }
+                        } else {
+                            live.lobby_ticks = 0;
                         }
                         // W fazach po meczu bez meczu bieżącego sesja jest czytana raz na zmianę
                         // fazy [D3]: wolne odczyty służą tylko temu, by ten jeden odczyt doszedł
@@ -684,8 +731,31 @@ impl<S: Source> Supervisor<S> {
         ) {
             self.clear_failure(live);
         }
+        // Lobby [spec 2026-12-25, §5]: czytane przy wejściu w fazę lobby (także tę z połączenia),
+        // a czyszczone, gdy faza przestaje być przedgrą meczu albo gdy klient znika. W wyborze
+        // postaci i na ekranie ładowania dane zostają — karty meczu zastępują je bez mignięcia.
+        let lobby_phase = match &input {
+            Input::Phase(phase) if is_lobby_phase(phase) => Some(true),
+            Input::Phase(_) => Some(false),
+            _ => None,
+        };
+        let client_gone = matches!(input, Input::ClientGone);
         for effect in live.machine.step(input) {
             self.perform(live, effect).await;
+        }
+        if let Some(in_lobby) = lobby_phase {
+            // Faza przedgry meczu (`ChampSelect`, `GameStart`) nie czyści danych lobby.
+            if in_lobby {
+                self.load_lobby(live).await;
+            } else if !live.machine.phase().is_some_and(lobby_stays) {
+                self.clear_lobby(live);
+            }
+        }
+        if client_gone {
+            live.lobby_names.clear();
+            live.last_lobby_load = None;
+            live.pending_lobby = false;
+            self.clear_lobby(live);
         }
     }
 
@@ -1057,6 +1127,114 @@ impl<S: Source> Supervisor<S> {
         live.session_retries = 0;
         live.session_epoch = Some(epoch);
         let _ = self.input.send(Input::Session(Box::new(session)));
+    }
+
+    /// Czyta lobby klienta i wysyła jego obraz do interfejsu [spec 2026-12-25, §5]. Między
+    /// odczytami jest przerwa jak przy sesji: zdarzenie w czasie przerwy umawia odczyt na
+    /// tyknięcie. Brak lobby (404) czyści obraz; inny błąd zostawia poprzedni obraz.
+    async fn load_lobby(&self, live: &mut Live<S>) {
+        let Some(lcu) = live.lcu.clone() else {
+            return;
+        };
+        if live
+            .last_lobby_load
+            .is_some_and(|at| at.elapsed() < self.timing.session_reload)
+        {
+            live.pending_lobby = true;
+            return;
+        }
+        live.pending_lobby = false;
+        live.lobby_ticks = 0;
+        live.last_lobby_load = Some(Instant::now());
+        let lobby = match lcu.lobby().await {
+            Ok(lobby) => lobby,
+            Err(AppError::Lcu(LcuError::NotFound)) => {
+                journal::log("lobby", "none");
+                self.clear_lobby(live);
+                return;
+            }
+            Err(error) => {
+                journal::log("lobby", format!("retry kind={}", error.kind()));
+                return;
+            }
+        };
+        // Konto użytkownika jak przy sesji: niepełna odpowiedź klienta nie jest zapamiętywana.
+        if live
+            .account
+            .as_ref()
+            .is_none_or(|account| account.puuid.is_empty())
+        {
+            live.account = lcu
+                .current_summoner()
+                .await
+                .ok()
+                .filter(|account| !account.puuid.is_empty());
+        }
+        let Some(account) = live.account.clone() else {
+            journal::log("lobby", "retry reason=account");
+            return;
+        };
+        let mut puuids = Vec::new();
+        let mut persons = Vec::new();
+        for member in &lobby.members {
+            // Boty (puste `puuid`) i widzowie nie są graczami lobby.
+            if member.puuid.is_empty() || member.is_bot || member.is_spectator {
+                continue;
+            }
+            puuids.push(member.puuid.clone());
+            let is_me = member.puuid == account.puuid || member.puuid == lobby.local_member.puuid;
+            let (game_name, tag_line) = if is_me {
+                (account.game_name.clone(), account.tag_line.clone())
+            } else if let Some(name) = live.lobby_names.get(&member.puuid) {
+                name.clone().unwrap_or_default()
+            } else {
+                // Nazwa jak przy meczu: z pytania o przywoływacza, puste, gdy się nie udało.
+                let looked = lcu
+                    .summoner(member.summoner_id)
+                    .await
+                    .ok()
+                    .map(|summoner| (summoner.game_name, summoner.tag_line));
+                live.lobby_names
+                    .insert(member.puuid.clone(), looked.clone());
+                looked.unwrap_or_default()
+            };
+            persons.push(LobbyPerson {
+                puuid: member.puuid.clone(),
+                game_name,
+                tag_line,
+                icon_id: member.summoner_icon_id,
+                is_me,
+            });
+        }
+        // Osób, których już nie ma w lobby, nazwy nie są potrzebne.
+        live.lobby_names.retain(|puuid, _| puuids.contains(puuid));
+        let client_name = queue_names(lcu.as_ref(), &self.db)
+            .await
+            .get(&lobby.game_config.queue_id)
+            .cloned()
+            .unwrap_or_default();
+        let queue_name = display_name(lobby.game_config.queue_id, &client_name);
+        match build_lobby(
+            &self.db,
+            &account.puuid,
+            &queue_name,
+            lobby.game_config.max_lobby_size,
+            &persons,
+        ) {
+            Ok(view) => {
+                journal::log("lobby", format!("shown members={}", view.members.len()));
+                self.emitter.emit("lobby", &json(&view));
+                live.lobby = Some(view);
+            }
+            Err(error) => journal::log("lobby", format!("failed kind={}", error.kind())),
+        }
+    }
+
+    /// Lobby zniknęło: interfejs dostaje pusty obraz, a stary nie zostaje w pamięci.
+    fn clear_lobby(&self, live: &mut Live<S>) {
+        if live.lobby.take().is_some() {
+            self.emitter.emit("lobby", "null");
+        }
     }
 
     /// Uruchamia odpytywanie o pełny mecz; poprzednie pytania o ten mecz są zapominane.

@@ -1,0 +1,282 @@
+//! Ekran lobby na serwerze udającym klienta League (spec 2026-12-25: płynne przejścia za klientem).
+
+use super::*;
+
+const LOBBY_PATH: &str = "/lol-lobby/v2/lobby";
+const QUEUES_PATH: &str = "/lol-game-queues/v1/queues";
+const LOBBY_EVENT: &str = r#"{"uri":"/lol-lobby/v2/lobby","eventType":"Update","data":{}}"#;
+
+/// `puuid` gracza o danym identyfikatorze przywoływacza — z próbki pełnego meczu, gdy tam jest
+/// (z nim liczy się wspólna historia); inaczej jak w próbce sesji.
+fn fixture_puuid(summoner_id: u64) -> String {
+    let full: Value = serde_json::from_slice(&fixture("full-match.json")).unwrap();
+    full["participantIdentities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|identity| {
+            let player = &identity["player"];
+            (player["summonerId"].as_u64() == Some(summoner_id))
+                .then(|| player["puuid"].as_str().unwrap().to_string())
+        })
+        .unwrap_or_else(|| format!("fixture-puuid-{}", summoner_id - 994))
+}
+
+/// Lobby klienta-atrapy: użytkownik, gracze o podanych identyfikatorach przywoływaczy (1006–1009
+/// i 1011–1015 mają trasy z nazwami w `name_routes`), a także bot i widz — obaj mają być pomijani.
+/// Odpowiedź zawiera pola-poświadczenia jak prawdziwa: nie mogą trafić do payloadu.
+fn lobby_body(others: &[u64]) -> Vec<u8> {
+    let member = |summoner_id: u64, puuid: &str, leader: bool| {
+        json!({
+            "summonerId": summoner_id,
+            "puuid": puuid,
+            "summonerIconId": 29,
+            "isBot": false,
+            "isSpectator": false,
+            "isLeader": leader,
+        })
+    };
+    let mut members = vec![member(1005, ME, true)];
+    for (index, summoner_id) in others.iter().enumerate() {
+        members.push(member(
+            *summoner_id,
+            &fixture_puuid(*summoner_id),
+            index == 0,
+        ));
+    }
+    members.push(json!({ "summonerId": 0, "puuid": "", "isBot": true, "isSpectator": false }));
+    members.push(json!({ "summonerId": 1099, "puuid": "spectator-puuid", "isBot": false, "isSpectator": true }));
+    serde_json::to_vec(&json!({
+        "members": members,
+        "localMember": member(1005, ME, true),
+        "gameConfig": { "queueId": 450, "maxLobbySize": 5, "gameMode": "KIWI", "mapId": 12 },
+        "canStartActivity": true,
+        "partyType": "open",
+        "multiUserChatPassword": "SECRET-chat-password",
+        "mucJwtDto": { "jwt": "SECRET.jwt.value", "domain": "chat" },
+        "invitations": []
+    }))
+    .unwrap()
+}
+
+/// Lobby klienta jest pokazywane na ekranie: użytkownik pierwszy, pozostali z nazwami i historią
+/// z bazy; boty i widzowie pomijani, poświadczenia z odpowiedzi klienta nie trafiają do payloadu.
+#[tokio::test]
+async fn the_lobby_is_shown_with_its_members() {
+    use dejavu_queue_lib::lcu::raw::FullMatch;
+
+    let mut routes = base_routes();
+    routes.push((
+        QUEUES_PATH.to_string(),
+        br#"[{"id":450,"description":"ARAM","mapId":12}]"#.to_vec(),
+    ));
+    let mock = MockLcu::start(routes).await;
+    mock.set(LOBBY_PATH, lobby_body(&[1006, 1014])).await;
+    let full: FullMatch = serde_json::from_slice(&full_match_for(77)).unwrap();
+    let harness = prepare_start(mock, true, timing(), "Lobby", |db| {
+        dejavu_queue_lib::matches::save_full_match(db, 77, &full, ME, "").unwrap();
+    })
+    .await;
+
+    let lobby = harness
+        .events
+        .first("lobby", |view| {
+            view["members"]
+                .as_array()
+                .is_some_and(|members| members.len() == 3)
+        })
+        .await;
+
+    assert_eq!(
+        (lobby["queueName"].as_str(), lobby["capacity"].as_i64()),
+        (Some("ARAM"), Some(5))
+    );
+    let members = lobby["members"].as_array().unwrap();
+    assert_eq!(
+        (members[0]["isMe"].as_bool(), members[0]["puuid"].as_str()),
+        (Some(true), Some(ME))
+    );
+    // Pierwsze spotkanie: sama nazwa. Gracz z próbki pełnego meczu ma wspólną historię.
+    assert_eq!(members[1]["gameName"], json!("Gracz0"));
+    assert!(members[1]["summary"].is_null());
+    assert_eq!(members[2]["gameName"], json!("Gracz7"));
+    assert_eq!(members[2]["iconId"], json!(29));
+    assert_eq!(members[2]["summary"]["matches"], json!(1));
+    assert_eq!(members[2]["lastMatch"]["gameId"], json!(77));
+    assert!(
+        !lobby.to_string().contains("SECRET"),
+        "poświadczenia z odpowiedzi klienta trafiły do payloadu: {lobby}"
+    );
+    harness.task.abort();
+}
+
+/// Seria zdarzeń lobby (ktoś wchodzi i wychodzi) nie zamienia się w serię żądań: pierwszy odczyt
+/// po zdarzeniu, a każdy następny najwcześniej po przerwie.
+#[tokio::test]
+async fn lobby_reads_keep_a_pause() {
+    // Długa przerwa między odczytami (400 ms przy tyknięciu 40 ms): pomiar nie zależy od tempa
+    // odpowiedzi serwera-atrapy — liczy się, czy odczyty czekają na przerwę i idą po tyknięciach.
+    let mut timing = timing();
+    timing.session_reload = Duration::from_millis(400);
+    let (pause, tick) = (timing.session_reload, timing.tick);
+    let mock = MockLcu::start(base_routes()).await;
+    mock.set(LOBBY_PATH, lobby_body(&[1006])).await;
+    let harness = start_timing_at(mock, true, timing, "Lobby").await;
+    wait_hits(&harness, LOBBY_PATH, 1).await;
+    tokio::time::sleep(pause + Duration::from_millis(20)).await;
+    let before = harness.mock.hit_count(LOBBY_PATH);
+
+    let sender = harness.mock.sender();
+    for _ in 0..8 {
+        sender.send(LOBBY_EVENT).await;
+    }
+    wait_hits(&harness, LOBBY_PATH, before + 1).await;
+    // Przez czas przerwy żadne z pozostałych siedmiu zdarzeń nie daje odczytu.
+    tokio::time::sleep(tick * 5).await;
+    assert_eq!(
+        harness.mock.hit_count(LOBBY_PATH),
+        before + 1,
+        "zdarzenia w czasie przerwy dały odczyty bez czekania"
+    );
+
+    // Po przerwie umówiony odczyt następuje — jeden.
+    wait_hits(&harness, LOBBY_PATH, before + 2).await;
+    assert!(
+        harness.mock.hit_count(LOBBY_PATH) <= before + 2,
+        "po przerwie przyszło więcej odczytów niż jeden"
+    );
+    harness.task.abort();
+}
+
+/// Klient mówi „Lobby”, a lobby jeszcze nie istnieje (404): ekran zostaje bez lobby, a lobby jest
+/// czytane od nowa, gdy klient je stworzy.
+#[tokio::test]
+async fn a_missing_lobby_leaves_the_screen_empty_and_is_asked_again() {
+    let mock = MockLcu::start(base_routes()).await;
+    let harness = start_timing_at(mock, true, timing(), "Lobby").await;
+    wait_hits(&harness, LOBBY_PATH, 1).await;
+    assert_eq!(harness.events.count("lobby"), 0);
+
+    harness.mock.set(LOBBY_PATH, lobby_body(&[1006])).await;
+    harness.mock.sender().send(LOBBY_EVENT).await;
+    let lobby = harness.events.first("lobby", |view| !view.is_null()).await;
+    assert_eq!(lobby["members"].as_array().unwrap().len(), 2);
+    harness.task.abort();
+}
+
+/// Dane lobby zostają na ekranie przez wybór postaci i ekran ładowania (karty meczu zastępują je
+/// bez mignięcia czekania), a znikają, gdy faza przestaje być przedgrą meczu.
+#[tokio::test]
+async fn the_lobby_stays_until_the_match_cards_and_leaves_after_the_game() {
+    let mut routes = base_routes();
+    routes.push((FULL_MATCH_PATH.to_string(), full_match_for(NEW_GAME)));
+    let mock = MockLcu::start(routes).await;
+    mock.set(LOBBY_PATH, lobby_body(&[1006])).await;
+    mock.set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    let harness = start_timing_at(mock, true, timing(), "Lobby").await;
+    harness.events.first("lobby", |view| !view.is_null()).await;
+
+    harness.mock.set_phase("ChampSelect").await;
+    harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+    let reads = harness.mock.hit_count(LOBBY_PATH);
+    tokio::time::sleep(timing().tick * 4).await;
+    assert_eq!(
+        harness.mock.hit_count(LOBBY_PATH),
+        reads,
+        "w wyborze postaci lobby jest dalej czytane"
+    );
+    assert!(
+        harness
+            .events
+            .matching("lobby", &|view: &Value| view.is_null())
+            .is_empty(),
+        "dane lobby zniknęły, zanim przyszły karty meczu"
+    );
+
+    harness.mock.set_phase("EndOfGame").await;
+    harness.events.first("lobby", |view| view.is_null()).await;
+    harness.task.abort();
+}
+
+/// Klient znika w lobby: danych nie ma na ekranie klienta wyłączonego.
+#[tokio::test]
+async fn the_lobby_leaves_with_the_client() {
+    let mock = MockLcu::start(base_routes()).await;
+    mock.set(LOBBY_PATH, lobby_body(&[1006])).await;
+    let harness = start_timing_at(mock, true, timing(), "Lobby").await;
+    harness.events.first("lobby", |view| !view.is_null()).await;
+
+    *harness.creds.lock().unwrap() = None;
+
+    harness.events.first("lobby", |view| view.is_null()).await;
+    harness.task.abort();
+}
+
+/// Bez gniazda zdarzeń lobby jest odpytywane wolnym tempem; zmiana składu dociera bez zdarzenia.
+#[tokio::test]
+async fn the_lobby_is_read_slowly_without_a_socket() {
+    let mock = MockLcu::start(base_routes()).await;
+    mock.set(LOBBY_PATH, lobby_body(&[1006])).await;
+    let harness = start_timing_at(mock, false, timing(), "Lobby").await;
+    wait_hits(&harness, LOBBY_PATH, 1).await;
+
+    tokio::time::sleep(timing().tick * 16).await;
+    let slow = harness.mock.hit_count(LOBBY_PATH) - 1usize;
+    assert!(
+        (4..=10).contains(&slow),
+        "odczyty lobby bez gniazda w 16 tyknięciach: {slow}"
+    );
+
+    harness
+        .mock
+        .set(LOBBY_PATH, lobby_body(&[1006, 1007]))
+        .await;
+    let lobby = harness
+        .events
+        .first("lobby", |view| {
+            view["members"]
+                .as_array()
+                .is_some_and(|members| members.len() == 3)
+        })
+        .await;
+    assert_eq!(lobby["members"][2]["gameName"], json!("Gracz1"));
+    harness.task.abort();
+}
+
+/// Po „Koniec gry” ekran wraca do lobby, które klient ma w tym czasie (faza `Lobby` nie kończy
+/// „Koniec gry” — to robi dopiero czas bezczynności).
+#[tokio::test]
+async fn the_postgame_screen_leaves_to_the_lobby_that_exists_then() {
+    let routes = vec![(LOBBY_PATH.to_string(), lobby_body(&[1006]))];
+    let harness = postgame_with(Duration::from_millis(600), Vec::new(), routes).await;
+    let left = |state: &Value| {
+        state["view"] == "now" && state["gameId"].is_null() && state["phase"] == "Lobby"
+    };
+    // Stan sprzed gry też był „Teraz” w fazie `Lobby`: liczy się tylko to, co przyjdzie później.
+    let before = harness.events.matching("app-state", &left).len();
+    assert!(
+        !harness
+            .events
+            .matching("app-state", &|state: &Value| state["view"] == "postgame")
+            .is_empty(),
+        "brak stanu „Koniec gry” przed powrotem do lobby"
+    );
+
+    harness.mock.set_phase("Lobby").await;
+    harness.events.first("lobby", |view| !view.is_null()).await;
+    // Wejście do lobby nie kończy „Koniec gry”: przez czas krótszy niż zegar ekran zostaje.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        harness.events.matching("app-state", &left).len(),
+        before,
+        "wejście do lobby zakończyło „Koniec gry”"
+    );
+
+    // Po czasie bezczynności ekran wraca do „Teraz” z lobby, które klient ma w tej fazie.
+    harness.events.wait("app-state", before, &left).await;
+    harness.task.abort();
+}

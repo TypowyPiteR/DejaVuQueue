@@ -280,7 +280,7 @@ async fn first_page<S: Source>(lcu: &S, beg: u32, pause: Duration) -> AppResult<
 
 /// Identyfikator kolejki → opis; lista od klienta, trzymana w pamięci podręcznej tydzień.
 /// Bez klienta jest pusta — mecze dostają wtedy nazwę trybu tylko z sesji.
-async fn queue_names<S: Source>(lcu: &S, db: &Db) -> HashMap<i64, String> {
+pub(crate) async fn queue_names<S: Source>(lcu: &S, db: &Db) -> HashMap<i64, String> {
     let list: Vec<QueueInfo> = game_data_async(db, "queues", WEEK_MS, lcu.queues())
         .await
         .unwrap_or_default();

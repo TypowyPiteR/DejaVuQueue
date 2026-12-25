@@ -24,8 +24,8 @@ use crate::lcu::finder::find_client;
 use crate::lcu::http::LcuClient;
 use crate::lcu::ws::ReconnectPolicy;
 use crate::model::{
-    AppState, MatchPlayerDetail, NoteRecord, NowView, PlayerListRow, PlayerPage, PostgameView,
-    RestoreReport, SettingsView,
+    AppState, LobbyView, MatchPlayerDetail, NoteRecord, NowView, PlayerListRow, PlayerPage,
+    PostgameView, RestoreReport, SettingsView,
 };
 use crate::sync::{self, account_of};
 use crate::texts::{Lang, fill, text};
@@ -38,6 +38,8 @@ pub struct Latest {
     pub app_state: Mutex<Option<AppState>>,
     pub now: Mutex<Option<NowView>>,
     pub postgame: Mutex<Option<PostgameView>>,
+    /// Lobby klienta wysłane ostatnio; `None` — lobby nie ma (albo było i zniknęło).
+    pub lobby: Mutex<Option<LobbyView>>,
 }
 
 /// Kanał do automatu stanów — tędy przyciski interfejsu podają mu wejścia.
@@ -590,6 +592,12 @@ pub fn get_now(latest: State<'_, Arc<Latest>>) -> Option<NowView> {
 #[tauri::command]
 pub fn get_postgame(latest: State<'_, Arc<Latest>>) -> Option<PostgameView> {
     latest.postgame.lock().ok().and_then(|view| view.clone())
+}
+
+/// Lobby klienta ostatnio wysłane interfejsowi; `None`, gdy klient nie ma lobby.
+#[tauri::command]
+pub fn get_lobby(latest: State<'_, Arc<Latest>>) -> Option<LobbyView> {
+    latest.lobby.lock().ok().and_then(|view| view.clone())
 }
 
 /// Chowa okno (krzyżyk); aplikacja dalej działa w tle [D8].
