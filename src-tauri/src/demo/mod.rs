@@ -827,7 +827,22 @@ pub async fn play(
             let _ = input.send(Input::Problem(failure.to_string()));
         }
         pause(8).await;
+
+        // Lobby przed grą [spec 2026-12-25]: użytkownik z dwoma osobami, po chwili dołącza
+        // trzecia; potem szukanie gry i sprawdzenie gotowości — lobby z rozmyciem i napisem
+        // „Czekam w kolejce”. W wyborze postaci lobby już nie ma.
+        demo.set_phase("Lobby");
+        demo.set_lobby(&[1, 101, 102]);
+        pause(8).await;
+        demo.set_lobby(&[1, 101, 102, 103]);
+        pause(6).await;
+        demo.set_phase("Matchmaking");
+        pause(8).await;
+        demo.set_phase("ReadyCheck");
+        pause(3).await;
+
         let plan = plan_game(&mut rng, 1000 + index);
+        demo.set_no_lobby();
 
         demo.start_game(&plan);
         for seat in 0..plan.seats.len() {
@@ -857,12 +872,17 @@ pub async fn play(
         demo.publish_full_match(&plan);
 
         // „Koniec gry” zostaje do wejścia użytkownika do kolejki [D20, zgłoszenie 9, pkt 9]: wtedy
-        // znika, a ekran „Teraz” mówi „Czekam w kolejce”.
+        // znika. Po meczu klient najpierw wraca do lobby z drugą osobą (ekran „Koniec gry” zostaje,
+        // bo lobby go nie kończy), a potem szuka gry.
         pause(16).await;
+        demo.set_phase("Lobby");
+        demo.set_lobby(&[1, 104]);
+        pause(6).await;
         demo.set_phase("Matchmaking");
         pause(6).await;
         demo.set_phase("Lobby");
-        pause(4).await;
+        pause(2).await;
+        demo.set_no_lobby();
 
         // Narzędzie treningowe poza zakresem [D17, zgłoszenie 9, pkt 2]: ekran „Teraz” mówi, że go
         // nie zapisuje, zamiast czekać na grę.

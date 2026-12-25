@@ -1287,6 +1287,29 @@ async fn demo_scenario_drives_the_real_supervisor() {
         "stany: {order:?}"
     );
 
+    // Przed pełnym meczem jest lobby [spec 2026-12-25]: trzy osoby, po chwili dołącza czwarta;
+    // nazwa kolejki to krótka nazwa trybu, użytkownik jest pierwszy.
+    let lobby = events
+        .first("lobby", |lobby| {
+            lobby["members"]
+                .as_array()
+                .is_some_and(|members| members.len() == 3)
+        })
+        .await;
+    assert_eq!(
+        (lobby["queueName"].clone(), lobby["capacity"].clone()),
+        (json!("ARAM"), json!(5))
+    );
+    assert_eq!(lobby["members"][0]["isMe"], json!(true));
+    assert_eq!(lobby["members"][1]["gameName"], json!("Fang"));
+    events
+        .first("lobby", |lobby| {
+            lobby["members"]
+                .as_array()
+                .is_some_and(|members| members.len() == 4)
+        })
+        .await;
+
     // Wybór postaci: karty dziewięciu graczy z nazwami.
     let now = events
         .first("now", |now| {
@@ -1352,6 +1375,16 @@ async fn demo_scenario_drives_the_real_supervisor() {
                 .as_u64()
                 .is_some_and(|count| count > 1))
     );
+    // Po meczu klient wraca do lobby z drugą osobą, potem szuka gry: wejście do kolejki kończy
+    // „Koniec gry”, a lobby jest czytane od nowa w fazie `Lobby` przed kolejką i po niej.
+    // (Przed grą lobby miało trzy i cztery osoby, więc dwie osoby to lobby po meczu.)
+    events
+        .first("lobby", |lobby| {
+            lobby["members"]
+                .as_array()
+                .is_some_and(|members| members.len() == 2)
+        })
+        .await;
 
     // Koniec meczu, którego program nie widział [zgłoszenie 9, pkt 13]: klient znika na czas całej
     // gry i wraca dopiero na ekranie po meczu. Mecz, który nigdy nie był bieżący, dostaje ekran
