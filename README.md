@@ -131,7 +131,8 @@ npx tauri build --no-bundle                  # the program: src-tauri/target/rel
 
 The demo mode (`npm run demo`) plays the whole loop on sample data in a separate `dane-demo` folder —
 for looking at the screens without playing. Each cycle shows the idle screens (client off, client
-unreachable, a failed save), a dodged champion select and a full game. Without the League client the
+unreachable, a failed save), a dodged champion select, a lobby with "Waiting in the queue" over it
+and a full game. Without the League client the
 demo has no game icons; the release screenshots are made from the built program by
 `scripts/release-shots.mjs`, which adds the icons of the demo data first. To steer the demo window
 yourself (for checks or screenshots), start the built program with `dejavu-queue.exe --demo
