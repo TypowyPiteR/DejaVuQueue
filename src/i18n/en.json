@@ -68,6 +68,7 @@
       "dataDirHasDatabase": "the chosen folder already contains a Déjà Queue database",
       "dbLockPoisoned": "the database lock was poisoned by an error in another thread",
       "demoNotLaunched": "demo mode was not launched",
+      "unknownDemoScene": "unknown demo scene: {}",
       "mergeMismatch": "full match {} is not match {}",
       "noteNotFound": "note {}/{}"
     },

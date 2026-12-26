@@ -16,6 +16,7 @@ use rusqlite::params;
 use serde_json::json;
 use tokio::sync::broadcast;
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::watch;
 
 use crate::db::Db;
 use crate::db::matches::upsert_full;
@@ -314,7 +315,7 @@ impl Rng {
 struct Seat {
     player: &'static DemoPlayer,
     team: i64,
-    /// Para w Arenie (`stats.playerSubteamId` u klienta): 1–4; 0 poza Areną.
+    /// Trio w Arenie (`stats.playerSubteamId` u klienta): 1–6; 0 poza Areną.
     subteam: i64,
     champion: i64,
     kills: i64,
@@ -409,40 +410,43 @@ const ARENA: Queue = Queue {
     map_id: 30,
 };
 
-/// Mecz Areny: osiem osób w czterech parach, użytkownik z partnerem z pierwszej pary. Pary zajmują
-/// miejsca jak u klienta: pierwsze dwie pary to drużyna 100 (wygrana), ostatnie dwie — 200; gdy
-/// użytkownik wygrywa, jego para jest w pierwszej dwójce, inaczej w drugiej.
+/// Mecz Areny [korekta 2026-12-26]: osiemnaście miejsc — sześć drużyn po trzy osoby, użytkownik
+/// z dwiema osobami ze swojej trii. Po stronie klienta `playerSubteamId` (tu: `subteam`) łączy
+/// graczy w trię — gracz należy do jednej trii, a wynik ma cała tria naraz; drużyna 100 to tria
+/// wygrane, 200 — przegrane (po trzy tria na stronę).
 fn plan_arena_game(rng: &mut Rng, index: usize) -> GamePlan {
-    let chosen = rng.sample(pool(), 7);
+    let chosen = rng.sample(pool(), 17);
     let owner_win = rng.chance(50);
-    // Miejsce pary użytkownika (0–3); pozostałe pary biorą resztę miejsc po kolei.
-    let owner_place = if owner_win {
-        rng.below(2)
-    } else {
-        2 + rng.below(2)
+    let owner_side = if owner_win { 100 } else { 200 };
+    // Tria użytkownika jest pierwsza na liście — jak każda lista u klienta; pozostałe pięć trii
+    // bierze resztę losowej piętnastki. Dwie z nich dzielą stronę z trio użytkownika.
+    let mut trios: Vec<Vec<&DemoPlayer>> = vec![vec![&OWNER, chosen[0], chosen[1]]];
+    trios.extend(chosen[2..].chunks(3).map(|trio| trio.to_vec()));
+    let shares_owner_side: Vec<bool> = {
+        let sides: Vec<usize> = (2..=6).collect();
+        let joined = rng.sample(&sides, 2);
+        (0..=6)
+            .map(|subteam| subteam == 1 || joined.iter().any(|&&picked| picked == subteam))
+            .collect()
     };
-    let mut places: Vec<usize> = (0..4).filter(|place| *place != owner_place).collect();
-    places.insert(0, owner_place);
-    let mut players: Vec<(&DemoPlayer, i64, i64)> = Vec::with_capacity(8);
-    for (pair, &place) in places.iter().enumerate() {
-        let team = if place < 2 { 100 } else { 200 };
-        let members: Vec<&DemoPlayer> = if pair == 0 {
-            vec![&OWNER, chosen[0]]
-        } else {
-            vec![chosen[pair * 2 - 1], chosen[pair * 2]]
-        };
-        players.extend(
-            members
-                .into_iter()
-                .map(|player| (player, team, pair as i64 + 1)),
-        );
-    }
-    // Pary po kolei, para użytkownika pierwsza — jak każda lista u klienta.
-    let seats = players
+    let seats = trios
         .into_iter()
-        .map(|(player, team, subteam)| Seat {
-            subteam,
-            ..seat(rng, player, team, true)
+        .enumerate()
+        .flat_map(|(position, trio)| {
+            let subteam = position as i64 + 1;
+            let side = if shares_owner_side[subteam as usize] {
+                owner_side
+            } else if owner_side == 100 {
+                200
+            } else {
+                100
+            };
+            trio.into_iter()
+                .map(|player| Seat {
+                    subteam,
+                    ..seat(rng, player, side, true)
+                })
+                .collect::<Vec<_>>()
         })
         .collect();
 
@@ -753,6 +757,11 @@ pub struct Demo {
     state: Mutex<DemoState>,
     events: broadcast::Sender<LcuEvent>,
     running: Arc<AtomicBool>,
+    /// Żądanie sceny: `true` — wątek cyklu ma ustąpić przy najbliższej okazji i przestać
+    /// zmieniać stan, dopóki scena go nie zwolni (`cycle`).
+    hold: watch::Sender<bool>,
+    /// Potwierdzenie cyklu: `true` — wątek cyklu stoi i niczego nie zmienia.
+    parked: watch::Sender<bool>,
 }
 
 static ACTIVE: OnceLock<Arc<Demo>> = OnceLock::new();
@@ -760,6 +769,9 @@ static ACTIVE: OnceLock<Arc<Demo>> = OnceLock::new();
 impl Demo {
     pub fn new() -> Arc<Self> {
         let (events, _) = broadcast::channel(64);
+        // Obie flagi zaczynają na „fałsz”: cykl biegnie, scena jeszcze niczego nie trzyma.
+        let (hold, _) = watch::channel(false);
+        let (parked, _) = watch::channel(false);
         Arc::new(Self {
             state: Mutex::new(DemoState {
                 phase: "Lobby".into(),
@@ -767,6 +779,8 @@ impl Demo {
             }),
             events,
             running: Arc::new(AtomicBool::new(true)),
+            hold,
+            parked,
         })
     }
 
@@ -882,10 +896,297 @@ impl Demo {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+
+    /// Odbiornik żądania sceny dla wątku cyklu (z [`play`]).
+    fn hold_receiver(&self) -> watch::Receiver<bool> {
+        self.hold.subscribe()
+    }
+
+    /// Ustawia scenę o danej nazwie: najpierw zatrzymuje cykl i czeka na jego potwierdzenie,
+    /// dopiero potem nadaje stan — dzięki temu cykl nie nadpisze go po chwili. Poza nazwami
+    /// z [`SCENE_NAMES`] błąd `core.error.unknownDemoScene`; `cycle` wznawia zwykły cykl.
+    /// `input` to kanał wejść automatu — scena nieudanego zapisu zgłasza przez niego problem
+    /// tak samo jak cykl.
+    async fn scene(&self, name: &str, input: Option<&UnboundedSender<Input>>) -> AppResult<()> {
+        let scene = Scene::parse(name)?;
+        if scene == Scene::Cycle {
+            // Wznowienie zwykłego cyklu: stan i tak od nowa ustawia pierwsza runda.
+            self.hold.send_replace(false);
+            return Ok(());
+        }
+        self.hold.send_replace(true);
+        // Wątek cyklu potwierdza zatrzymanie flagą `parked`; gdy cyklu nie ma (albo właśnie
+        // się kończy), nie ma kto potwierdzać — stąd limit czasu.
+        if self.hold.receiver_count() > 0 {
+            let mut parked = self.parked.subscribe();
+            let _ = tokio::time::timeout(HOLD_PATIENCE, async {
+                while !*parked.borrow_and_update() {
+                    if parked.changed().await.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                }
+            })
+            .await;
+        }
+        self.apply(scene, input);
+        Ok(())
+    }
+
+    /// Stan źródła ustawiony raz i trzymany. Każda scena zaczyna od czystego stanu (jak przed
+    /// startem cyklu), więc kolejność scen nie ma znaczenia.
+    fn apply(&self, scene: Scene, input: Option<&UnboundedSender<Input>>) {
+        match scene {
+            Scene::Cycle => {} // obsłużone w [`Demo::scene`]
+            Scene::Lobby(count) => {
+                self.reset_source();
+                self.set_phase("Lobby");
+                let members: Vec<u64> = std::iter::once(OWNER.summoner_id)
+                    .chain(
+                        pool()
+                            .iter()
+                            .take(count - 1)
+                            .map(|player| player.summoner_id),
+                    )
+                    .collect();
+                self.set_lobby(&members);
+            }
+            Scene::LobbyQueued => {
+                self.reset_source();
+                self.set_lobby(&[OWNER.summoner_id, 101, 102]);
+                self.set_phase("Matchmaking");
+            }
+            Scene::LobbyFailed => {
+                self.reset_source();
+                self.set_lobby(&[OWNER.summoner_id, 101, 102, 103]);
+                self.set_phase("ReadyCheck");
+                // Ten sam mechanizm co w cyklu: problem idzie wejściem automatu, a lobby
+                // zostaje widoczne ze znacznikiem błędu w linii tytułowej.
+                if let Some(input) = input {
+                    let failure = AppError::core_args("core.error.db", &["database is locked"]);
+                    let _ = input.send(Input::Problem(failure.to_string()));
+                }
+            }
+            Scene::ChampSelect => {
+                self.reset_source();
+                let plan = scene_plan(5101, 1);
+                self.start_game(&plan);
+                // Wybór w toku: połowa postaci wybrana, reszta jeszcze nie.
+                for seat in 0..plan.seats.len() / 2 {
+                    self.pick(&plan, seat);
+                }
+            }
+            Scene::Game5 => {
+                self.reset_source();
+                let plan = scene_plan(5201, 2);
+                self.start_game(&plan);
+                for seat in 0..plan.seats.len() {
+                    self.pick(&plan, seat);
+                }
+                self.set_phase("InProgress");
+            }
+            Scene::GameArena => {
+                self.reset_source();
+                let plan = scene_arena_plan(5301, 3);
+                self.start_game(&plan);
+                for seat in 0..plan.seats.len() {
+                    self.pick(&plan, seat);
+                }
+                self.set_phase("InProgress");
+            }
+            Scene::Post5 | Scene::PostArena => {
+                self.reset_source();
+                let plan = match scene {
+                    Scene::PostArena => scene_arena_plan(5501, 5),
+                    _ => scene_plan(5401, 4),
+                };
+                self.start_game(&plan);
+                for seat in 0..plan.seats.len() {
+                    self.pick(&plan, seat);
+                }
+                // Statystyki gotowe od razu: ekran „Koniec gry” je pokaże, a jego zegar
+                // bezczynności (30 s) działa po prawdziwie.
+                self.publish_full_match(&plan);
+                self.set_phase("EndOfGame");
+            }
+            Scene::Off => {
+                self.reset_source();
+                self.set_phase("Lobby");
+                self.set_running(false);
+            }
+            Scene::Unreachable => {
+                self.reset_source();
+                self.set_phase("Lobby");
+                self.set_unreachable(true);
+            }
+            Scene::Training => {
+                self.reset_source();
+                self.start_training();
+            }
+        }
+    }
+
+    /// Czysty stan źródła, jak przed startem cyklu: klient działa, bez gry, bez lobby i bez
+    /// „niedostępności”. Scena dopowiada resztę.
+    fn reset_source(&self) {
+        {
+            let mut state = self.lock();
+            state.plan = None;
+            state.picks_known = 0;
+            state.training = false;
+            state.unreachable = false;
+            state.lobby = None;
+        }
+        self.set_running(true);
+    }
+}
+
+/// Wszystkie nazwy scen — stabilne, dokładnie te: skrypt testów i dokumentacja powołują się na nie.
+pub const SCENE_NAMES: [&str; 16] = [
+    "lobby1",
+    "lobby2",
+    "lobby3",
+    "lobby4",
+    "lobby5",
+    "lobby-queued",
+    "lobby-failed",
+    "champselect",
+    "game5",
+    "game-arena",
+    "post5",
+    "post-arena",
+    "off",
+    "unreachable",
+    "training",
+    "cycle",
+];
+
+/// Scena trybu demo: stan źródła ustawiany od razu i trzymany, jakby klient League stan zmienił
+/// i stanął w miejscu.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Scene {
+    /// Lobby z 1–5 osobami (pierwsza — użytkownik, reszta z puli demo).
+    Lobby(usize),
+    /// Lobby z nakładką „Czekam w kolejce”.
+    LobbyQueued,
+    /// Lobby ze znacznikiem nieudanego zapisu.
+    LobbyFailed,
+    /// Wybór postaci w toku — część postaci wybrana, bez uniku.
+    ChampSelect,
+    /// Gra pięć na pięć.
+    Game5,
+    /// Gra Areny — trzy osoby w sześciu drużynach.
+    GameArena,
+    /// „Koniec gry” po pięć na pięć, ze statystykami.
+    Post5,
+    /// „Koniec gry” po Arenie, ze statystykami.
+    PostArena,
+    /// Klient wyłączony.
+    Off,
+    /// Klient działa, ale nie odpowiada.
+    Unreachable,
+    /// Mecz poza zakresem — narzędzie treningowe (kolejka 4000).
+    Training,
+    /// Wznowienie zwykłego cyklu od początku.
+    Cycle,
+}
+
+impl Scene {
+    fn parse(name: &str) -> AppResult<Self> {
+        let scene = if let Some(count) = name
+            .strip_prefix("lobby")
+            .and_then(|count| count.parse::<usize>().ok())
+            .filter(|count| (1..=5).contains(count))
+        {
+            Self::Lobby(count)
+        } else {
+            match name {
+                "lobby-queued" => Self::LobbyQueued,
+                "lobby-failed" => Self::LobbyFailed,
+                "champselect" => Self::ChampSelect,
+                "game5" => Self::Game5,
+                "game-arena" => Self::GameArena,
+                "post5" => Self::Post5,
+                "post-arena" => Self::PostArena,
+                "off" => Self::Off,
+                "unreachable" => Self::Unreachable,
+                "training" => Self::Training,
+                "cycle" => Self::Cycle,
+                _ => return Err(AppError::core_args("core.error.unknownDemoScene", &[name])),
+            }
+        };
+        Ok(scene)
+    }
+}
+
+/// Ile czekać na potwierdzenie zatrzymania cyklu: zwykle dochodzi od razu; limit jest na
+/// wypadek właśnie kończącego się wątku cyklu (testy grają skończoną liczbę meczów).
+const HOLD_PATIENCE: Duration = Duration::from_millis(100);
+
+/// Czekanie na żądanie sceny (flaga `hold`) — do użycia w `select` obok snu cyklu.
+async fn wait_for_hold(receive: &mut watch::Receiver<bool>) {
+    while !*receive.borrow_and_update() {
+        if receive.changed().await.is_err() {
+            // Nadawca ginie razem z demem: koniec dema kończy i ten wątek.
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// Czekanie na koniec trzymania (`cycle`).
+async fn wait_for_release(receive: &mut watch::Receiver<bool>) {
+    while *receive.borrow_and_update() {
+        if receive.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// Tyknięcie scenariusza albo ustąpienie scenie: scena przerywa sen od razu (bez aktywnego
+/// oczekiwania i bez dzielenia snu), potwierdza zatrzymanie flagą `parked` i czeka na `cycle`.
+/// Zwraca `true`, gdy cykl ma zacząć się od nowa.
+async fn tick(demo: &Demo, hold: &mut watch::Receiver<bool>, base: Duration, ticks: u32) -> bool {
+    tokio::select! {
+        _ = tokio::time::sleep(base * ticks) => false,
+        _ = wait_for_hold(hold) => {
+            demo.parked.send_replace(true);
+            wait_for_release(hold).await;
+            demo.parked.send_replace(false);
+            true
+        }
+    }
+}
+
+/// Plan meczu sceny: stałe ziarno — scena wygląda jednakowo przy każdym użyciu (do porównania
+/// zrzutów), a indeks robi z identyfikatorów gry różne sceny.
+fn scene_plan(seed: u64, index: usize) -> GamePlan {
+    plan_game(&mut Rng::new(seed), index)
+}
+
+/// Plan meczu Areny dla sceny — jak [`scene_plan`].
+fn scene_arena_plan(seed: u64, index: usize) -> GamePlan {
+    plan_arena_game(&mut Rng::new(seed), index)
+}
+
+/// Scena trybu demo po nazwie dla działającego programu: uchwyt dema bierze z jego uruchomienia;
+/// bez niego (poza trybem demo) błąd jak dla innych poleceń demo.
+pub async fn run_scene(name: &str, input: Option<&UnboundedSender<Input>>) -> AppResult<()> {
+    scene_for(ACTIVE.get(), name, input).await
+}
+
+/// Jak [`run_scene`], ale uchwyt dema podany jawnie — testy podają `None` albo własne demo.
+async fn scene_for(
+    active: Option<&Arc<Demo>>,
+    name: &str,
+    input: Option<&UnboundedSender<Input>>,
+) -> AppResult<()> {
+    let demo = active.ok_or_else(|| AppError::core_invalid("core.error.demoNotLaunched"))?;
+    demo.scene(name, input).await
 }
 
 /// Odgrywa `games` meczów (0 = bez końca) w tempie `base` (jeden „tyk” scenariusza).
 /// `input` to kanał wejść automatu — scenariusz zgłasza przez niego błąd zapisu.
+/// Każde tyknięcie może ustąpić scenie ([`Demo::scene`]): wtedy cykl przestaje prowadzić stan,
+/// a po `cycle` zaczyna się od nowa.
 pub async fn play(
     demo: Arc<Demo>,
     base: Duration,
@@ -894,14 +1195,17 @@ pub async fn play(
     input: Option<UnboundedSender<Input>>,
 ) {
     let mut rng = Rng::new(seed);
-    let pause = |ticks: u64| tokio::time::sleep(base * ticks as u32);
+    let mut hold = demo.hold_receiver();
 
-    demo.set_unreachable(false);
-    demo.set_running(true);
-    demo.set_phase("Lobby");
     let mut index = 0;
-    while games == 0 || index < games {
+    'cycle: while games == 0 || index < games {
         index += 1;
+        // Czysty start rundy (także po powrocie ze sceny przez `cycle`): klient działa, bez
+        // lobby, spoczynek w lobby — jak na starcie dema.
+        demo.set_unreachable(false);
+        demo.set_running(true);
+        demo.set_no_lobby();
+        demo.set_phase("Lobby");
         // Po uniku trasa ekranów stanu [zgłoszenie 6, pkt 18]: klient wyłączony, klient
         // niedostępny, znów połączenie, błąd zapisu. Każdy stan trwa dłużej niż tyk supervisora,
         // bo ten zauważa klienta dopiero przy swoim tyknięciu.
@@ -910,135 +1214,217 @@ pub async fn play(
         let dodged = plan_game(&mut rng, 5000 + index);
         demo.start_game(&dodged);
         for seat in 0..3 {
-            pause(1).await;
+            if tick(&demo, &mut hold, base, 1).await {
+                continue 'cycle;
+            }
             demo.pick(&dodged, seat);
         }
-        pause(4).await;
+        if tick(&demo, &mut hold, base, 4).await {
+            continue 'cycle;
+        }
         demo.set_phase("Lobby");
-        pause(8).await;
+        if tick(&demo, &mut hold, base, 8).await {
+            continue 'cycle;
+        }
         demo.set_running(false);
-        pause(10).await;
+        if tick(&demo, &mut hold, base, 10).await {
+            continue 'cycle;
+        }
         demo.set_running(true);
         demo.set_unreachable(true);
-        pause(10).await;
+        if tick(&demo, &mut hold, base, 10).await {
+            continue 'cycle;
+        }
         demo.set_unreachable(false);
-        pause(6).await;
+        if tick(&demo, &mut hold, base, 6).await {
+            continue 'cycle;
+        }
 
-        // Lobby przed grą [spec 2026-12-25]: użytkownik z dwoma osobami, po chwili dołącza
-        // trzecia; potem szukanie gry i sprawdzenie gotowości — lobby z rozmyciem i napisem
-        // „Czekam w kolejce”. W wyborze postaci lobby już nie ma. Błąd zapisu przychodzi po
-        // lobby, w sprawdzeniu gotowości: od zgłoszenia 12 nie zasłania lobby — widać rząd kart
-        // z rozmyciem i znacznik błędu w linii tytułowej, a znika on przy następnym udanym
-        // zapisie (tutaj — szkieletu meczu).
+        // Lobby przed grą [spec 2026-12-25, zgłoszenie 16 pkt 2]: użytkownik z dwoma osobami, po
+        // chwili dołącza trzecia, a potem czwarta — lobby pełne, pięć osób. Dalej szukanie gry
+        // i sprawdzenie gotowości — lobby z rozmyciem i napisem „Czekam w kolejce”. W wyborze
+        // postaci lobby już nie ma. Błąd zapisu przychodzi po lobby, w sprawdzeniu gotowości:
+        // od zgłoszenia 12 nie zasłania lobby — widać rząd kart z rozmyciem i znacznik błędu
+        // w linii tytułowej, a znika on przy następnym udanym zapisie (tutaj — szkieletu meczu).
         demo.set_phase("Lobby");
         demo.set_lobby(&[1, 101, 102]);
-        pause(8).await;
+        if tick(&demo, &mut hold, base, 8).await {
+            continue 'cycle;
+        }
         demo.set_lobby(&[1, 101, 102, 103]);
-        pause(6).await;
+        if tick(&demo, &mut hold, base, 6).await {
+            continue 'cycle;
+        }
+        demo.set_lobby(&[1, 101, 102, 103, 104]);
+        if tick(&demo, &mut hold, base, 6).await {
+            continue 'cycle;
+        }
         demo.set_phase("Matchmaking");
-        pause(8).await;
+        if tick(&demo, &mut hold, base, 8).await {
+            continue 'cycle;
+        }
         demo.set_phase("ReadyCheck");
-        pause(3).await;
+        if tick(&demo, &mut hold, base, 3).await {
+            continue 'cycle;
+        }
         if let Some(input) = &input {
             let failure = AppError::core_args("core.error.db", &["database is locked"]);
             let _ = input.send(Input::Problem(failure.to_string()));
         }
-        pause(8).await;
+        if tick(&demo, &mut hold, base, 8).await {
+            continue 'cycle;
+        }
 
         let plan = plan_game(&mut rng, 1000 + index);
         demo.set_no_lobby();
 
         demo.start_game(&plan);
         for seat in 0..plan.seats.len() {
-            pause(1).await;
+            if tick(&demo, &mut hold, base, 1).await {
+                continue 'cycle;
+            }
             demo.pick(&plan, seat);
         }
-        pause(3).await;
+        if tick(&demo, &mut hold, base, 3).await {
+            continue 'cycle;
+        }
 
         demo.set_phase("GameStart");
-        pause(1).await;
+        if tick(&demo, &mut hold, base, 1).await {
+            continue 'cycle;
+        }
         demo.set_phase("InProgress");
-        pause(6).await;
+        if tick(&demo, &mut hold, base, 6).await {
+            continue 'cycle;
+        }
 
         // Klient znika w trakcie meczu [zgłoszenie 9, pkt 15]: gdy go nie ma od dwóch tyknięć,
         // karty ustępują ekranowi „Klient League nie jest uruchomiony”, a gdy wraca w tej samej
         // grze — wracają. Program zauważa brak klienta najpóźniej po swoim tyknięciu (5 s) i czeka
         // jeszcze 10 s, więc klient musi być nieobecny dłużej, żeby ekran było widać.
         demo.set_running(false);
-        pause(22).await;
+        if tick(&demo, &mut hold, base, 22).await {
+            continue 'cycle;
+        }
         demo.set_running(true);
-        pause(6).await;
+        if tick(&demo, &mut hold, base, 6).await {
+            continue 'cycle;
+        }
 
         demo.set_phase("WaitingForStats");
-        pause(2).await;
+        if tick(&demo, &mut hold, base, 2).await {
+            continue 'cycle;
+        }
         demo.set_phase("EndOfGame");
-        pause(4).await;
+        if tick(&demo, &mut hold, base, 4).await {
+            continue 'cycle;
+        }
         demo.publish_full_match(&plan);
 
         // „Koniec gry” zostaje do wejścia użytkownika do kolejki [D20, zgłoszenie 9, pkt 9]: wtedy
         // znika. Po meczu klient najpierw wraca do lobby z drugą osobą (ekran „Koniec gry” zostaje,
         // bo lobby go nie kończy), a potem szuka gry.
-        pause(16).await;
+        if tick(&demo, &mut hold, base, 16).await {
+            continue 'cycle;
+        }
         demo.set_phase("Lobby");
         demo.set_lobby(&[1, 104]);
-        pause(6).await;
+        if tick(&demo, &mut hold, base, 6).await {
+            continue 'cycle;
+        }
         demo.set_phase("Matchmaking");
-        pause(6).await;
+        if tick(&demo, &mut hold, base, 6).await {
+            continue 'cycle;
+        }
         demo.set_phase("Lobby");
-        pause(2).await;
+        if tick(&demo, &mut hold, base, 2).await {
+            continue 'cycle;
+        }
         demo.set_no_lobby();
 
         // Narzędzie treningowe poza zakresem [D17, zgłoszenie 9, pkt 2]: ekran „Teraz” mówi, że go
         // nie zapisuje, zamiast czekać na grę.
         demo.start_training();
-        pause(5).await;
+        if tick(&demo, &mut hold, base, 5).await {
+            continue 'cycle;
+        }
         demo.set_phase("InProgress");
-        pause(4).await;
+        if tick(&demo, &mut hold, base, 4).await {
+            continue 'cycle;
+        }
         demo.set_phase("Lobby");
-        pause(3).await;
+        if tick(&demo, &mut hold, base, 3).await {
+            continue 'cycle;
+        }
 
         // Koniec meczu, którego program nie widział [zgłoszenie 9, pkt 13]: klient znika na czas
         // całej gry (restart, awaria) i wraca dopiero na ekranie po meczu. Program czyta wtedy
         // fazę i sesję — mecz, który nigdy nie był bieżący, dostaje ekran „Koniec gry” ze statystykami.
         demo.set_running(false);
-        pause(3).await;
+        if tick(&demo, &mut hold, base, 3).await {
+            continue 'cycle;
+        }
         let unseen = plan_game(&mut rng, 2000 + index);
         demo.start_game(&unseen);
-        pause(2).await;
+        if tick(&demo, &mut hold, base, 2).await {
+            continue 'cycle;
+        }
         demo.set_phase("InProgress");
-        pause(3).await;
+        if tick(&demo, &mut hold, base, 3).await {
+            continue 'cycle;
+        }
         demo.set_phase("EndOfGame");
         demo.publish_full_match(&unseen);
         demo.set_running(true);
         // Ten „Koniec gry” zostaje sam dłużej niż 30 s bezczynności [zgłoszenie 9, pkt 8]:
         // statystyki przychodzą po ok. 5 s i od nich liczy się zegar, więc ekran sam ustępuje
         // „Teraz” po ok. 35–40 s. Kliknięcie pola notatki albo wpisywanie go podtrzymuje.
-        pause(44).await;
+        if tick(&demo, &mut hold, base, 44).await {
+            continue 'cycle;
+        }
         demo.set_phase("Lobby");
-        pause(4).await;
+        if tick(&demo, &mut hold, base, 4).await {
+            continue 'cycle;
+        }
 
-        // Mecz Areny [zgłoszenie 12, pkt 8]: w trakcie meczu klient nie dzieli graczy na drużyny,
-        // więc „Teraz” pokazuje wszystkich w dwóch kolumnach po kolei; po meczu partner z pary
-        // jest wśród sojuszników na „Koniec gry”.
+        // Mecz Areny [zgłoszenie 12, pkt 8, korekta 2026-12-26]: w trakcie meczu klient nie dzieli
+        // graczy na drużyny, więc „Teraz” pokazuje wszystkie osiemnaście kart w dwóch kolumnach po
+        // kolei; po meczu obie osoby z trii użytkownika są wśród sojuszników na „Koniec gry”.
         let arena = plan_arena_game(&mut rng, 3000 + index);
         demo.start_game(&arena);
         for seat in 0..arena.seats.len() {
-            pause(1).await;
+            if tick(&demo, &mut hold, base, 1).await {
+                continue 'cycle;
+            }
             demo.pick(&arena, seat);
         }
-        pause(4).await;
+        if tick(&demo, &mut hold, base, 4).await {
+            continue 'cycle;
+        }
         demo.set_phase("GameStart");
-        pause(1).await;
+        if tick(&demo, &mut hold, base, 1).await {
+            continue 'cycle;
+        }
         demo.set_phase("InProgress");
-        pause(8).await;
+        if tick(&demo, &mut hold, base, 8).await {
+            continue 'cycle;
+        }
         demo.set_phase("WaitingForStats");
-        pause(2).await;
+        if tick(&demo, &mut hold, base, 2).await {
+            continue 'cycle;
+        }
         demo.set_phase("EndOfGame");
-        pause(3).await;
+        if tick(&demo, &mut hold, base, 3).await {
+            continue 'cycle;
+        }
         demo.publish_full_match(&arena);
-        pause(12).await;
+        if tick(&demo, &mut hold, base, 12).await {
+            continue 'cycle;
+        }
         demo.set_phase("Lobby");
-        pause(3).await;
+        if tick(&demo, &mut hold, base, 3).await {
+            continue 'cycle;
+        }
     }
 }
 
@@ -1224,29 +1610,30 @@ mod tests {
         assert!(record.players.iter().any(|player| player.perks.is_some()));
     }
 
-    /// [zgłoszenie 12, pkt 8] Mecz Areny w demo wygląda jak u klienta: w sesji wszyscy gracze w jednej
-    /// liście i tryb `CHERRY` (ekran „Teraz” ułoży ich w dwóch kolumnach po kolei), w pełnym meczu
-    /// pary łączy `playerSubteamId`, a `teamId` i `teams` są jak w próbce Areny — po meczu partner
-    /// z pary użytkownika jest sojusznikiem.
+    /// [zgłoszenie 12, pkt 8, korekta 2026-12-26] Mecz Areny w demo wygląda jak u klienta: Arena to
+    /// trzy osoby w sześciu drużynach — w sesji wszyscy gracze (osiemnastu) w jednej liście i tryb
+    /// `CHERRY` (ekran „Teraz” ułoży ich w dwóch kolumnach po kolei), w pełnym meczu trię łączy
+    /// `playerSubteamId`, a `teamId` i `teams` są jak w próbce Areny — po meczu obie osoby z trii
+    /// użytkownika są sojusznikami z wynikiem swojej drużyny.
     #[test]
     fn an_arena_game_looks_like_the_client() {
-        use std::collections::HashMap;
+        use std::collections::{HashMap, HashSet};
 
         let mut rng = Rng::new(11);
         let plan = plan_arena_game(&mut rng, 3001);
 
-        assert_eq!(plan.seats.len(), 8);
-        let session = plan.session(8);
+        assert_eq!(plan.seats.len(), 18);
+        let session = plan.session(18);
         assert!(crate::matches::is_arena(&session));
         assert_eq!(session.game_data.game_mode, "CHERRY");
         assert_eq!(session.game_data.queue.id, 1700);
-        assert_eq!(session.game_data.team_one.len(), 8);
+        assert_eq!(session.game_data.team_one.len(), 18);
         assert!(session.game_data.team_two.is_empty());
         assert_eq!(session.game_data.team_one[0].puuid, OWNER.puuid());
         let mut record =
             skeleton_from_session(&session, &owner(), &HashMap::new()).expect("mecz do zapisu");
         assert_eq!(record.queue_id, 1700);
-        // W trakcie meczu klient nie zna par: sam użytkownik wśród sojuszników.
+        // W trakcie meczu klient nie zna trii: sam użytkownik wśród sojuszników.
         assert_eq!(
             record
                 .players
@@ -1257,11 +1644,28 @@ mod tests {
         );
 
         let full = plan.full_match(1_000);
-        assert_eq!(full.participants.len(), 8);
+        assert_eq!(full.participants.len(), 18);
         let subteam = |index: usize| full.participants[index].stats["playerSubteamId"].as_i64();
+        // Trio użytkownika: trzy gracze o tym samym `playerSubteamId` na początku listy.
         assert_eq!(subteam(0), Some(1));
-        assert_eq!(subteam(1), Some(1), "partner z pary użytkownika");
-        assert!(subteam(2).is_some_and(|id| id > 1));
+        assert_eq!(subteam(1), Some(1), "osoba z trii użytkownika");
+        assert_eq!(subteam(2), Some(1), "osoba z trii użytkownika");
+        assert!(subteam(3).is_some_and(|id| id > 1));
+        // Sześć trii, po trzy osoby w każdej — gracz należy do jednej trii.
+        let subteams: HashSet<i64> = full
+            .participants
+            .iter()
+            .map(|participant| participant.stats["playerSubteamId"].as_i64().unwrap())
+            .collect();
+        assert_eq!(subteams.len(), 6);
+        for trio in 1..=6_i64 {
+            let members = full
+                .participants
+                .iter()
+                .filter(|participant| participant.stats["playerSubteamId"].as_i64() == Some(trio))
+                .count();
+            assert_eq!(members, 3, "tria {trio}");
+        }
         for (index, participant) in full.participants.iter().enumerate() {
             let won = participant.stats["win"].as_bool().expect("wynik");
             assert_eq!(won, participant.team_id == 100, "uczestnik {index}");
@@ -1275,13 +1679,21 @@ mod tests {
             places,
             vec![(100, "Win".to_string()), (0, "Fail".to_string())]
         );
-        // Zwycięstwo użytkownika zgadza się z planem meczu.
+        // Zwycięstwo użytkownika zgadza się z planem meczu — i cała jego tria dzieli wynik.
         assert_eq!(
             full.participants[0].stats["win"].as_bool(),
             Some(plan.owner_win)
         );
+        assert_eq!(
+            full.participants[1].stats["win"].as_bool(),
+            Some(plan.owner_win)
+        );
+        assert_eq!(
+            full.participants[2].stats["win"].as_bool(),
+            Some(plan.owner_win)
+        );
 
-        // Po meczu: partner z pary jest sojusznikiem użytkownika, pozostali — przeciwnikami.
+        // Po meczu: obie osoby z trii są sojusznikami użytkownika, pozostali — przeciwnikami.
         merge_full_match(&mut record, &full).unwrap();
         assert_eq!(
             record
@@ -1289,7 +1701,7 @@ mod tests {
                 .iter()
                 .filter(|player| record.is_ally(player))
                 .count(),
-            2
+            3
         );
         assert_eq!(record.owner_win, Some(plan.owner_win));
     }
@@ -1579,5 +1991,387 @@ mod tests {
     #[test]
     fn demo_data_lives_in_its_own_folder() {
         assert!(data_dir(Path::new("C:/dq")).ends_with("dane-demo"));
+    }
+}
+
+#[cfg(test)]
+mod scene_tests {
+    use super::*;
+    use crate::matches::outside_of;
+    use crate::texts::Lang;
+
+    /// Krótki tyk scenariusza w testach — cykl biegnie szybko, żeby wyłapać brak trzymania stanu.
+    const TEST_BASE: Duration = Duration::from_millis(5);
+
+    fn fresh() -> (Arc<Demo>, DemoSource) {
+        let demo = Demo::new();
+        let source = demo.source();
+        (demo, source)
+    }
+
+    /// Czeka, aż warunek się spełni, z limitem czasu — dowód, że nic się nie zawiesiło.
+    async fn until<F, Fut>(deadline_ms: u64, mut condition: F)
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = bool>,
+    {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(deadline_ms);
+        while !condition().await {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "warunek nie zdążył się spełnić"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[test]
+    fn scene_names_are_exactly_the_stable_list() {
+        assert_eq!(
+            SCENE_NAMES,
+            [
+                "lobby1",
+                "lobby2",
+                "lobby3",
+                "lobby4",
+                "lobby5",
+                "lobby-queued",
+                "lobby-failed",
+                "champselect",
+                "game5",
+                "game-arena",
+                "post5",
+                "post-arena",
+                "off",
+                "unreachable",
+                "training",
+                "cycle",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn lobby_scenes_hold_one_to_five_people() {
+        for count in 1..=5_usize {
+            let (demo, source) = fresh();
+
+            demo.scene(&format!("lobby{count}"), None).await.unwrap();
+
+            assert_eq!(source.phase().await.unwrap(), "Lobby", "lobby{count}");
+            let lobby = source.lobby().await.unwrap();
+            assert_eq!(lobby.members.len(), count, "lobby{count}");
+            assert_eq!(lobby.members[0].puuid, OWNER.puuid(), "lobby{count}");
+            for (member, player) in lobby.members[1..].iter().zip(pool()) {
+                assert_eq!(member.puuid, player.puuid(), "lobby{count}");
+            }
+            // Lobby bez gry: sesji nie ma, a klient odpowiada.
+            assert!(
+                matches!(
+                    source.session().await,
+                    Err(AppError::Lcu(LcuError::NotFound))
+                ),
+                "lobby{count}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn lobby_queued_holds_the_waiting_in_queue_state() {
+        let (demo, source) = fresh();
+
+        demo.scene("lobby-queued", None).await.unwrap();
+
+        assert_eq!(source.phase().await.unwrap(), "Matchmaking");
+        assert_eq!(source.lobby().await.unwrap().members.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn lobby_failed_holds_the_failed_save_state() {
+        let (demo, source) = fresh();
+        let (sender, mut received) = tokio::sync::mpsc::unbounded_channel::<Input>();
+
+        demo.scene("lobby-failed", Some(&sender)).await.unwrap();
+
+        // Ten sam mechanizm co w cyklu: problem idzie wejściem automatu, lobby zostaje widoczne.
+        let sent = tokio::time::timeout(Duration::from_secs(1), received.recv()).await;
+        assert!(
+            matches!(&sent, Ok(Some(Input::Problem(text))) if text.contains("database is locked")),
+            "{sent:?}"
+        );
+        assert_eq!(source.phase().await.unwrap(), "ReadyCheck");
+        assert_eq!(source.lobby().await.unwrap().members.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn champselect_holds_a_pick_with_some_champions_taken() {
+        let (demo, source) = fresh();
+
+        demo.scene("champselect", None).await.unwrap();
+
+        assert_eq!(source.phase().await.unwrap(), "ChampSelect");
+        let session = source.session().await.unwrap();
+        let everyone: Vec<_> = session
+            .game_data
+            .team_one
+            .iter()
+            .chain(&session.game_data.team_two)
+            .collect();
+        assert_eq!(everyone.len(), 10);
+        let picked = everyone
+            .iter()
+            .filter(|member| member.champion_id != 0)
+            .count();
+        assert!(picked > 0 && picked < everyone.len(), "wybrano: {picked}");
+        // Trwa wybór, nie unik: meczu w historii jeszcze nie ma.
+        assert!(matches!(
+            source.full_match(session.game_data.game_id).await,
+            Err(AppError::Lcu(LcuError::NotFound))
+        ));
+        // Lobby w wyborze postaci już nie ma.
+        assert!(matches!(
+            source.lobby().await,
+            Err(AppError::Lcu(LcuError::NotFound))
+        ));
+    }
+
+    #[tokio::test]
+    async fn game5_holds_a_five_on_five_game() {
+        let (demo, source) = fresh();
+
+        demo.scene("game5", None).await.unwrap();
+
+        assert_eq!(source.phase().await.unwrap(), "InProgress");
+        let session = source.session().await.unwrap();
+        assert!(!crate::matches::is_arena(&session));
+        assert_eq!(session.game_data.team_one.len(), 5);
+        assert_eq!(session.game_data.team_two.len(), 5);
+        let everyone: Vec<_> = session
+            .game_data
+            .team_one
+            .iter()
+            .chain(&session.game_data.team_two)
+            .collect();
+        assert!(everyone.iter().all(|member| member.champion_id != 0));
+        // Gra w toku: statystyk jeszcze nie ma.
+        assert!(matches!(
+            source.full_match(session.game_data.game_id).await,
+            Err(AppError::Lcu(LcuError::NotFound))
+        ));
+    }
+
+    #[tokio::test]
+    async fn game_arena_holds_an_eighteen_seat_arena_game() {
+        let (demo, source) = fresh();
+
+        demo.scene("game-arena", None).await.unwrap();
+
+        assert_eq!(source.phase().await.unwrap(), "InProgress");
+        let session = source.session().await.unwrap();
+        assert!(crate::matches::is_arena(&session));
+        assert_eq!(session.game_data.queue.id, 1700);
+        assert_eq!(session.game_data.game_mode, "CHERRY");
+        // Korekta 2026-12-26: Arena to trzy osoby w sześciu drużynach — osiemnaście miejsc.
+        assert_eq!(session.game_data.team_one.len(), 18);
+        assert!(session.game_data.team_two.is_empty());
+    }
+
+    #[tokio::test]
+    async fn post5_holds_end_of_game_with_full_stats() {
+        let (demo, source) = fresh();
+
+        demo.scene("post5", None).await.unwrap();
+
+        assert_eq!(source.phase().await.unwrap(), "EndOfGame");
+        let session = source.session().await.unwrap();
+        assert!(!crate::matches::is_arena(&session));
+        let full = source.full_match(session.game_data.game_id).await.unwrap();
+        assert_eq!(full.participants.len(), 10);
+        assert!(full.participants.iter().all(|p| p.stats["kills"].is_i64()));
+    }
+
+    #[tokio::test]
+    async fn post_arena_holds_end_of_game_with_the_owner_trio() {
+        let (demo, source) = fresh();
+
+        demo.scene("post-arena", None).await.unwrap();
+
+        assert_eq!(source.phase().await.unwrap(), "EndOfGame");
+        let session = source.session().await.unwrap();
+        assert!(crate::matches::is_arena(&session));
+        let full = source.full_match(session.game_data.game_id).await.unwrap();
+        assert_eq!(full.participants.len(), 18);
+        // Trio użytkownika: obie osoby ze swojej trii mają ten sam `playerSubteamId`.
+        assert_eq!(full.participants[0].stats["playerSubteamId"], 1);
+        assert_eq!(full.participants[1].stats["playerSubteamId"], 1);
+        assert_eq!(full.participants[2].stats["playerSubteamId"], 1);
+    }
+
+    #[tokio::test]
+    async fn off_holds_a_switched_off_client() {
+        let (demo, source) = fresh();
+
+        demo.scene("off", None).await.unwrap();
+
+        assert!(!demo.running_flag().load(Ordering::Relaxed));
+        for answer in [
+            source.phase().await.map(|_| ()),
+            source.session().await.map(|_| ()),
+            source.lobby().await.map(|_| ()),
+        ] {
+            assert!(
+                matches!(answer, Err(AppError::Lcu(LcuError::Transport(_)))),
+                "{answer:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unreachable_holds_an_unreachable_client() {
+        let (demo, source) = fresh();
+
+        demo.scene("unreachable", None).await.unwrap();
+
+        // Klient działa (flaga na true), ale nie odpowiada — jak klient, który się zawiesił.
+        assert!(demo.running_flag().load(Ordering::Relaxed));
+        assert!(matches!(
+            source.phase().await,
+            Err(AppError::Lcu(LcuError::Transport(_)))
+        ));
+    }
+
+    #[tokio::test]
+    async fn training_holds_a_match_the_core_leaves_out_of_scope() {
+        let (demo, source) = fresh();
+
+        demo.scene("training", None).await.unwrap();
+
+        let session = source.session().await.unwrap();
+        // Kolejka 4000 z trybem `PRACTICETOOL` — ta sama kwalifikacja treningu co w rdzeniu.
+        assert_eq!(session.game_data.queue.id, 4000);
+        assert_eq!(session.game_data.game_mode, "PRACTICETOOL");
+        assert_eq!(
+            outside_of(&session),
+            Some(crate::matches::Outside::Training)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_scene_name_is_an_error_in_both_languages() {
+        let (demo, _) = fresh();
+
+        for name in ["nope", "lobby6", "lobby0", "GAME5", ""] {
+            let error = demo.scene(name, None).await.unwrap_err();
+            assert_eq!(
+                error.user_message(Lang::Pl),
+                format!("nieznana scena dema: {name}"),
+                "{name}"
+            );
+            assert_eq!(
+                error.user_message(Lang::En),
+                format!("unknown demo scene: {name}"),
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn scenes_without_the_demo_launched_report_it_like_other_demo_commands() {
+        let error = scene_for(None, "game5", None).await.unwrap_err();
+
+        // Ten sam błąd co źródło demo poza uruchomionym demem (kategoria „Nieprawidłowe dane”).
+        assert_eq!(
+            error.user_message(Lang::Pl),
+            "Nieprawidłowe dane: tryb demo nie został uruchomiony"
+        );
+        assert_eq!(
+            error.user_message(Lang::En),
+            "Invalid data: demo mode was not launched"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_scene_holds_the_source_still_while_the_cycle_stands_down() {
+        let (demo, source) = fresh();
+        let player = demo.clone();
+        tokio::spawn(async move {
+            play(player, TEST_BASE, 0, 42, None).await;
+        });
+        // Cykl zdąży ruszyć (pierwszy unik w wyborze postaci), zanim scena go zatrzyma.
+        until(2_000, || async {
+            matches!(source.phase().await.as_deref(), Ok("ChampSelect"))
+        })
+        .await;
+
+        demo.scene("game5", None).await.unwrap();
+
+        // Trzymanie: stan sceny zostaje bez zmian, choć cykl dalej „tyka”.
+        let held = source.session().await.unwrap();
+        for _ in 0..30 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let session = source.session().await.unwrap();
+            assert_eq!(session.game_data.game_id, held.game_data.game_id);
+            assert_eq!(source.phase().await.unwrap(), "InProgress");
+        }
+    }
+
+    #[tokio::test]
+    async fn cycle_resumes_the_ordinary_cycle_from_the_beginning() {
+        let (demo, source) = fresh();
+        let player = demo.clone();
+        tokio::spawn(async move {
+            play(player, TEST_BASE, 0, 42, None).await;
+        });
+        // Cykl zdąży ruszyć (pierwszy unik w wyborze postaci), zanim scena go zatrzyma.
+        until(2_000, || async {
+            matches!(source.phase().await.as_deref(), Ok("ChampSelect"))
+        })
+        .await;
+
+        demo.scene("off", None).await.unwrap();
+        // Klient wyłączony trzyma: brak odpowiedzi także po chwili.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(matches!(
+            source.phase().await,
+            Err(AppError::Lcu(LcuError::Transport(_)))
+        ));
+
+        demo.scene("cycle", None).await.unwrap();
+        // Cykl wraca do początku: klient znów odpowiada i faza wraca do zwykłego przebiegu.
+        until(2_000, || async {
+            matches!(
+                source.phase().await.as_deref(),
+                Ok("Lobby") | Ok("ChampSelect")
+            )
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn every_scene_in_a_row_completes_without_a_deadlock() {
+        let (demo, source) = fresh();
+        let (sender, _received) = tokio::sync::mpsc::unbounded_channel::<Input>();
+        let player = demo.clone();
+        tokio::spawn(async move {
+            play(player, TEST_BASE, 0, 42, None).await;
+        });
+        // Cykl zdąży ruszyć (pierwszy unik w wyborze postaci), zanim sceny zaczną go zatrzymywać.
+        until(2_000, || async {
+            matches!(source.phase().await.as_deref(), Ok("ChampSelect"))
+        })
+        .await;
+
+        // Cała lista po kolei, niech żadna nie zablokuje reszty; na koniec zwykły cykl wraca.
+        let whole = tokio::time::timeout(Duration::from_secs(10), async {
+            for name in SCENE_NAMES {
+                demo.scene(name, Some(&sender))
+                    .await
+                    .unwrap_or_else(|error| panic!("scena {name}: {error}"));
+            }
+        })
+        .await;
+        assert!(whole.is_ok(), "sceny bez zakleszczenia");
+
+        demo.scene("cycle", None).await.unwrap();
+        until(2_000, || async { source.phase().await.is_ok() }).await;
     }
 }

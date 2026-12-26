@@ -57,6 +57,19 @@ fn unattended(demo: bool, args: impl IntoIterator<Item = String>) -> bool {
         .any(|argument| argument == "--demo-unattended")
 }
 
+/// Scena trybu demo z argumentu `--demo-scene=<nazwa>`: stan źródła demo ustawiany tuż po
+/// starcie dema i trzymany zamiast zwykłego cyklu. Jak port debugowania działa tylko w trybie
+/// demo; pusta nazwa nie liczy się jako scena, a nieznana — to dopiero sprawa polecenia sceny
+/// (przy starcie trafia do dziennika i cykl biegnie dalej).
+fn demo_scene_arg(demo: bool, args: impl IntoIterator<Item = String>) -> Option<String> {
+    if !demo {
+        return None;
+    }
+    args.into_iter()
+        .find_map(|argument| argument.strip_prefix("--demo-scene=").map(str::to_string))
+        .filter(|name| !name.is_empty())
+}
+
 /// Flaga przeglądarki wyłączająca uznanawanie zasłoniętych okien za niewidoczne.
 const OCCLUSION_FEATURE: &str = "CalculateNativeWinOcclusion";
 
@@ -265,11 +278,25 @@ pub fn run() {
                     wake.clone(),
                 );
                 // Scenariusz startuje po supervisorze: zgłasza mu błąd zapisu przez jego wejście.
-                let player = scenario;
+                let player = scenario.clone();
                 let script_input = input.0.clone();
                 tauri::async_runtime::spawn(async move {
                     demo::play(player, Duration::from_secs(1), 0, 7, Some(script_input)).await;
                 });
+                // Scena startowa `--demo-scene=<nazwa>`: cykl od razu ustępuje scenie, a
+                // nieznana nazwa to tylko wpis w dzienniku — start biegnie dalej ze zwykłym
+                // cyklem.
+                if let Some(name) = demo_scene_arg(demo, std::env::args()) {
+                    let scene_input = input.0.clone();
+                    tauri::async_runtime::spawn(async move {
+                        match demo::run_scene(&name, Some(&scene_input)).await {
+                            Ok(()) => journal::log("demo", format!("scene={name}")),
+                            Err(error) => {
+                                journal::log("demo", format!("scene={name} kind={}", error.kind()))
+                            }
+                        }
+                    });
+                }
                 input
             } else {
                 start::<LiveSource>(
@@ -361,6 +388,7 @@ pub fn run() {
             commands::delete_all_data,
             commands::export_zip,
             commands::import_zip,
+            commands::demo_scene,
             commands::check_update,
             commands::pending_update,
             commands::install_update,
@@ -416,7 +444,8 @@ fn start<S: Source>(
 #[cfg(test)]
 mod tests {
     use super::{
-        debug_port, no_activate_style, unattended, unattended_browser_args, unattended_position,
+        debug_port, demo_scene_arg, no_activate_style, unattended, unattended_browser_args,
+        unattended_position,
     };
 
     fn args(values: &[&str]) -> Vec<String> {
@@ -454,6 +483,36 @@ mod tests {
         assert!(!unattended(true, args(&["--demo"])));
         // Poza trybem demo argument nic nie robi.
         assert!(!unattended(false, args(&["--demo", "--demo-unattended"])));
+    }
+
+    #[test]
+    fn demo_scene_arg_comes_only_from_a_sound_demo_argument() {
+        let argument = args(&["--demo", "--demo-scene=game5"]);
+        assert_eq!(
+            demo_scene_arg(true, argument.clone()),
+            Some("game5".to_string())
+        );
+        // Poza trybem demo argument nic nie robi.
+        assert_eq!(demo_scene_arg(false, argument), None);
+        assert_eq!(demo_scene_arg(true, args(&["--demo"])), None);
+        // Pusta nazwa nie liczy się jako scena.
+        assert_eq!(
+            demo_scene_arg(true, args(&["--demo", "--demo-scene="])),
+            None
+        );
+        // Pierwsza podana nazwa wygrywa.
+        assert_eq!(
+            demo_scene_arg(
+                true,
+                args(&["--demo", "--demo-scene=off", "--demo-scene=game5"])
+            ),
+            Some("off".to_string())
+        );
+        // Podobny argument z innym prefiksem nic nie robi.
+        assert_eq!(
+            demo_scene_arg(true, args(&["--demo", "--demo-scenes=game5"])),
+            None
+        );
     }
 
     #[test]
