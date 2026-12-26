@@ -19,8 +19,8 @@ use crate::error::{AppError, AppResult, LcuError};
 use crate::journal;
 use crate::lcu::finder::Credentials;
 use crate::lcu::raw::{
-    ChampSelectPlayer, ChampSelectSession, CurrentSummoner, GameflowGameData, GameflowSession,
-    QueueInfo, Summoner, TeamPlayer,
+    ChampSelectPlayer, CurrentSummoner, GameflowGameData, GameflowSession, QueueInfo, Summoner,
+    TeamPlayer,
 };
 use crate::lcu::ws::{LcuEvent, ReconnectPolicy};
 use crate::matches::{Saved, skeleton_from_session};
@@ -1126,7 +1126,8 @@ impl<S: Source> Supervisor<S> {
         let synthetic = self.synthetic_game_id.load(Ordering::Relaxed);
         if synthetic != 0 && game_id != 0 && synthetic != game_id {
             self.synthetic_game_id.store(0, Ordering::Relaxed);
-            self.db
+            let _ = self
+                .db
                 .lock()
                 .and_then(|conn| delete_unfinished(&conn, synthetic));
         }

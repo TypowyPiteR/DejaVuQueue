@@ -2425,8 +2425,8 @@ async fn at_start_without_a_client_the_boot_state_is_still_sent() {
 async fn an_aram_pick_shows_the_team_from_the_champ_select_session() {
     // Zgłoszenie 19: w ARAMie sesja gameflow nie istnieje (404); skład bierze z sesji wyboru
     // postaci — sojusznicy z postaciami przydzielonymi od razu, przeciwnicy bez (do startu
-    // meczu), a baza bez nowego wiersza (syntetyczna sesja ma identyfikator 0).
-    let mut mock = MockLcu::start(Vec::new()).await;
+    // meczu); szkielet syntetyczny (ujemny identyfikator) znika przy realnym meczu.
+    let mock = MockLcu::start(Vec::new()).await;
     let champ_select = r#"{
         "localPlayerCellId": 3,
         "myTeam": [
