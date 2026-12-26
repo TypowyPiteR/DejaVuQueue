@@ -2482,3 +2482,62 @@ async fn an_aram_pick_shows_the_team_from_the_champ_select_session() {
     assert!(!has_match(&harness.db.lock().unwrap(), synthetic).unwrap());
     harness.task.abort();
 }
+
+#[tokio::test]
+async fn an_aram_dodge_then_repick_gets_a_fresh_synthetic_game() {
+    // Zgłoszenie 19 / recenzja: unik w wyborze ARAM i ponowny wybór — kolejny wybór pokazuje
+    // drużynę ze świeżym identyfikatorem, nie wpaść w gałąź „ten sam mecz” z pustymi efektami.
+    let mock = MockLcu::start(Vec::new()).await;
+    let champ_select = r#"{
+        "localPlayerCellId": 3,
+        "myTeam": [
+            {"cellId": 3, "summonerId": 1005, "championId": 42, "puuid": "obfuscated-me"},
+            {"cellId": 4, "summonerId": 1006, "championId": 91, "puuid": "obfuscated-ally"}
+        ],
+        "theirTeam": [
+            {"cellId": 0, "summonerId": 1007, "championId": 0, "puuid": "obfuscated-e1"},
+            {"cellId": 1, "summonerId": 1008, "championId": 0, "puuid": "obfuscated-e2"}
+        ]
+    }"#;
+    mock.set("/lol-champ-select/v1/session", champ_select).await;
+    let mut routes = name_routes();
+    routes.push((ME_PATH.to_string(), fixture("current-summoner.json")));
+    for (path, body) in routes {
+        mock.set(&path, body).await;
+    }
+    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
+
+    let first = harness
+        .events
+        .first("now", |now| {
+            now["enemies"].as_array().map(|enemies| enemies.len()) == Some(2)
+        })
+        .await;
+    let first_id = first["gameId"].as_i64().expect("id syntetyczny");
+    assert!(first_id < 0);
+
+    // Unik: klient wraca do lobby (sesja gameflow dalej nie istnieje — trasa nieustawiona).
+    harness.mock.set_phase("Lobby").await;
+    // Kolejny wybór: ta sama sesja wyboru postaci.
+    harness.mock.set_phase("ChampSelect").await;
+
+    let repick = harness
+        .events
+        .first("now", |now| {
+            now["gameId"].as_i64().unwrap_or(first_id) != first_id
+                && now["enemies"].as_array().map(|enemies| enemies.len()) == Some(2)
+        })
+        .await;
+    let repick_id = repick["gameId"].as_i64().expect("id ponownego wyboru");
+    assert!(
+        repick_id < 0 && repick_id != first_id,
+        "świeży identyfikator"
+    );
+    // Szkielet po uniku usunięty; nowy istnieje jako nieukończony.
+    assert!(!has_match(&harness.db.lock().unwrap(), first_id).unwrap());
+    let row = get_match(&harness.db.lock().unwrap(), repick_id)
+        .unwrap()
+        .expect("szkielet ponownego wyboru");
+    assert!(!row.stats_fetched);
+    harness.task.abort();
+}

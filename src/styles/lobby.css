@@ -140,7 +140,7 @@
    Pola rosną równo, więc karty rzędu są jednej wysokości. Karta „Ja” nie ma grup (nie ma danych
    wspólnych meczów), więc sama w lobby kurczyłaby się do portretu z nickiem — dostaje wysokość
    pełnej karty z danymi (pomiar 2026-12-26: 519 px; stała, bo wszystkie elementy karty mają
-   stałe rozmiary — przegladnij przy zmianie anatomii karty) [zgłoszenie 18]. */
+   stałe rozmiary — przejrzyj przy zmianie anatomii karty) [zgłoszenie 18]. */
 .app.now .pcard.tall {
   padding: 12px 12px 10px;
   min-height: 519px;

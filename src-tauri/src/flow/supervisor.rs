@@ -14,7 +14,9 @@ use tokio::task::JoinHandle;
 use tokio::time::{self, MissedTickBehavior};
 
 use crate::db::Db;
-use crate::db::matches::{delete_unfinished, get_match, has_match, upsert_skeleton};
+use crate::db::matches::{
+    delete_synthetic_skeletons, delete_unfinished, get_match, has_match, upsert_skeleton,
+};
 use crate::error::{AppError, AppResult, LcuError};
 use crate::journal;
 use crate::lcu::finder::Credentials;
@@ -385,6 +387,11 @@ impl<S: Source> Supervisor<S> {
         let mut receiver = std::mem::replace(&mut self.receiver, spare);
         drop(discarded);
         let mut live = Live::new(self.setup_done, self.wake_on_game.clone());
+        // Szkielety syntetyczne ARAM [zgłoszenie 19] mają ujemne identyfikatory: zamknięcie
+        // programu w trakcie wyboru zostawia nieukończony wiersz — na starcie znika.
+        if let Ok(conn) = self.db.lock() {
+            let _ = delete_synthetic_skeletons(&conn);
+        }
         let mut tick = time::interval(self.timing.tick);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         // Zgłoszenie 17: przy starcie bez klienta maszyna niczym się nie zmienia, więc bez
@@ -1026,8 +1033,13 @@ impl<S: Source> Supervisor<S> {
     async fn champ_select_session(&self, live: &mut Live<S>, lcu: &S) -> Option<GameflowSession> {
         let select = lcu.champ_select().await.ok()??;
         let queue_id = live.lobby_queue_id.unwrap_or(0);
-        let game_id = self.synthetic_game_id.load(Ordering::Relaxed);
-        let game_id = if game_id == 0 {
+        // Identyfikator jest świeży, gdy maszyna go nie pamięta jako bieżącego meczu: po uniku
+        // jego szkielet znika, więc kolejny wybór dostaje nowy — inaczej sesja z tym samym id
+        // wpada w gałąź „ten sam mecz” i wybór zostaje bez kart [zgłoszenie 19, recenzja].
+        let stored = self.synthetic_game_id.load(Ordering::Relaxed);
+        let game_id = if stored != 0 && live.machine.current_game() == Some(stored) {
+            stored
+        } else {
             // Ujemny, z czasu startu wyboru — nie koliduje z prawdziwymi identyfikatorami.
             let millis = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1036,8 +1048,6 @@ impl<S: Source> Supervisor<S> {
             let id = -millis;
             self.synthetic_game_id.store(id, Ordering::Relaxed);
             id
-        } else {
-            game_id
         };
         let account = live.account.clone();
         let member = |player: &ChampSelectPlayer| -> TeamPlayer {
@@ -1084,8 +1094,8 @@ impl<S: Source> Supervisor<S> {
         let session = match lcu.session().await {
             Ok(session) => session,
             // ARAM [zgłoszenie 19]: w wyborze postaci sesja gameflow nie istnieje (404) — skład
-            // jest w sesji wyboru postaci; składamy z niej przejściową sesję gameflow z
-            // identyfikatorem 0, więc do bazy nie trafia niczego do czasu realnego meczu.
+            // jest w sesji wyboru postaci; składamy z niej przejściową sesję gameflow o
+            // syntetycznym, ujemnym identyfikatorze.
             Err(AppError::Lcu(LcuError::NotFound))
                 if live
                     .machine
@@ -1093,7 +1103,7 @@ impl<S: Source> Supervisor<S> {
                     .is_some_and(|phase| phase == "ChampSelect") =>
             {
                 // Konto potrzeba od razu: bez niego podmiana puuid lokalnego gracza w sesji
-                // wyboru nie zaiste nie podmieni (przy starcie w wyborze lobby nie było).
+                // wyboru nie podmieni (przy starcie w wyborze lobby nie było).
                 if live
                     .account
                     .as_ref()

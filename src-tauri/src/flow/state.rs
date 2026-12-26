@@ -1578,4 +1578,24 @@ mod tests {
         assert_eq!(effects, vec![Effect::EmitState]);
         assert_eq!(machine.view(), View::Setup);
     }
+
+    #[test]
+    fn an_aram_pick_dodge_forggets_the_synthetic_game() {
+        // Zgłoszenie 19: unik w wyborze ARAM — szkielet syntetyczny (ujemny identyfikator) do
+        // usunięcia, mecz przestaje być bieżący; kolejny wybór to nowa gra, nie „ten sam mecz”.
+        let mut machine = Machine::new(true);
+        machine.step(Input::Phase("ChampSelect".into()));
+        machine.step(session("ChampSelect", -42));
+        assert_eq!(machine.current_game(), Some(-42));
+
+        let effects = machine.step(Input::Phase("Lobby".into()));
+        assert!(effects.contains(&Effect::ForgetGame(-42)), "{effects:?}");
+        assert_eq!(machine.current_game(), None);
+
+        // Świeży identyfikator kolejnego wyboru jest nową grą: klient najpierw zgłasza fazę
+        // wyboru (to ona uruchamia odczyt sesji), dopiero potem przychodzi sesja.
+        machine.step(Input::Phase("ChampSelect".into()));
+        let effects = machine.step(session("ChampSelect", -43));
+        assert!(effects.contains(&Effect::SaveSkeleton(-43)), "{effects:?}");
+    }
 }

@@ -116,6 +116,16 @@ pub fn delete_unfinished(conn: &Connection, game_id: i64) -> AppResult<bool> {
     Ok(deleted > 0)
 }
 
+/// Szkielety syntetyczne ARAM [zgłoszenie 19] mają ujemne identyfikatory: zamknięcie programu
+/// w trakcie wyboru zostawia nieukończony wiersz — sprzątane na starcie programu.
+pub fn delete_synthetic_skeletons(conn: &Connection) -> AppResult<usize> {
+    let deleted = conn.execute(
+        r#"DELETE FROM "match" WHERE game_id < 0 AND stats_fetched = 0"#,
+        [],
+    )?;
+    Ok(deleted)
+}
+
 /// Usuwa mecz; jego występy i notatki znikają razem z nim (klucze obce).
 pub fn delete_match(conn: &Connection, game_id: i64) -> AppResult<()> {
     conn.execute(r#"DELETE FROM "match" WHERE game_id = ?1"#, [game_id])?;
@@ -312,6 +322,20 @@ mod tests {
         assert!(delete_unfinished(&conn, 1).unwrap());
         assert!(!has_match(&conn, 1).unwrap());
         assert!(!delete_unfinished(&conn, 1).unwrap());
+    }
+
+    #[test]
+    fn delete_synthetic_skeletons_removes_only_negative_unfinished_matches() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+
+        upsert_skeleton(&conn, &record(-42, 1000, None, &five_vs_five_skeleton())).unwrap();
+        upsert_full(&conn, &record(2, 1000, Some(true), &five_vs_five())).unwrap();
+
+        assert_eq!(delete_synthetic_skeletons(&conn).unwrap(), 1);
+        assert!(!has_match(&conn, -42).unwrap());
+        assert!(has_match(&conn, 2).unwrap());
+        assert_eq!(delete_synthetic_skeletons(&conn).unwrap(), 0);
     }
 
     #[test]
