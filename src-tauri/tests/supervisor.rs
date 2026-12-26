@@ -8,7 +8,7 @@ mod mock_lcu;
 mod lobby;
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -2714,6 +2714,53 @@ fn aram_champ_select(my_pick: i64, ally_picks: [i64; 4]) -> Vec<u8> {
 /// Karty „Teraz” wyboru ARAM: mecz o syntetycznym (ujemnym) identyfikatorze.
 fn shows_synthetic_pick(now: &Value) -> bool {
     now["gameId"].as_i64().is_some_and(|id| id < 0)
+}
+
+/// Konto odczytane chwilowo nieudanie przy wyborze ARAM: skład nie jest złożony z pustym puuid
+/// lokalnego gracza (karta „Ja” nie mignie postacią 0), tylko odczyt powtarza się po koncie.
+#[tokio::test]
+async fn an_aram_pick_waits_for_the_account_before_composing_the_team() {
+    const INDEX: &str = "/lol-match-history/v1/products/lol/current-summoner/matches";
+    let _turn = JournalTurn::take();
+    let journal_dir = journal_dir();
+    let mock = MockLcu::start(aram_routes()).await;
+    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
+        .await;
+    mock.set_phase("Lobby").await;
+    let harness = start_on(mock, true).await;
+    // Uzupełnianie braków na starcie pyta o konto i historię — poczekaj, aż skończy pytać o konto.
+    wait_hits(&harness, INDEX, 1).await;
+
+    // Pierwsze pytanie o konto w wyborze kończy się 404, następne już odpowiada.
+    harness.mock.remove(ME_PATH).await;
+    let remaining = Arc::new(AtomicUsize::new(0));
+    let body = fixture("current-summoner.json");
+    harness
+        .mock
+        .respond_with(ME_PATH, move |_| {
+            if remaining.fetch_add(1, Ordering::SeqCst) == 0 {
+                None
+            } else {
+                Some(body.clone())
+            }
+        })
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+
+    let now = harness.events.first("now", shows_synthetic_pick).await;
+    assert_eq!(now["me"]["puuid"], json!(ME));
+    assert_eq!(now["me"]["championId"], json!(42));
+    assert_eq!(
+        champions(&now, "allies"),
+        [91, 17, 23, 51],
+        "skład wyboru: {now}"
+    );
+    let text = journal_text(&journal_dir);
+    assert!(
+        text.contains("session retry reason=account"),
+        "brak w dzienniku: session retry reason=account\n{text}"
+    );
+    harness.task.abort();
 }
 
 /// Pytania o nazwy graczy idą z przerwą — nie jednym ciągiem; liczba pytań nie przekracza

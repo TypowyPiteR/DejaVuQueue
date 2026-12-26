@@ -1199,13 +1199,24 @@ impl<S: Source> Supervisor<S> {
                 live.machine.last_game(),
             )) {
             // Konto potrzeba od razu: bez niego podmiana puuid lokalnego gracza w sesji wyboru
-            // nie podmieni (przy starcie w wyborze lobby nie było).
+            // nie podmieni (przy starcie w wyborze lobby nie było). Bez konta (albo z pustym
+            // puuid) nie składamy sesji — lokalny gracz dostałby pusty puuid, a karta „Ja”
+            // mignęłaby przez jeden odczyt postacią 0; ponawiamy jak przy późniejszym sprawdzeniu.
             if live
                 .account
                 .as_ref()
                 .is_none_or(|account| account.puuid.is_empty())
             {
                 live.account = asked_account(lcu.as_ref()).await.ok().flatten();
+            }
+            if live
+                .account
+                .as_ref()
+                .is_none_or(|account| account.puuid.is_empty())
+            {
+                journal::log("session", "retry reason=account");
+                Self::retry_later(live);
+                return;
             }
             Some(self.champ_select_session(live, lcu.as_ref()).await)
         } else {
