@@ -1193,11 +1193,19 @@ impl<S: Source> Supervisor<S> {
         // odczytu gameflow — jak dotąd.
         let picking = live.machine.phase() == Some("ChampSelect");
         let pick = if picking
-            && !matches!(&read, Ok(session) if is_live_pick(
-                session,
-                self.has_finished(session.game_data.game_id),
-                live.machine.last_game(),
-            )) {
+            && match &read {
+                Ok(session) => !is_live_pick(
+                    session,
+                    self.has_finished(session.game_data.game_id),
+                    live.machine.last_game(),
+                    live.machine.current_game(),
+                ),
+                // 404: klient nie ma sesji gameflow (np. ARAM) — skład z sesji wyboru.
+                Err(AppError::Lcu(LcuError::NotFound)) => true,
+                // Inny błąd (transport, autoryzacja, protokół): klient, który nie odpowiedział
+                // na jedno pytanie, nie odpowie i na drugie — bez dodatkowego żądania.
+                Err(_) => false,
+            } {
             // Konto potrzeba od razu: bez niego podmiana puuid lokalnego gracza w sesji wyboru
             // nie podmieni (przy starcie w wyborze lobby nie było). Bez konta (albo z pustym
             // puuid) nie składamy sesji — lokalny gracz dostałby pusty puuid, a karta „Ja”
@@ -1766,14 +1774,21 @@ fn with_champion(team: &[ChampSelectPlayer]) -> usize {
 
 /// Czy sesja gameflow opisuje wybór postaci, który właśnie trwa — a nie poprzedni, skończony
 /// mecz, którego sesja bywa jeszcze dostępna w wyborze ARAM. Musi mieć identyfikator, którego
-/// baza nie ma jako meczu ze statystykami (`finished`) i którego automat nie widział jako minionej
-/// gry (`seen`), i mówić o grze trwającej: wyborze, starcie albo trakcie (sesja prawdziwego meczu
-/// może przyjść, zanim klient zmieni fazę).
-fn is_live_pick(session: &GameflowSession, finished: bool, seen: Option<i64>) -> bool {
+/// baza nie ma jako meczu ze statystykami (`finished`), którego automat nie widział jako minionej
+/// gry (`seen`) albo który jest bieżącym meczem automatu (`current` — odświeżenie własnego
+/// wyboru to nadal żywy wybór; `seen` ma wyłapywać poprzedni, skończony mecz, nie bieżący),
+/// i mówić o grze trwającej: wyborze, starcie albo trakcie (sesja prawdziwego meczu może przyjść,
+/// zanim klient zmieni fazę).
+fn is_live_pick(
+    session: &GameflowSession,
+    finished: bool,
+    seen: Option<i64>,
+    current: Option<i64>,
+) -> bool {
     let game_id = session.game_data.game_id;
     game_id != 0
         && !finished
-        && seen != Some(game_id)
+        && (seen != Some(game_id) || current == Some(game_id))
         && matches!(
             session.phase.as_str(),
             "ChampSelect" | "GameStart" | "InProgress"
@@ -2039,14 +2054,34 @@ mod tests {
         // Sesja własnego wyboru: nowy mecz w fazie gry trwającej — także starcie i gra, bo sesja
         // prawdziwego meczu może wyprzedzić zmianę fazy u klienta.
         for phase in ["ChampSelect", "GameStart", "InProgress"] {
-            assert!(is_live_pick(&session(phase, 7), false, None), "{phase}");
+            assert!(
+                is_live_pick(&session(phase, 7), false, None, None),
+                "{phase}"
+            );
         }
         // Inny mecz niż ostatnio widziany.
-        assert!(is_live_pick(&session("ChampSelect", 8), false, Some(7)));
+        assert!(is_live_pick(
+            &session("ChampSelect", 8),
+            false,
+            Some(7),
+            None
+        ));
 
         // Poprzedni, skończony mecz: w bazie ze statystykami albo widziany jako miniona gra.
-        assert!(!is_live_pick(&session("InProgress", 7), true, None));
-        assert!(!is_live_pick(&session("ChampSelect", 7), false, Some(7)));
+        assert!(!is_live_pick(&session("InProgress", 7), true, None, None));
+        assert!(!is_live_pick(
+            &session("ChampSelect", 7),
+            false,
+            Some(7),
+            None
+        ));
+        // Odświeżenie własnego, bieżącego meczu to nadal żywy wybór.
+        assert!(is_live_pick(
+            &session("ChampSelect", 7),
+            false,
+            Some(7),
+            Some(7)
+        ));
         // Koniec gry, spoczynek, powtórka; sesja bez meczu.
         for phase in [
             "WaitingForStats",
@@ -2056,8 +2091,11 @@ mod tests {
             "None",
             "Replay",
         ] {
-            assert!(!is_live_pick(&session(phase, 7), false, None), "{phase}");
+            assert!(
+                !is_live_pick(&session(phase, 7), false, None, None),
+                "{phase}"
+            );
         }
-        assert!(!is_live_pick(&session("ChampSelect", 0), false, None));
+        assert!(!is_live_pick(&session("ChampSelect", 0), false, None, None));
     }
 }

@@ -3306,6 +3306,67 @@ async fn a_classic_pick_behind_a_finished_game_is_left_to_the_gameflow_session()
     harness.task.abort();
 }
 
+/// Odświeżenie składu własnego, klasycznego wyboru nie pyta o sesję wyboru postaci: odczyt
+/// gameflow opisuje bieżący mecz, więc nie jest „starą sesją poprzedniego meczu”. Wcześniej
+/// każde odświeżenie wysyłało drugie żądanie i wpisywało mylące `champ-select-not-aram`.
+#[tokio::test]
+async fn a_draft_pick_refreshes_its_roster_without_asking_for_the_champ_select_session() {
+    let _turn = JournalTurn::take();
+    let journal_dir = journal_dir();
+    let mut routes = base_routes();
+    routes.push((SESSION_PATH.to_string(), new_game_session("ChampSelect")));
+    let mock = MockLcu::start(routes).await;
+    // Klasyczny wybór w sesji wyboru postaci: sojusznicy bez postaci (nie ma kształtu ARAM).
+    let mut classic: Value =
+        serde_json::from_slice(&aram_champ_select(42, [91, 17, 23, 51])).unwrap();
+    for player in classic["myTeam"].as_array_mut().unwrap() {
+        player["championId"] = json!(0);
+    }
+    mock.set(CHAMP_SELECT_PATH, serde_json::to_vec(&classic).unwrap())
+        .await;
+    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
+    harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+
+    let before = harness.mock.hit_count(SESSION_PATH);
+    wait_hits(&harness, SESSION_PATH, before + 2).await;
+    assert_eq!(
+        harness.mock.hit_count(CHAMP_SELECT_PATH),
+        0,
+        "odświeżenie własnego wyboru pyta o sesję wyboru postaci"
+    );
+    let text = journal_text(&journal_dir);
+    assert!(
+        !text.contains("champ-select-not-aram"),
+        "mylący wpis o klasycznym wyborze:\n{text}"
+    );
+    harness.task.abort();
+}
+
+/// Błąd odczytu sesji gameflow inny niż 404 (tu: odpowiedź w nieznanym kształcie) nie pyta
+/// dodatkowo o sesję wyboru postaci: klient, który nie odpowiedział na jedno pytanie, nie
+/// odpowie i na drugie — od razu idzie dotychczasowa obsługa błędu.
+#[tokio::test]
+async fn a_session_read_error_other_than_not_found_does_not_ask_for_the_champ_select_session() {
+    let mut routes = base_routes();
+    routes.push((SESSION_PATH.to_string(), br#"{"phase": "#.to_vec()));
+    let mock = MockLcu::start(routes).await;
+    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
+        .await;
+    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
+    wait_hits(&harness, SESSION_PATH, 1).await;
+    // Poczekaj na chwilę, żeby ewentualne drugie pytanie zdążyło pójść.
+    tokio::time::sleep(timing().tick * 4).await;
+    assert_eq!(
+        harness.mock.hit_count(CHAMP_SELECT_PATH),
+        0,
+        "błąd odczytu sesji gameflow pyta o sesję wyboru postaci"
+    );
+    harness.task.abort();
+}
+
 /// Jedna nieudana próba odczytu sesji wyboru w trakcie wyboru (tu: 404) nie rusza pokazanego
 /// wyboru: identyfikator i szkielet zostają, karty wracają z następnym odczytem. Gdyby szkielet
 /// był usuwany zaraz po odczycie starej sesji gameflow, karty znikałyby i wracały z nowym
