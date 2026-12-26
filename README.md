@@ -127,8 +127,8 @@ folder is not touched; a failed update leaves the working version as it is.
 - The history import only sees what the League client has loaded at the moment: at first the client
   offers only the most recent matches; older ones are imported at later starts, as the client loads
   them.
-- In an Aram pick the client hides real player ids, so the allies' shared-match counters fill in
-  only after the game, and the opponents' champions appear when it starts.
+- In an Aram pick the client hides the players' real ids, so the allies' shared-match counters stay
+  empty during the pick; the opponents' champions appear when the game starts.
 
 ## Build from source
 
