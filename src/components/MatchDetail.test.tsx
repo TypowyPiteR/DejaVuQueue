@@ -118,6 +118,30 @@ describe("MatchDetail", () => {
     expect(screen.queryByText("Walka")).toBeNull();
   });
 
+  it("krótkie listy wyposażenia i zaklęć dają puste sloty", async () => {
+    const container = setup({ ...detail, items: [], spells: [] });
+
+    await screen.findByText("Obrażenia");
+    expect(container.querySelectorAll(".mx-eq .it")).toHaveLength(7);
+    expect(container.querySelectorAll(".mx-eq .ic.vacant")).toHaveLength(7);
+    expect(container.querySelectorAll(".mx-spells .it")).toHaveLength(2);
+    expect(container.querySelectorAll(".mx-spells .ic.vacant")).toHaveLength(2);
+    expect(vi.mocked(api.assetUrl)).not.toHaveBeenCalledWith("item", undefined);
+    expect(vi.mocked(api.assetUrl)).not.toHaveBeenCalledWith("spell", undefined);
+  });
+
+  it("brak listy wyposażenia i zaklęć daje puste sloty", async () => {
+    const container = setup({
+      ...detail,
+      items: undefined as unknown as MatchPlayerDetail["items"],
+      spells: null as unknown as MatchPlayerDetail["spells"],
+    });
+
+    await screen.findByText("Obrażenia");
+    expect(container.querySelectorAll(".mx-eq .ic.vacant")).toHaveLength(7);
+    expect(container.querySelectorAll(".mx-spells .ic.vacant")).toHaveLength(2);
+  });
+
   it("bez pierwszej krwi nie ma plakietki", async () => {
     setup({ ...detail, stats: { ...stats, firstBloodKill: false } });
 

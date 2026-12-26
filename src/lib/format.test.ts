@@ -121,5 +121,7 @@ describe("pozostałe", () => {
   it("gracz bez nazwy dostaje napis zastępczy", () => {
     expect(fullName("", "")).toBe("Gracz bez nazwy");
     expect(fullName("   ", "EUNE")).toBe("Gracz bez nazwy");
+    expect(fullName(undefined as unknown as string, "EUNE")).toBe("Gracz bez nazwy");
+    expect(fullName(null as unknown as string, "")).toBe("Gracz bez nazwy");
   });
 });

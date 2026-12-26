@@ -17,6 +17,7 @@ const checkUpdate = vi.mocked(api.checkUpdate);
 const installUpdate = vi.mocked(api.installUpdate);
 const onUpdateProgress = vi.mocked(api.onUpdateProgress);
 const onUpdateFailed = vi.mocked(api.onUpdateFailed);
+const openDataDir = vi.mocked(api.openDataDir);
 
 const settings: SettingsView = {
   autostart: true,
@@ -43,6 +44,7 @@ describe("Settings", () => {
     chooseDataDir.mockReset().mockResolvedValue(null);
     moveDataDir.mockReset().mockImplementation(async (dataDir) => ({ ...settings, dataDir }));
     deleteAllData.mockReset().mockResolvedValue(undefined);
+    openDataDir.mockReset().mockResolvedValue(undefined);
     exportZip.mockReset().mockResolvedValue(null);
     importZip.mockReset().mockResolvedValue(null);
     checkUpdate.mockReset().mockResolvedValue(null);
@@ -167,6 +169,33 @@ describe("Settings", () => {
     await waitFor(() => expect(deleteAllData).toHaveBeenCalledTimes(1));
   });
 
+  it("błąd otwarcia folderu danych pokazuje komunikat", async () => {
+    openDataDir.mockRejectedValue("otwarcie folderu danych: brak programu");
+    render(<Settings onClose={onClose} />);
+    await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
+
+    await userEvent.click(screen.getByRole("button", { name: "Otwórz folder" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("otwarcie folderu danych: brak programu");
+  });
+
+  it("błąd zastosowania języka po usunięciu danych pokazuje komunikat", async () => {
+    getSettings.mockResolvedValueOnce(settings).mockResolvedValue({ ...settings, language: "en" });
+    const changeLanguage = vi.spyOn(i18n, "changeLanguage").mockRejectedValueOnce(new Error("nieznany język"));
+    try {
+      render(<Settings onClose={onClose} />);
+      await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
+
+      await userEvent.click(screen.getByRole("button", { name: "Usuń wszystkie dane" }));
+      await userEvent.click(screen.getByRole("button", { name: "Tak, usuń wszystko" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("nieznany język");
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      changeLanguage.mockRestore();
+    }
+  });
+
   it("zamknięcie potwierdzenia nie usuwa niczego", async () => {
     render(<Settings onClose={onClose} />);
     await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
@@ -269,6 +298,14 @@ describe("Settings", () => {
     await userEvent.click(within(group).getByRole("radio", { name: "1344 × 840 (Full HD)" }));
 
     expect(setSettings).toHaveBeenLastCalledWith({ windowSize: "1344x840" });
+  });
+
+  it("brak listy rozmiarów okna nie wywraca ustawień", async () => {
+    getSettings.mockResolvedValue({ ...settings, windowSizes: undefined as unknown as string[] });
+    render(<Settings onClose={onClose} />);
+
+    expect(await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" })).toBeInTheDocument();
+    expect(screen.queryByRole("radiogroup", { name: "Rozmiar okna" })).toBeNull();
   });
 
   it("gdy żaden rozmiar nie mieści się na monitorze, wyboru rozmiaru okna nie ma", async () => {

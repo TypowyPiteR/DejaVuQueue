@@ -115,7 +115,7 @@ export function Lobby({
               player={player}
               isMe={member.isMe}
               iconId={member.iconId}
-              initial={member.gameName.charAt(0).toUpperCase() || "?"}
+              initial={(member.gameName ?? "").charAt(0).toUpperCase() || "?"}
               onHover={hasHistory(player) ? showTip(player) : undefined}
             />
           );

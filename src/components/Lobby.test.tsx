@@ -78,6 +78,13 @@ describe("Lobby", () => {
     expect(shown[1].querySelector(".champ")?.getAttribute("data-k")).toBe("Z");
   });
 
+  it("osoba bez nazwy dostaje w portrecie pytajnik", () => {
+    const unnamed = { ...view.members[0], gameName: undefined as unknown as string };
+    render(<Lobby view={{ ...view, members: [unnamed] }} searching={false} />);
+
+    expect(cards()[0].querySelector(".champ")?.getAttribute("data-k")).toBe("?");
+  });
+
   it("pierwsze spotkanie ma samą nazwę", () => {
     render(<Lobby view={view} searching={false} />);
 

@@ -97,6 +97,8 @@ export function formatOlderNotes(count: number): string {
 /** Nazwa z tagiem: „Gracz#EUNE”, a bez tagu sama nazwa; gdy klient nie podał nazwy — napis
  * zastępczy (tak bywa przy kontach anonimowych). */
 export function fullName(gameName: string, tagLine: string): string {
-  if (!gameName.trim()) return i18n.t("common.unnamedPlayer");
-  return tagLine ? `${gameName}#${tagLine}` : gameName;
+  // Nazwa może przyjść pusta albo nieobecna (konto anonimowe) — zawsze mamy napis zastępczy.
+  const name = gameName ?? "";
+  if (!name.trim()) return i18n.t("common.unnamedPlayer");
+  return tagLine ? `${name}#${tagLine}` : name;
 }

@@ -190,6 +190,15 @@ export function Settings({
     }
   };
 
+  const openFolder = async () => {
+    setError(null);
+    try {
+      await api.openDataDir();
+    } catch (problem) {
+      setError(message(problem));
+    }
+  };
+
   const close = () => {
     setConfirmDelete(false);
     onClose();
@@ -282,11 +291,11 @@ export function Settings({
 
         {/* Rozmiar okna [zgłoszenie 15, pkt 2]: jak w kliencie League — trzy stałe rozmiary, do wyboru te,
             które mieszczą się na monitorze; gdy żaden się nie mieści, okno jest swobodne i wyboru nie ma. */}
-        {(settings?.windowSizes.length ?? 0) > 0 && (
+        {(settings?.windowSizes?.length ?? 0) > 0 && (
           <section>
             <h3>{t("settings.group.window")}</h3>
             <div className="counts" role="radiogroup" aria-label={t("settings.windowSize")}>
-              {settings?.windowSizes.map((key) => (
+              {settings?.windowSizes?.map((key) => (
                 <label key={key} className="opt">
                   <input
                     type="radio"
@@ -310,7 +319,7 @@ export function Settings({
             <button type="button" className="btn" disabled={!settings || moving} onClick={() => void changeFolder()}>
               {moving ? t("settings.moving") : t("settings.changeFolder")}
             </button>
-            <button type="button" className="btn" disabled={!settings} onClick={() => void api.openDataDir()}>
+            <button type="button" className="btn" disabled={!settings} onClick={() => void openFolder()}>
               {t("settings.openFolder")}
             </button>
           </div>
@@ -342,7 +351,9 @@ export function Settings({
                       const saved = await api.getSettings().catch(() => null);
                       if (saved && saved.language !== i18n.language) await applyLanguage(saved.language);
                       close();
-                    }, (problem: unknown) => setError(message(problem)));
+                    })
+                    // Odrzucenie także z wnętrza powyższego wywołania zwrotnego (np. języka).
+                    .catch((problem: unknown) => setError(message(problem)));
                 }}
               >
                 {t("settings.deleteYes")}

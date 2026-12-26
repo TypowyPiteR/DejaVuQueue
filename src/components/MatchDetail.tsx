@@ -53,9 +53,12 @@ export function MatchDetail({ gameId, puuid }: { gameId: number; puuid: string }
   if (detail === null) return null;
 
   const s = detail.stats;
+  // Krótsza albo brakująca lista to puste sloty, żeby `undefined` nie trafiło do ikon ani do rdzenia.
+  const items = detail.items ?? [];
+  const spells = [detail.spells?.[0] ?? null, detail.spells?.[1] ?? null];
   // Wyposażenie jak w grze: trzy przedmioty | przedmiot dodatkowy, pod spodem trzy przedmioty.
-  const firstRow = [detail.items[0], detail.items[1], detail.items[2]];
-  const secondRow = [detail.items[3], detail.items[4], detail.items[5]];
+  const firstRow = [items[0] ?? null, items[1] ?? null, items[2] ?? null];
+  const secondRow = [items[3] ?? null, items[4] ?? null, items[5] ?? null];
   // Runy w dwóch liniach kółek: kamień szczytowy z trzema runami ścieżki głównej, potem dwie dodatkowe.
   const runes = detail.perks;
   const firstBlood = s.firstBloodKill === true;
@@ -67,7 +70,7 @@ export function MatchDetail({ gameId, puuid }: { gameId: number; puuid: string }
           {firstRow.map((id, index) => (
             <ItemIcon key={index} id={id} />
           ))}
-          <ItemIcon id={detail.items[6]} trinket />
+          <ItemIcon id={items[6] ?? null} trinket />
         </div>
         <div className="items">
           {secondRow.map((id, index) => (
@@ -76,7 +79,7 @@ export function MatchDetail({ gameId, puuid }: { gameId: number; puuid: string }
         </div>
       </div>
       <div className="mx-col mx-spells" data-testid="mx-spells" title={t("history.spells")}>
-        {detail.spells.map((id, index) => (
+        {spells.map((id, index) => (
           <SpellIcon key={index} id={id} name={id === null ? null : spellName(id)} />
         ))}
       </div>
