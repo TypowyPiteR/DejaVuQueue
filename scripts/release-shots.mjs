@@ -640,7 +640,27 @@ async function attempt() {
   });
   await shot("screenshot-settings.png", ".app.settings");
 
-  // 5. „Lobby”: lobby przed grą w następnym cyklu demo (pod ustawieniami cykl szedł dalej) —
+  // 5. „Arena”: gra w Arenie rozsypana w dwóch kolumnach — wszyscy gracze z poznanymi postaciami
+  //    (wybór postaci Areny też pokazuje karty, ale postacie jeszcze nie znane).
+  await run(async () => {
+    document.querySelectorAll(".dqtab")[0].click();
+    return true;
+  });
+  await waitFor(
+    `(async () => {
+      if (!document.querySelector(".app.now .cols.arena")) return false;
+      const view = await window.__TAURI_INTERNALS__.invoke("get_now");
+      if (!view || !view.arena) return false;
+      const players = [view.me, ...view.allies, ...view.enemies];
+      return players.length >= 8 && players.every((player) => player.championId !== 0);
+    })()`,
+    "ekran „Arena” z poznanymi postaciami",
+    330_000,
+  );
+  await sleep(2500);
+  await shot("screenshot-arena.png", ".app.now .cols.arena .pcard");
+
+  // 6. „Lobby”: lobby przed grą w następnym cyklu demo (pod ustawieniami cykl szedł dalej) —
   //    cztery osoby, zanim „klient” zacznie szukać gry. To okno trwa kilka sekund, więc zrzut
   //    robi się zaraz po jego początku.
   await run(async () => {

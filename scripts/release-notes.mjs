@@ -51,13 +51,13 @@ const shot = (name) => `${github}/releases/download/${tag}/screenshot-${name}.pn
 
 process.stdout.write(`**Déjà Queue** shows who you play League of Legends with. While the League client is in a lobby it lists the people in it; when a game starts it lists your teammates and opponents and whether you have met them before — when, in which mode, with what result and K/D/A. After the game you can leave a note on every player, and in **History** you search players and browse the matches you share, with the build, spells, runes and stats of each one. Everything stays on your computer: the app only reads the local League client (read-only) and has no telemetry.
 
-| Lobby | Game |
-|:--:|:--:|
-| ![The Lobby screen](${shot("lobby")}) | ![The Game screen](${shot("game")}) |
-| **Postgame** | **History** |
-| ![The Postgame screen](${shot("postgame")}) | ![The History screen](${shot("history")}) |
-| **Settings** | |
-| ![The Settings screen](${shot("settings")}) | |
+| Lobby | Game | Arena |
+|:--:|:--:|:--:|
+| ![The Lobby screen](${shot("lobby")}) | ![The Game screen](${shot("game")}) | ![The Arena screen](${shot("arena")}) |
+| **Postgame** | **History** | |
+| ![The Postgame screen](${shot("postgame")}) | ![The History screen](${shot("history")}) | |
+| **Settings** | | |
+| ![The Settings screen](${shot("settings")}) | | |
 
 *The screenshots show this version with sample data from the demo mode.*
 

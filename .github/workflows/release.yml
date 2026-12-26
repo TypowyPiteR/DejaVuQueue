@@ -119,6 +119,7 @@ jobs:
             latest.json
             shots/screenshot-lobby.png
             shots/screenshot-game.png
+            shots/screenshot-arena.png
             shots/screenshot-postgame.png
             shots/screenshot-history.png
             shots/screenshot-settings.png
