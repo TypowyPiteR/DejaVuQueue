@@ -49,7 +49,7 @@ export function TopBar({
 }: {
   tab: Tab;
   clientConnected: boolean;
-  /** Czy okno da się maksymalizować: nie przy stałym rozmiarze okna (zgłoszenie 13). */
+  /** Czy okno da się maksymalizować: nie przy stałym rozmiarze okna (zgłoszenie 15, pkt 2). */
   canMaximize?: boolean;
   demo?: boolean;
   /** Numer nowej wersji, gdy jest do pobrania. */
