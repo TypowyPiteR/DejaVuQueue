@@ -25,8 +25,9 @@ use crate::flow::source::{EventFeed, Source};
 use crate::flow::state::Input;
 use crate::lcu::finder::Credentials;
 use crate::lcu::raw::{
-    CurrentSummoner, FullMatch, GameflowGameData, GameflowSession, Identity, IdentityPlayer, Lobby,
-    LobbyGameConfig, LobbyMember, MatchIndex, Participant, QueueInfo, Summoner, Team, TeamPlayer,
+    ChampSelectSession, CurrentSummoner, FullMatch, GameflowGameData, GameflowSession, Identity,
+    IdentityPlayer, Lobby, LobbyGameConfig, LobbyMember, MatchIndex, Participant, QueueInfo,
+    Summoner, Team, TeamPlayer,
 };
 use crate::lcu::ws::{LcuEvent, ReconnectPolicy};
 use crate::matches::{merge_full_match, skeleton_from_session};
@@ -1580,6 +1581,12 @@ impl Source for DemoSource {
     /// Historia trybu demo jest gotowa od startu — nie ma czego importować.
     async fn match_index(&self, _beg: u32, _end: u32) -> AppResult<MatchIndex> {
         Ok(MatchIndex::default())
+    }
+
+    /// Demo prowadzi wybór postaci przez sesję gameflow (scena `champselect`); wariant ARAM
+    /// (skład tylko w sesji wyboru) dopiero, gdy zajdzie potrzeba takiej sceny.
+    async fn champ_select(&self) -> AppResult<Option<ChampSelectSession>> {
+        Ok(None)
     }
 
     /// Kolejki widziane w demo — nazwa trybu dla ekranu lobby.

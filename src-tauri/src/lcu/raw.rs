@@ -228,3 +228,48 @@ pub struct LobbyGameConfig {
     pub queue_id: i64,
     pub max_lobby_size: i64,
 }
+
+/// Sesja wyboru postaci (`/lol-champ-select/v1/session`) — w ARAMie sesja gameflow nie istnieje
+/// i skład jest tylko tutaj [zgłoszenie 19]. Czytane pola opisane; reszta pomijana.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ChampSelectSession {
+    /// Komórka lokalnego gracza — identyfikuje go wśród `my_team`.
+    pub local_player_cell_id: i64,
+    pub my_team: Vec<ChampSelectPlayer>,
+    pub their_team: Vec<ChampSelectPlayer>,
+}
+
+/// Jedna osoba w sesji wyboru postaci.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ChampSelectPlayer {
+    pub cell_id: i64,
+    pub summoner_id: u64,
+    /// Zaciemniony na etapie wyboru — prawdziwy wraca z pełnym meczem.
+    pub puuid: String,
+    /// `0`, dopóki postać nie jest przydzielona (przeciwnicy w ARAMie do startu meczu).
+    pub champion_id: i64,
+}
+
+#[cfg(test)]
+mod champ_select_tests {
+    use super::*;
+
+    #[test]
+    fn champ_select_session_parses_the_aram_shape() {
+        let json = r#"{"localPlayerCellId": 3, "myTeam": [
+            {"cellId": 3, "summonerId": 1005, "championId": 42, "puuid": "obf-me"},
+            {"cellId": 4, "summonerId": 1006, "championId": 91, "puuid": "obf-a"}
+        ], "theirTeam": [
+            {"cellId": 0, "summonerId": 1007, "championId": 0, "puuid": "obf-e"}
+        ]}"#;
+        let cs: ChampSelectSession = serde_json::from_str(json).unwrap();
+        assert_eq!(cs.local_player_cell_id, 3);
+        assert_eq!(cs.my_team.len(), 2);
+        assert_eq!(cs.my_team[0].cell_id, 3);
+        assert_eq!(cs.my_team[0].champion_id, 42);
+        assert_eq!(cs.my_team[0].summoner_id, 1005);
+        assert_eq!(cs.their_team[0].champion_id, 0);
+    }
+}

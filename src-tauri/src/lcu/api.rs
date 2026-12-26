@@ -1,10 +1,11 @@
 //! Typowane endpointy klienta League — tylko odczyt (GET).
 
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult, LcuError};
 
 use super::http::LcuClient;
 use super::raw::{
-    CurrentSummoner, FullMatch, GameflowSession, Lobby, MatchIndex, QueueInfo, Summoner,
+    ChampSelectSession, CurrentSummoner, FullMatch, GameflowSession, Lobby, MatchIndex, QueueInfo,
+    Summoner,
 };
 
 impl LcuClient {
@@ -48,5 +49,18 @@ impl LcuClient {
 
     pub async fn queues(&self) -> AppResult<Vec<QueueInfo>> {
         self.get_json("/lol-game-queues/v1/queues").await
+    }
+
+    /// Sesja wyboru postaci; `None`, gdy jej nie ma (poza wyborem). W ARAMie to jedyne źródło
+    /// składu — sesja gameflow wtedy nie istnieje [zgłoszenie 19].
+    pub async fn champ_select(&self) -> AppResult<Option<ChampSelectSession>> {
+        match self
+            .get_json::<ChampSelectSession>("/lol-champ-select/v1/session")
+            .await
+        {
+            Ok(session) => Ok(Some(session)),
+            Err(AppError::Lcu(LcuError::NotFound)) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 }

@@ -2420,3 +2420,65 @@ async fn at_start_without_a_client_the_boot_state_is_still_sent() {
     assert_eq!(state["view"], json!("now"));
     task.abort();
 }
+
+#[tokio::test]
+async fn an_aram_pick_shows_the_team_from_the_champ_select_session() {
+    // Zgłoszenie 19: w ARAMie sesja gameflow nie istnieje (404); skład bierze z sesji wyboru
+    // postaci — sojusznicy z postaciami przydzielonymi od razu, przeciwnicy bez (do startu
+    // meczu), a baza bez nowego wiersza (syntetyczna sesja ma identyfikator 0).
+    let mut mock = MockLcu::start(Vec::new()).await;
+    let champ_select = r#"{
+        "localPlayerCellId": 3,
+        "myTeam": [
+            {"cellId": 3, "summonerId": 1005, "championId": 42, "puuid": "obfuscated-me"},
+            {"cellId": 4, "summonerId": 1006, "championId": 91, "puuid": "obfuscated-ally"}
+        ],
+        "theirTeam": [
+            {"cellId": 0, "summonerId": 1007, "championId": 0, "puuid": "obfuscated-e1"},
+            {"cellId": 1, "summonerId": 1008, "championId": 0, "puuid": "obfuscated-e2"}
+        ]
+    }"#;
+    mock.set("/lol-champ-select/v1/session", champ_select).await;
+    // Bez sesji gameflow: trasa SESSION_PATH zostaje nieustawiona → 404.
+    let mut routes = name_routes();
+    routes.push((ME_PATH.to_string(), fixture("current-summoner.json")));
+    for (path, body) in routes {
+        mock.set(&path, body).await;
+    }
+    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
+
+    let now = harness
+        .events
+        .first("now", |now| {
+            now["enemies"].as_array().map(|enemies| enemies.len()) == Some(2)
+        })
+        .await;
+    assert_eq!(now["me"]["championId"], json!(42));
+    assert_eq!(now["me"]["puuid"], json!("fixture-puuid-4"));
+    assert_eq!(now["allies"][0]["championId"], json!(91));
+    assert_eq!(now["enemies"][0]["championId"], json!(0));
+    // Szkielet syntetyczny (identyfikator ujemny): zapisany jako nieukończony — karty czytane
+    // z bazy; znika przy realnym meczu albo uniku.
+    let synthetic = now["gameId"].as_i64().expect("id syntetyczny");
+    assert!(synthetic < 0);
+    let row = get_match(&harness.db.lock().unwrap(), synthetic)
+        .unwrap()
+        .expect("szkielet syntetyczny");
+    assert!(!row.stats_fetched);
+    assert_eq!(row.players.len(), 4);
+    // Prawdziwy mecz po wyborze: sesja gameflow z prawdziwym identyfikatorem zastępuje
+    // syntetyczną i jej szkielet znika.
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("GameStart"))
+        .await;
+    harness.mock.set_phase("GameStart").await;
+    harness
+        .events
+        .first("now", |now| {
+            now["gameId"].as_i64() == Some(NEW_GAME) && !now["enemies"].is_null()
+        })
+        .await;
+    assert!(!has_match(&harness.db.lock().unwrap(), synthetic).unwrap());
+    harness.task.abort();
+}

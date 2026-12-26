@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -18,7 +18,10 @@ use crate::db::matches::{delete_unfinished, get_match, has_match, upsert_skeleto
 use crate::error::{AppError, AppResult, LcuError};
 use crate::journal;
 use crate::lcu::finder::Credentials;
-use crate::lcu::raw::{CurrentSummoner, GameflowSession, Summoner};
+use crate::lcu::raw::{
+    ChampSelectPlayer, ChampSelectSession, CurrentSummoner, GameflowGameData, GameflowSession,
+    QueueInfo, Summoner, TeamPlayer,
+};
 use crate::lcu::ws::{LcuEvent, ReconnectPolicy};
 use crate::matches::{Saved, skeleton_from_session};
 use crate::model::{AppState, LobbyView, MatchRecord, Problem, ProblemKind};
@@ -135,6 +138,9 @@ pub struct Supervisor<S: Source = LiveSource> {
     wake_on_game: Arc<AtomicBool>,
     input: UnboundedSender<Input>,
     receiver: UnboundedReceiver<Input>,
+    /// Identyfikator syntetycznej sesji ARAM [zgłoszenie 19] — ujemny, stały na czas wyboru;
+    /// czyszczony przy realnym meczu.
+    synthetic_game_id: AtomicI64,
 }
 
 /// Stan żyjący między krokami automatu (poza samym automatem).
@@ -204,6 +210,9 @@ struct Live<S> {
     /// Ostatni obraz lobby wysłany interfejsowi [spec 2026-12-25]: zostaje też w fazach
     /// przedgry meczu, dopóki nie przyjdą karty meczu.
     lobby: Option<LobbyView>,
+    /// Kolejka z ostatnio widzianego lobby — w ARAMie sesja wyboru postaci jej nie niesie
+    /// [zgłoszenie 19].
+    lobby_queue_id: Option<i64>,
     /// Kiedy lobby było ostatnio czytane (przerwa między odczytami jak przy sesji).
     last_lobby_load: Option<Instant>,
     /// Zdarzenie lobby przyszło w czasie przerwy: odczyt na najbliższym tyknięciu.
@@ -283,6 +292,7 @@ impl<S> Live<S> {
             postgame_active_since: None,
             postgame_editing: false,
             lobby: None,
+            lobby_queue_id: None,
             last_lobby_load: None,
             pending_lobby: false,
             lobby_ticks: 0,
@@ -331,6 +341,7 @@ impl<S: Source> Supervisor<S> {
             wake_on_game: Arc::new(AtomicBool::new(false)),
             input,
             receiver,
+            synthetic_game_id: AtomicI64::new(0),
         }
     }
 
@@ -1005,6 +1016,65 @@ impl<S: Source> Supervisor<S> {
     }
 
     /// Czyta sesję, poznaje nazwy graczy i podaje sesję automatu.
+    /// Składa przejściową sesję gameflow z sesji wyboru postaci [zgłoszenie 19]: `myTeam` jako
+    /// drużyna pierwsza, `theirTeam` jako przeciwnicy, kolejka z zapamiętanych danych lobby
+    /// (przed wyborem nie czyszczą się). Identyfikator meczu jest syntetyczny (ujemny, stały na
+    /// czas wyboru), więc cała mechanika bieżącego meczu — unik, sprzątanie, prawdziwy mecz —
+    /// działa bez zmian. Puuid lokalnego gracza podmieniany na prawdziwy z konta, żeby widok
+    /// miał kartę „Ja”; puuid pozostałych jest zaciemniony przez klienta, więc ich liczniki
+    /// wspólnych meczów wypełnią się dopiero z pełnym meczem. `None` — nie ma sesji wyboru.
+    async fn champ_select_session(&self, live: &mut Live<S>, lcu: &S) -> Option<GameflowSession> {
+        let select = lcu.champ_select().await.ok()??;
+        let queue_id = live.lobby_queue_id.unwrap_or(0);
+        let game_id = self.synthetic_game_id.load(Ordering::Relaxed);
+        let game_id = if game_id == 0 {
+            // Ujemny, z czasu startu wyboru — nie koliduje z prawdziwymi identyfikatorami.
+            let millis = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|since| since.as_millis() as i64)
+                .unwrap_or(1);
+            let id = -millis;
+            self.synthetic_game_id.store(id, Ordering::Relaxed);
+            id
+        } else {
+            game_id
+        };
+        let account = live.account.clone();
+        let member = |player: &ChampSelectPlayer| -> TeamPlayer {
+            let local = player.cell_id == select.local_player_cell_id
+                || account.as_ref().is_some_and(|account| {
+                    player.summoner_id != 0 && player.summoner_id == account.summoner_id
+                });
+            TeamPlayer {
+                // Zaciemniony puuid lokalnego gracza podmieniamy na prawdziwy z konta.
+                puuid: if local {
+                    account
+                        .as_ref()
+                        .map(|account| account.puuid.clone())
+                        .unwrap_or_default()
+                } else {
+                    player.puuid.clone()
+                },
+                summoner_id: player.summoner_id,
+                champion_id: player.champion_id,
+            }
+        };
+        Some(GameflowSession {
+            phase: "ChampSelect".into(),
+            game_data: GameflowGameData {
+                game_id,
+                game_mode: "KIWI".into(),
+                queue: QueueInfo {
+                    id: queue_id,
+                    description: String::new(),
+                    map_id: 12,
+                },
+                team_one: select.my_team.iter().map(&member).collect(),
+                team_two: select.their_team.iter().map(&member).collect(),
+            },
+        })
+    }
+
     async fn load_session(&self, live: &mut Live<S>) {
         let Some(lcu) = live.lcu.clone() else {
             return;
@@ -1013,6 +1083,33 @@ impl<S: Source> Supervisor<S> {
         let epoch = live.phase_epoch;
         let session = match lcu.session().await {
             Ok(session) => session,
+            // ARAM [zgłoszenie 19]: w wyborze postaci sesja gameflow nie istnieje (404) — skład
+            // jest w sesji wyboru postaci; składamy z niej przejściową sesję gameflow z
+            // identyfikatorem 0, więc do bazy nie trafia niczego do czasu realnego meczu.
+            Err(AppError::Lcu(LcuError::NotFound))
+                if live
+                    .machine
+                    .phase()
+                    .is_some_and(|phase| phase == "ChampSelect") =>
+            {
+                // Konto potrzeba od razu: bez niego podmiana puuid lokalnego gracza w sesji
+                // wyboru nie zaiste nie podmieni (przy starcie w wyborze lobby nie było).
+                if live
+                    .account
+                    .as_ref()
+                    .is_none_or(|account| account.puuid.is_empty())
+                {
+                    live.account = asked_account(lcu.as_ref()).await.ok().flatten();
+                }
+                match self.champ_select_session(live, lcu.as_ref()).await {
+                    Some(session) => session,
+                    None => {
+                        journal::log("session", "retry kind=not-found");
+                        Self::retry_later(live);
+                        return;
+                    }
+                }
+            }
             Err(error) => {
                 journal::log("session", format!("retry kind={}", error.kind()));
                 Self::retry_later(live);
@@ -1023,6 +1120,24 @@ impl<S: Source> Supervisor<S> {
             return;
         }
         let game_id = session.game_data.game_id;
+        // Szkielet syntetyczny ARAM [zgłoszenie 19] przy realnym meczu znika — nigdy nie będzie
+        // miał statystyk. Po wyjściu z wyboru postaci identyfikator ulega unieważnieniu, żeby
+        // kolejny wybór dostał świeży.
+        let synthetic = self.synthetic_game_id.load(Ordering::Relaxed);
+        if synthetic != 0 && game_id != 0 && synthetic != game_id {
+            self.synthetic_game_id.store(0, Ordering::Relaxed);
+            self.db
+                .lock()
+                .and_then(|conn| delete_unfinished(&conn, synthetic));
+        }
+        if synthetic != 0
+            && live
+                .machine
+                .phase()
+                .is_some_and(|phase| phase != "ChampSelect")
+        {
+            self.synthetic_game_id.store(0, Ordering::Relaxed);
+        }
 
         // Stare lobby może wskazywać poprzedni mecz — jeśli ma już statystyki, to nie jest nowy mecz.
         // Wyjątek [zgłoszenie 9, pkt 13]: klient właśnie skończył grę, której program nie widział —
@@ -1201,6 +1316,8 @@ impl<S: Source> Supervisor<S> {
                 return;
             }
         };
+        // Kolejka zapamiętana na wybór postaci ARAM: sesja wyboru jej nie niesie [zgłoszenie 19].
+        live.lobby_queue_id = Some(lobby.game_config.queue_id);
         // Konto użytkownika jak przy sesji: niepełna odpowiedź klienta nie jest zapamiętywana.
         if live
             .account

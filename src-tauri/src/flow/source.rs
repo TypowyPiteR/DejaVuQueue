@@ -9,7 +9,8 @@ use crate::error::AppResult;
 use crate::lcu::finder::Credentials;
 use crate::lcu::http::LcuClient;
 use crate::lcu::raw::{
-    CurrentSummoner, FullMatch, GameflowSession, Lobby, MatchIndex, QueueInfo, Summoner,
+    ChampSelectSession, CurrentSummoner, FullMatch, GameflowSession, Lobby, MatchIndex, QueueInfo,
+    Summoner,
 };
 use crate::lcu::ws::{EventStream, LcuEvent, ReconnectPolicy, WS_PHASE_EVENTS};
 
@@ -49,6 +50,10 @@ pub trait Source: Send + Sync + Sized + 'static {
     fn phase(&self) -> impl Future<Output = AppResult<String>> + Send;
 
     fn session(&self) -> impl Future<Output = AppResult<GameflowSession>> + Send;
+
+    /// Sesja wyboru postaci; `None`, gdy jej nie ma. W ARAMie sesja gameflow nie istnieje
+    /// [zgłoszenie 19] i skład jest tylko tutaj.
+    fn champ_select(&self) -> impl Future<Output = AppResult<Option<ChampSelectSession>>> + Send;
 
     /// Osoby w lobby klienta; `LcuError::NotFound`, gdy lobby nie istnieje.
     fn lobby(&self) -> impl Future<Output = AppResult<Lobby>> + Send;
@@ -110,6 +115,10 @@ impl Source for LiveSource {
 
     async fn session(&self) -> AppResult<GameflowSession> {
         self.http.session().await
+    }
+
+    async fn champ_select(&self) -> AppResult<Option<ChampSelectSession>> {
+        self.http.champ_select().await
     }
 
     async fn lobby(&self) -> AppResult<Lobby> {
