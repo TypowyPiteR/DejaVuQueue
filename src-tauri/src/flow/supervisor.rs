@@ -21,8 +21,8 @@ use crate::error::{AppError, AppResult, LcuError};
 use crate::journal;
 use crate::lcu::finder::Credentials;
 use crate::lcu::raw::{
-    ChampSelectPlayer, CurrentSummoner, GameflowGameData, GameflowSession, QueueInfo, Summoner,
-    TeamPlayer,
+    ChampSelectPlayer, ChampSelectSession, CurrentSummoner, GameflowGameData, GameflowSession,
+    QueueInfo, Summoner, TeamPlayer,
 };
 use crate::lcu::ws::{LcuEvent, ReconnectPolicy};
 use crate::matches::{Saved, skeleton_from_session};
@@ -1029,7 +1029,9 @@ impl<S: Source> Supervisor<S> {
     /// czas wyboru), więc cała mechanika bieżącego meczu — unik, sprzątanie, prawdziwy mecz —
     /// działa bez zmian. Puuid lokalnego gracza podmieniany na prawdziwy z konta, żeby widok
     /// miał kartę „Ja”; puuid pozostałych jest zaciemniony przez klienta, więc ich liczniki
-    /// wspólnych meczów wypełnią się dopiero z pełnym meczem. `None` — nie ma sesji wyboru.
+    /// wspólnych meczów wypełnią się dopiero z pełnym meczem. Lokalny gracz jest szukany tylko
+    /// w `myTeam` ([`local_player`]): przeciwnik o tym samym numerze komórki albo identyfikatorze
+    /// przywoływacza nie jest użytkownikiem i nie dostaje jego puuid. `None` — nie ma sesji wyboru.
     async fn champ_select_session(&self, live: &mut Live<S>, lcu: &S) -> Option<GameflowSession> {
         let select = lcu.champ_select().await.ok()??;
         let queue_id = live.lobby_queue_id.unwrap_or(0);
@@ -1050,18 +1052,17 @@ impl<S: Source> Supervisor<S> {
             id
         };
         let account = live.account.clone();
-        let member = |player: &ChampSelectPlayer| -> TeamPlayer {
-            let local = player.cell_id == select.local_player_cell_id
-                || account.as_ref().is_some_and(|account| {
-                    player.summoner_id != 0 && player.summoner_id == account.summoner_id
-                });
+        // Lokalny gracz jest tylko wśród sojuszników: komórki i identyfikatory przywoływaczy
+        // bywają te same po obu stronach, więc przeciwnik ani nie jest użytkownikiem, ani nie
+        // dostaje jego puuid (w bazie gracz meczu ma klucz `puuid` — zapis przeciwnika z
+        // identyfikatorem konta zastąpiłby wiersz użytkownika).
+        let local = local_player(&select, account.as_ref());
+        let account_puuid = account.map_or_else(String::new, |account| account.puuid);
+        let ally = |(index, player): (usize, &ChampSelectPlayer)| -> TeamPlayer {
             TeamPlayer {
                 // Zaciemniony puuid lokalnego gracza podmieniamy na prawdziwy z konta.
-                puuid: if local {
-                    account
-                        .as_ref()
-                        .map(|account| account.puuid.clone())
-                        .unwrap_or_default()
+                puuid: if Some(index) == local {
+                    account_puuid.clone()
                 } else {
                     player.puuid.clone()
                 },
@@ -1079,8 +1080,16 @@ impl<S: Source> Supervisor<S> {
                     description: String::new(),
                     map_id: 12,
                 },
-                team_one: select.my_team.iter().map(&member).collect(),
-                team_two: select.their_team.iter().map(&member).collect(),
+                team_one: select.my_team.iter().enumerate().map(ally).collect(),
+                team_two: select
+                    .their_team
+                    .iter()
+                    .map(|player| TeamPlayer {
+                        puuid: player.puuid.clone(),
+                        summoner_id: player.summoner_id,
+                        champion_id: player.champion_id,
+                    })
+                    .collect(),
             },
         })
     }
@@ -1578,6 +1587,25 @@ pub async fn wait_for_stats_with<S: Source>(
     false
 }
 
+/// Pozycja lokalnego gracza wśród sojuszników (`myTeam`) sesji wyboru postaci: po komórce, a gdy
+/// żadna nie pasuje — po identyfikatorze przywoływacza konta. `None`, gdy go tam nie ma. Tylko
+/// `myTeam`: komórki i identyfikatory przywoływaczy bywają te same po obu stronach (zamiana
+/// drużyn, utrata gracza), więc ktoś w `theirTeam` o numerze komórki lokalnego gracza nie jest
+/// użytkownikiem i nie może dostać jego puuid.
+fn local_player(select: &ChampSelectSession, account: Option<&CurrentSummoner>) -> Option<usize> {
+    select
+        .my_team
+        .iter()
+        .position(|player| player.cell_id == select.local_player_cell_id)
+        .or_else(|| {
+            let summoner_id = account?.summoner_id;
+            select
+                .my_team
+                .iter()
+                .position(|player| player.summoner_id != 0 && player.summoner_id == summoner_id)
+        })
+}
+
 /// Czy lista graczy sesji zawiera konto `puuid` — czy sesja opisuje mecz tego konta.
 fn session_lists(session: &GameflowSession, puuid: &str) -> bool {
     session
@@ -1698,7 +1726,9 @@ fn json<T: Serialize>(value: &T) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Throttle, found_event};
+    use super::{
+        ChampSelectPlayer, ChampSelectSession, CurrentSummoner, Throttle, found_event, local_player,
+    };
 
     #[test]
     fn throttle_reports_the_first_event_and_then_every_twelfth() {
@@ -1736,5 +1766,74 @@ mod tests {
         assert_eq!(found_event(true, false), Some("show-window"));
         assert_eq!(found_event(false, true), None);
         assert_eq!(found_event(true, true), None);
+    }
+
+    #[test]
+    fn the_local_player_of_a_champ_select_is_sought_among_allies_only() {
+        // Komórki 0–4 po obu stronach: użytkownik w komórce 3 sojuszników (identyfikator
+        // przywoływacza konta), przeciwnik w komórce 3 — ktoś inny.
+        let player = |cell_id: i64, summoner_id: u64| ChampSelectPlayer {
+            cell_id,
+            summoner_id,
+            puuid: format!("obf-{summoner_id}"),
+            champion_id: 0,
+        };
+        let select = ChampSelectSession {
+            local_player_cell_id: 3,
+            my_team: vec![
+                player(0, 1006),
+                player(1, 1007),
+                player(2, 1008),
+                player(3, 1005),
+                player(4, 1009),
+            ],
+            their_team: vec![
+                player(0, 1011),
+                player(1, 1012),
+                player(2, 1013),
+                player(3, 1014),
+                player(4, 1015),
+            ],
+        };
+        let account = CurrentSummoner {
+            puuid: "ja".into(),
+            game_name: "Ja".into(),
+            tag_line: "T".into(),
+            summoner_id: 1005,
+        };
+
+        assert_eq!(local_player(&select, Some(&account)), Some(3));
+        assert_eq!(local_player(&select, None), Some(3));
+
+        // Komórka lokalnego gracza nie pasuje do żadnego sojusznika (numeracja się zmieniła):
+        // o użytkowniku mówi identyfikator przywoływacza konta.
+        let renumbered = ChampSelectSession {
+            local_player_cell_id: 9,
+            my_team: vec![player(5, 1006), player(6, 1005)],
+            their_team: select.their_team.clone(),
+        };
+        assert_eq!(local_player(&renumbered, Some(&account)), Some(1));
+        assert_eq!(local_player(&renumbered, None), None);
+
+        // Konto po stronie przeciwników — z tym samym numerem komórki i identyfikatorem: nikt
+        // wśród sojuszników nie jest użytkownikiem, więc nikt nie dostaje jego puuid.
+        let swapped = ChampSelectSession {
+            local_player_cell_id: 3,
+            my_team: vec![player(0, 1006), player(1, 1007)],
+            their_team: vec![player(0, 1011), player(3, 1005)],
+        };
+        assert_eq!(local_player(&swapped, Some(&account)), None);
+
+        // Identyfikator 0 nie jest niczyim identyfikatorem.
+        let unnamed = ChampSelectSession {
+            local_player_cell_id: 9,
+            my_team: vec![player(0, 0)],
+            their_team: Vec::new(),
+        };
+        let no_account = CurrentSummoner {
+            summoner_id: 0,
+            ..account.clone()
+        };
+        assert_eq!(local_player(&unnamed, Some(&no_account)), None);
     }
 }

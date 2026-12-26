@@ -2421,42 +2421,83 @@ async fn at_start_without_a_client_the_boot_state_is_still_sent() {
     task.abort();
 }
 
+/// Ścieżka sesji wyboru postaci u klienta.
+const CHAMP_SELECT_PATH: &str = "/lol-champ-select/v1/session";
+
+/// Identyfikator przywoływacza właściciela w próbkach (`current-summoner.json`).
+const ME_SUMMONER_ID: i64 = 1005;
+
+/// Odpowiedzi klienta, które potrzebuje wybór postaci ARAM: konto i nazwy graczy. Bez sesji
+/// gameflow — ta trasa zostaje nieustawiona, więc klient odpowiada 404.
+fn aram_routes() -> Vec<(String, Vec<u8>)> {
+    let mut routes = name_routes();
+    routes.push((ME_PATH.to_string(), fixture("current-summoner.json")));
+    routes
+}
+
+/// Sesja wyboru postaci ARAM 5 na 5 w kształcie klienta: komórki 0–4 po obu stronach (te same
+/// numery w obu drużynach), lokalny gracz w komórce 3 sojuszników z postacią `my_pick`, pozostali
+/// sojusznicy z postaciami `ally_picks` (komórki 0, 1, 2, 4), przeciwnicy bez postaci. Puuidy są
+/// zaciemnione i różne od konta, identyfikatory przywoływaczy — różne (1006–1009 i 1011–1015
+/// mają trasy z nazwami w `name_routes`).
+fn aram_champ_select(my_pick: i64, ally_picks: [i64; 4]) -> Vec<u8> {
+    // (komórka, identyfikator przywoływacza, postać)
+    let mine = [
+        (0, 1006, ally_picks[0]),
+        (1, 1007, ally_picks[1]),
+        (2, 1008, ally_picks[2]),
+        (3, ME_SUMMONER_ID, my_pick),
+        (4, 1009, ally_picks[3]),
+    ];
+    let player = |mine: bool, (cell, summoner_id, champion_id): (i64, i64, i64)| {
+        json!({
+            "cellId": cell,
+            "summonerId": summoner_id,
+            "championId": champion_id,
+            "puuid": format!("obf-{}-{cell}", if mine { "my" } else { "their" }),
+        })
+    };
+    let theirs = (0..5)
+        .map(|cell| player(false, (cell, 1011 + cell, 0)))
+        .collect::<Vec<_>>();
+    serde_json::to_vec(&json!({
+        "localPlayerCellId": 3,
+        "myTeam": mine.map(|entry| player(true, entry)),
+        "theirTeam": theirs,
+    }))
+    .unwrap()
+}
+
+/// Karty „Teraz” wyboru ARAM: mecz o syntetycznym (ujemnym) identyfikatorze.
+fn shows_synthetic_pick(now: &Value) -> bool {
+    now["gameId"].as_i64().is_some_and(|id| id < 0)
+}
+
+/// Postacie kart „Teraz” po danej stronie, w kolejności.
+fn champions(now: &Value, side: &str) -> Vec<i64> {
+    now[side]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .map(|player| player["championId"].as_i64().expect("championId"))
+        .collect()
+}
+
 #[tokio::test]
 async fn an_aram_pick_shows_the_team_from_the_champ_select_session() {
     // Zgłoszenie 19: w ARAMie sesja gameflow nie istnieje (404); skład bierze z sesji wyboru
     // postaci — sojusznicy z postaciami przydzielonymi od razu, przeciwnicy bez (do startu
     // meczu); szkielet syntetyczny (ujemny identyfikator) znika przy realnym meczu.
-    let mock = MockLcu::start(Vec::new()).await;
-    let champ_select = r#"{
-        "localPlayerCellId": 3,
-        "myTeam": [
-            {"cellId": 3, "summonerId": 1005, "championId": 42, "puuid": "obfuscated-me"},
-            {"cellId": 4, "summonerId": 1006, "championId": 91, "puuid": "obfuscated-ally"}
-        ],
-        "theirTeam": [
-            {"cellId": 0, "summonerId": 1007, "championId": 0, "puuid": "obfuscated-e1"},
-            {"cellId": 1, "summonerId": 1008, "championId": 0, "puuid": "obfuscated-e2"}
-        ]
-    }"#;
-    mock.set("/lol-champ-select/v1/session", champ_select).await;
-    // Bez sesji gameflow: trasa SESSION_PATH zostaje nieustawiona → 404.
-    let mut routes = name_routes();
-    routes.push((ME_PATH.to_string(), fixture("current-summoner.json")));
-    for (path, body) in routes {
-        mock.set(&path, body).await;
-    }
+    let mock = MockLcu::start(aram_routes()).await;
+    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
+        .await;
     let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
 
-    let now = harness
-        .events
-        .first("now", |now| {
-            now["enemies"].as_array().map(|enemies| enemies.len()) == Some(2)
-        })
-        .await;
+    let now = harness.events.first("now", shows_synthetic_pick).await;
     assert_eq!(now["me"]["championId"], json!(42));
-    assert_eq!(now["me"]["puuid"], json!("fixture-puuid-4"));
-    assert_eq!(now["allies"][0]["championId"], json!(91));
-    assert_eq!(now["enemies"][0]["championId"], json!(0));
+    assert_eq!(now["me"]["puuid"], json!(ME));
+    assert_eq!(champions(&now, "allies"), [91, 17, 23, 51]);
+    assert_eq!(champions(&now, "enemies"), [0; 5]);
     // Szkielet syntetyczny (identyfikator ujemny): zapisany jako nieukończony — karty czytane
     // z bazy; znika przy realnym meczu albo uniku.
     let synthetic = now["gameId"].as_i64().expect("id syntetyczny");
@@ -2465,7 +2506,7 @@ async fn an_aram_pick_shows_the_team_from_the_champ_select_session() {
         .unwrap()
         .expect("szkielet syntetyczny");
     assert!(!row.stats_fetched);
-    assert_eq!(row.players.len(), 4);
+    assert_eq!(row.players.len(), 10);
     // Prawdziwy mecz po wyborze: sesja gameflow z prawdziwym identyfikatorem zastępuje
     // syntetyczną i jej szkielet znika.
     harness
@@ -2487,32 +2528,12 @@ async fn an_aram_pick_shows_the_team_from_the_champ_select_session() {
 async fn an_aram_dodge_then_repick_gets_a_fresh_synthetic_game() {
     // Zgłoszenie 19 / recenzja: unik w wyborze ARAM i ponowny wybór — kolejny wybór pokazuje
     // drużynę ze świeżym identyfikatorem, nie wpaść w gałąź „ten sam mecz” z pustymi efektami.
-    let mock = MockLcu::start(Vec::new()).await;
-    let champ_select = r#"{
-        "localPlayerCellId": 3,
-        "myTeam": [
-            {"cellId": 3, "summonerId": 1005, "championId": 42, "puuid": "obfuscated-me"},
-            {"cellId": 4, "summonerId": 1006, "championId": 91, "puuid": "obfuscated-ally"}
-        ],
-        "theirTeam": [
-            {"cellId": 0, "summonerId": 1007, "championId": 0, "puuid": "obfuscated-e1"},
-            {"cellId": 1, "summonerId": 1008, "championId": 0, "puuid": "obfuscated-e2"}
-        ]
-    }"#;
-    mock.set("/lol-champ-select/v1/session", champ_select).await;
-    let mut routes = name_routes();
-    routes.push((ME_PATH.to_string(), fixture("current-summoner.json")));
-    for (path, body) in routes {
-        mock.set(&path, body).await;
-    }
+    let mock = MockLcu::start(aram_routes()).await;
+    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
+        .await;
     let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
 
-    let first = harness
-        .events
-        .first("now", |now| {
-            now["enemies"].as_array().map(|enemies| enemies.len()) == Some(2)
-        })
-        .await;
+    let first = harness.events.first("now", shows_synthetic_pick).await;
     let first_id = first["gameId"].as_i64().expect("id syntetyczny");
     assert!(first_id < 0);
 
@@ -2524,8 +2545,7 @@ async fn an_aram_dodge_then_repick_gets_a_fresh_synthetic_game() {
     let repick = harness
         .events
         .first("now", |now| {
-            now["gameId"].as_i64().unwrap_or(first_id) != first_id
-                && now["enemies"].as_array().map(|enemies| enemies.len()) == Some(2)
+            shows_synthetic_pick(now) && now["gameId"].as_i64() != Some(first_id)
         })
         .await;
     let repick_id = repick["gameId"].as_i64().expect("id ponownego wyboru");
@@ -2533,11 +2553,61 @@ async fn an_aram_dodge_then_repick_gets_a_fresh_synthetic_game() {
         repick_id < 0 && repick_id != first_id,
         "świeży identyfikator"
     );
+    assert_eq!(champions(&repick, "enemies"), [0; 5]);
     // Szkielet po uniku usunięty; nowy istnieje jako nieukończony.
     assert!(!has_match(&harness.db.lock().unwrap(), first_id).unwrap());
     let row = get_match(&harness.db.lock().unwrap(), repick_id)
         .unwrap()
         .expect("szkielet ponownego wyboru");
     assert!(!row.stats_fetched);
+    harness.task.abort();
+}
+
+/// Komórki powtarzają się między drużynami (0–4 po obu stronach): lokalny gracz jest wśród
+/// sojuszników. Przeciwnik z tego samego numeru komórki nie jest użytkownikiem i nie dostaje
+/// jego identyfikatora. Wcześniejsza wersja oznaczała lokalnym graczem obu — w szkieletcie dwie
+/// osoby miały identyfikator konta, a na ekranie drużyny zamieniały się miejscami.
+#[tokio::test]
+async fn an_aram_pick_shows_the_user_in_their_own_team_when_cells_repeat() {
+    let mock = MockLcu::start(aram_routes()).await;
+    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
+        .await;
+    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
+
+    let now = harness.events.first("now", shows_synthetic_pick).await;
+
+    assert_eq!(now["me"]["puuid"], json!(ME));
+    assert_eq!(now["me"]["championId"], json!(42));
+    assert_eq!(champions(&now, "allies"), [91, 17, 23, 51]);
+    assert_eq!(champions(&now, "enemies"), [0; 5]);
+    assert!(
+        now["enemies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|enemy| enemy["puuid"] != json!(ME)),
+        "przeciwnik z identyfikatorem konta: {now}"
+    );
+
+    // Szkielet: dziesięć osób, identyfikator konta tylko u użytkownika — po stronie sojuszników.
+    let synthetic = now["gameId"].as_i64().expect("id syntetyczny");
+    let row = get_match(&harness.db.lock().unwrap(), synthetic)
+        .unwrap()
+        .expect("szkielet syntetyczny");
+    assert_eq!(row.players.len(), 10);
+    let owners = row
+        .players
+        .iter()
+        .filter(|player| player.puuid == ME)
+        .map(|player| row.is_ally(player))
+        .collect::<Vec<_>>();
+    assert_eq!(owners, [true], "identyfikator konta w szkieletcie");
+    assert_eq!(
+        row.players
+            .iter()
+            .filter(|player| row.is_ally(player))
+            .count(),
+        5
+    );
     harness.task.abort();
 }
