@@ -2404,3 +2404,19 @@ async fn an_ended_session_with_a_player_without_an_id_is_not_given_up() {
         .await;
     harness.task.abort();
 }
+
+#[tokio::test]
+async fn at_start_without_a_client_the_boot_state_is_still_sent() {
+    // Zgłoszenie 17: start programu z wyłączonym klientem niczego nie zmienia w maszynie — a stan
+    // startowy („Teraz”, klient wyłączony) ma trafić do pamięci i interfejsu od razu, nie dopiero
+    // po przełączeniu zakładki (do tej pory „Teraz” zostawało czarne).
+    let db = Arc::new(open_in_memory().unwrap());
+    let events = Collector::default();
+    let supervisor = Supervisor::new(db, Arc::new(events.clone())).with_timing(timing());
+    let task = tokio::spawn(supervisor.run(Arc::new(|| None)));
+
+    let state = events.first("app-state", |_| true).await;
+    assert_eq!(state["clientConnected"], json!(false));
+    assert_eq!(state["view"], json!("now"));
+    task.abort();
+}

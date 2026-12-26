@@ -376,6 +376,11 @@ impl<S: Source> Supervisor<S> {
         let mut live = Live::new(self.setup_done, self.wake_on_game.clone());
         let mut tick = time::interval(self.timing.tick);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        // Zgłoszenie 17: przy starcie bez klienta maszyna niczym się nie zmienia, więc bez
+        // jednorazowej emisji stan startowy nie leci nigdy — „Teraz” zostaje czarne do przełączenia
+        // zakładki. Tylko w gałęzi braku klienta (niżej): gdy klient działa, pierwsze połączenie
+        // samo przynosi stan, a „w ciemno” przed połączeniem mignęłoby „klient wyłączony”.
+        let mut boot_state_sent = false;
 
         loop {
             let Some(creds) = creds_source() else {
@@ -384,6 +389,10 @@ impl<S: Source> Supervisor<S> {
                     journal::log("client", "gone reason=process-missing");
                     self.apply(&mut live, Input::ClientGone).await;
                     live.unusable_since.get_or_insert_with(Instant::now);
+                }
+                if !boot_state_sent {
+                    self.emit_state(&live);
+                    boot_state_sent = true;
                 }
                 self.client_unusable(&mut live).await;
                 self.idle(&mut receiver, &mut live, tick.tick()).await;
