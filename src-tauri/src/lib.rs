@@ -217,13 +217,13 @@ pub fn run() {
 
             // Konfiguracja: czy pierwsze uruchomienie zostało już dokończone (ekran z zadania 17).
             let cfg = config::Config::load(&data_dir)?;
-            // Rozmiar okna [zgłoszenie 13]: stały rozmiar jak w kliencie League, z przeskalowanym
-            // interfejsem — poza trybem sterowanym skryptem, gdzie oknem rządzi skrypt.
-            if !window_steered_by_script(demo, std::env::args()) {
-                let monitor = main.current_monitor()?.map(|monitor| *monitor.size());
-                window_size::apply(&main, window_size::from_config(&cfg, monitor))
-                    .map_err(|error| error.to_string())?;
-            }
+            // Rozmiar okna [zgłoszenie 15, pkt 2]: stały rozmiar jak w kliencie League, z
+            // przeskalowanym interfejsem — od razu przy starcie, także w demie (także sterowanym
+            // skryptem: użytkownik 2026-12-26 wychwycił, że sztywny rozmiar pojawiał się dopiero
+            // po zmianie ustawień; skrypt i tak może potem ruszyć oknem programowo).
+            let monitor = main.current_monitor()?.map(|monitor| *monitor.size());
+            window_size::apply(&main, window_size::from_config(&cfg, monitor))
+                .map_err(|error| error.to_string())?;
             // Język tekstów rdzenia (zasobnik, okna, komunikaty) — przed pierwszym z nich.
             texts::set_lang(cfg.lang());
             // Ustawienie wzbudzania okna: wspólne dla ustawień i automatu stanów.

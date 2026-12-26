@@ -17,15 +17,15 @@ const LANGUAGE_NAMES: Record<Lang, string> = { pl: "Polski", en: "English" };
 /** Foldery synchronizowane w chmurze: dwa komputery naraz mogą uszkodzić bazę. */
 const SYNCED = /onedrive|dropbox|google drive/i;
 
-/** Nazwa rozmiaru okna jak w ustawieniach: `1920x1080` → „1920 × 1080 (Full HD)”. */
+/** Nazwa rozmiaru okna jak w ustawieniach: `1344x840` → „1344 × 840 (Full HD)”. */
 function windowSizeLabel(t: TFunction, key: string) {
   switch (key) {
-    case "1920x1080":
-      return t("settings.windowSize1920");
-    case "2560x1440":
-      return t("settings.windowSize2560");
-    case "3840x2160":
-      return t("settings.windowSize3840");
+    case "1344x840":
+      return t("settings.windowSizeFhd");
+    case "1792x1120":
+      return t("settings.windowSizeWqhd");
+    case "2688x1680":
+      return t("settings.windowSizeUhd");
     default:
       return key;
   }

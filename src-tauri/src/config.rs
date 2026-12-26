@@ -355,7 +355,7 @@ mod tests {
             setup_done: true,
             language: Some(Lang::En),
             wake_on_game: true,
-            window_size: Some("1920x1080".to_string()),
+            window_size: Some("1344x840".to_string()),
         };
         changed.save(dir.path()).unwrap();
 
@@ -390,13 +390,13 @@ mod tests {
     fn window_size_is_automatic_by_default_and_a_chosen_size_survives_saving() {
         assert_eq!(Config::default().window_size, None);
         let saved = serde_json::to_string(&Config {
-            window_size: Some("2560x1440".to_string()),
+            window_size: Some("1792x1120".to_string()),
             ..Config::default()
         })
         .unwrap();
-        assert!(saved.contains("\"windowSize\":\"2560x1440\""), "{saved}");
+        assert!(saved.contains("\"windowSize\":\"1792x1120\""), "{saved}");
         let loaded: Config = serde_json::from_str(&saved).unwrap();
-        assert_eq!(loaded.window_size.as_deref(), Some("2560x1440"));
+        assert_eq!(loaded.window_size.as_deref(), Some("1792x1120"));
         let old: Config = serde_json::from_str("{}").unwrap();
         assert_eq!(old.window_size, None);
     }

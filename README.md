@@ -48,9 +48,11 @@ version.*
 - **Title bar.** The tabs Game / History / Settings sit in the middle; on the right there is
   **Restart** (the circular arrow), which saves unsaved note text and restarts the app, and the
   window buttons.
-- **Window size.** Like the League client, the window comes in three fixed sizes — 1920×1080,
-  2560×1440 and 3840×2160 — and the interface scales with the size. By default it takes the largest
-  size that fits the monitor; the others can be chosen in the settings. On a screen where none fits,
+- **Window size.** Like the League client, the window comes in three fixed sizes — 1344×840,
+  1792×1120 and 2688×1680, one for each screen class (Full HD, WQHD, 4K UHD) — and the interface
+  scales with the size, so the screen looks the same at all of them. The smallest is the smallest
+  window in which the game and postgame screens fit without scrollbars. By default it takes the
+  size for the monitor; the others can be chosen in the settings. On a screen where none fits,
   the window keeps a free size as before.
 - **Tray.** The close button hides the window to the tray (the app keeps running and detecting
   games); the tray menu has Open, History, Settings and Quit. Started with Windows, the app waits in

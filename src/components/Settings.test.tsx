@@ -257,18 +257,18 @@ describe("Settings", () => {
   it("pokazuje rozmiary okna mieszczące się na monitorze i zapisuje wybrany", async () => {
     getSettings.mockResolvedValue({
       ...settings,
-      windowSize: "2560x1440",
-      windowSizes: ["1920x1080", "2560x1440"],
+      windowSize: "1792x1120",
+      windowSizes: ["1344x840", "1792x1120"],
     });
     render(<Settings onClose={onClose} />);
     const group = await screen.findByRole("radiogroup", { name: "Rozmiar okna" });
     const options = within(group).getAllByRole("radio") as HTMLInputElement[];
-    expect(options.map((option) => option.value)).toEqual(["1920x1080", "2560x1440"]);
-    expect(within(group).getByRole("radio", { name: "2560 × 1440 (WQHD)" })).toBeChecked();
+    expect(options.map((option) => option.value)).toEqual(["1344x840", "1792x1120"]);
+    expect(within(group).getByRole("radio", { name: "1792 × 1120 (WQHD)" })).toBeChecked();
 
-    await userEvent.click(within(group).getByRole("radio", { name: "1920 × 1080 (Full HD)" }));
+    await userEvent.click(within(group).getByRole("radio", { name: "1344 × 840 (Full HD)" }));
 
-    expect(setSettings).toHaveBeenLastCalledWith({ windowSize: "1920x1080" });
+    expect(setSettings).toHaveBeenLastCalledWith({ windowSize: "1344x840" });
   });
 
   it("gdy żaden rozmiar nie mieści się na monitorze, wyboru rozmiaru okna nie ma", async () => {

@@ -1,7 +1,10 @@
-//! Rozmiar okna jak w kliencie League [zgłoszenie 13]: trzy stałe rozmiary dopasowane do monitora
-//! (1920×1080, 2560×1440, 3840×2160), okno bez swobodnego zmieniania rozmiaru, a interfejs
-//! przeskalowany do rozmiaru — układ zaprojektowany raz, dla 1920×1080. Domyślnie największy
-//! rozmiar mieszczący się na monitorze; gdy żaden się nie mieści, okno zostaje swobodne jak dotąd.
+//! Rozmiar okna jak w kliencie League [zgłoszenie 15, pkt 2]: trzy stałe rozmiary dopasowane do
+//! klasy monitora — Full HD 1344×840, WQHD 1792×1120, 4K 2688×1680, każdy dokładnie 70% szerokości
+//! ekranu swojej klasy — okno bez swobodnego zmieniania rozmiaru, a interfejs przeskalowany do
+//! rozmiaru: układ zaprojektowany raz, dla wysokości 840. Najmniejszy rozmiar to najmniejsze okno,
+//! w którym „Gra” (5 na 5) i „Koniec gry” mieszczą się bez pasków przewijania (pomiar
+//! z 2026-12-26 wiąże wszystkie ekrany kart na szerokości 1321). Domyślnie rozmiar dla monitora;
+//! gdy żaden się nie mieści, okno zostaje swobodne jak dotąd.
 
 use tauri::{PhysicalPosition, PhysicalRect, PhysicalSize};
 
@@ -15,21 +18,21 @@ pub struct WindowSize {
 /// Trzy rozmiary, od najmniejszego.
 pub const SIZES: [WindowSize; 3] = [
     WindowSize {
-        width: 1920,
-        height: 1080,
+        width: 1344,
+        height: 840,
     },
     WindowSize {
-        width: 2560,
-        height: 1440,
+        width: 1792,
+        height: 1120,
     },
     WindowSize {
-        width: 3840,
-        height: 2160,
+        width: 2688,
+        height: 1680,
     },
 ];
 
 /// Wysokość, dla której zaprojektowany jest interfejs.
-const DESIGN_HEIGHT: f64 = 1080.0;
+const DESIGN_HEIGHT: f64 = 840.0;
 
 /// Obszar roboczy monitora — bez paska zadań.
 pub type WorkArea = PhysicalRect<i32, u32>;
@@ -157,11 +160,12 @@ mod tests {
 
     #[test]
     fn keys_name_exactly_the_three_sizes() {
-        assert_eq!(FHD.key(), "1920x1080");
-        assert_eq!(WQHD.key(), "2560x1440");
-        assert_eq!(UHD.key(), "3840x2160");
-        assert_eq!(WindowSize::from_key("2560x1440"), Some(WQHD));
-        assert_eq!(WindowSize::from_key("1400x860"), None);
+        assert_eq!(FHD.key(), "1344x840");
+        assert_eq!(WQHD.key(), "1792x1120");
+        assert_eq!(UHD.key(), "2688x1680");
+        assert_eq!(WindowSize::from_key("1792x1120"), Some(WQHD));
+        // Nazwy sprzed korekty rozmiarów (były to rozmiary ekranów): nieznana znaczy „automatycznie”.
+        assert_eq!(WindowSize::from_key("1920x1080"), None);
         assert_eq!(WindowSize::from_key("full hd"), None);
         assert_eq!(WindowSize::from_key(""), None);
     }
@@ -186,31 +190,33 @@ mod tests {
 
     #[test]
     fn the_window_never_reaches_under_the_taskbar() {
-        assert_eq!(
-            fit_to_work_area(FHD, &work(0, 0, 1920, 1032)),
-            PhysicalSize::new(1920, 1032)
-        );
+        // Rozmiar dla WQHD mieści się w obszarze roboczym WQHD bez dociskania.
         assert_eq!(
             fit_to_work_area(WQHD, &work(0, 0, 2560, 1392)),
-            PhysicalSize::new(2560, 1392)
+            PhysicalSize::new(1792, 1120)
+        );
+        // Monitor węższy od rozmiaru: dokładnie obszar roboczy, nic pod pasek zadań.
+        assert_eq!(
+            fit_to_work_area(FHD, &work(0, 0, 1300, 800)),
+            PhysicalSize::new(1300, 800)
         );
         // Mniejszy rozmiar na większym monitorze: dokładnie wybrany rozmiar.
         assert_eq!(
             fit_to_work_area(FHD, &work(0, 0, 2560, 1392)),
-            PhysicalSize::new(1920, 1080)
+            PhysicalSize::new(1344, 840)
         );
     }
 
     #[test]
     fn the_interface_scales_with_the_window_height_and_the_monitor_scale() {
         let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
-        assert!(near(zoom_for(1080, 1.0), 1.0));
-        assert!(near(zoom_for(1440, 1.0), 4.0 / 3.0));
-        assert!(near(zoom_for(2160, 1.0), 2.0));
+        assert!(near(zoom_for(840, 1.0), 1.0));
+        assert!(near(zoom_for(1120, 1.0), 4.0 / 3.0));
+        assert!(near(zoom_for(1680, 1.0), 2.0));
         // Windows w skali 125% na 2560×1440: fizycznie nadal ×1,33.
-        assert!(near(zoom_for(1440, 1.25), (4.0 / 3.0) / 1.25));
-        // 1920×1080 na Full HD z paskiem zadań (wysokość 1032): nieco mniejsze, wszystko widoczne.
-        assert!(near(zoom_for(1032, 1.0), 1032.0 / 1080.0));
+        assert!(near(zoom_for(1120, 1.25), (4.0 / 3.0) / 1.25));
+        // Okno ściśnięte obszarem roboczym: interfejs proporcjonalnie mniejszy.
+        assert!(near(zoom_for(800, 1.0), 800.0 / 840.0));
     }
 
     #[test]
@@ -226,12 +232,13 @@ mod tests {
         let mut cfg = crate::config::Config::default();
         let wqhd = screen(2560, 1440);
         assert_eq!(from_config(&cfg, wqhd), Some(WQHD));
-        cfg.window_size = Some("1920x1080".to_string());
+        cfg.window_size = Some("1344x840".to_string());
         assert_eq!(from_config(&cfg, wqhd), Some(FHD));
         // Wybór większy niż ekran albo nieznana nazwa: największy mieszczący się.
-        cfg.window_size = Some("3840x2160".to_string());
+        cfg.window_size = Some("2688x1680".to_string());
         assert_eq!(from_config(&cfg, wqhd), Some(WQHD));
-        cfg.window_size = Some("1400x860".to_string());
+        // Nazwa sprzed korekty rozmiarów: nieznana → automatycznie.
+        cfg.window_size = Some("1920x1080".to_string());
         assert_eq!(from_config(&cfg, wqhd), Some(WQHD));
     }
 
@@ -239,18 +246,18 @@ mod tests {
     fn the_window_is_centred_in_the_work_area_or_at_its_corner() {
         let area = work(0, 0, 2560, 1392);
         assert_eq!(
-            corner(PhysicalSize::new(1920, 1080), &area),
-            PhysicalPosition::new(320, 156)
+            corner(PhysicalSize::new(1792, 1120), &area),
+            PhysicalPosition::new(384, 136)
         );
         assert_eq!(
             corner(PhysicalSize::new(2560, 1392), &area),
             PhysicalPosition::new(0, 0)
         );
-        // Monitor położony na lewo i niżej: róg obszaru roboczego tego monitora.
+        // Monitor położony na lewo i niżej: wyśrodkowanie w obszarze roboczym tego monitora.
         let left = work(-1920, 135, 1920, 1032);
         assert_eq!(
-            corner(PhysicalSize::new(1920, 1032), &left),
-            PhysicalPosition::new(-1920, 135)
+            corner(PhysicalSize::new(1344, 840), &left),
+            PhysicalPosition::new(-1632, 231)
         );
     }
 }

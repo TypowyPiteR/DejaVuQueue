@@ -1070,9 +1070,9 @@ mod settings_tests {
         use crate::window_size::SIZES;
 
         assert_eq!(parse_window_size("").unwrap(), None);
-        assert_eq!(parse_window_size("1920x1080").unwrap(), Some(SIZES[0]));
-        assert_eq!(parse_window_size("3840x2160").unwrap(), Some(SIZES[2]));
-        let error = parse_window_size("1400x860").unwrap_err();
-        assert_eq!(error.to_string(), "nieznany rozmiar okna: 1400x860");
+        assert_eq!(parse_window_size("1344x840").unwrap(), Some(SIZES[0]));
+        assert_eq!(parse_window_size("2688x1680").unwrap(), Some(SIZES[2]));
+        let error = parse_window_size("1920x1080").unwrap_err();
+        assert_eq!(error.to_string(), "nieznany rozmiar okna: 1920x1080");
     }
 }
