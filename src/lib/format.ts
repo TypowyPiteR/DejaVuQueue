@@ -67,15 +67,16 @@ export function formatWhen(atMs: number, nowMs: number = Date.now()): string {
   return formatAgo(atMs, nowMs);
 }
 
-/** Ostatni wspólny mecz z graczem — do rozpoznania wśród wielu meczów dnia [zgłoszenie 9, pkt 10]:
- *  mecz z dziś ma godzinę; trzy poprzednie gry użytkownika mają nazwę od liczby gier („poprzedni
- *  mecz”, „2 mecze temu”, „3 mecze temu” — `gamesSince` to liczba zapisanych gier użytkownika po
- *  nim); dalsze — czas, jaki minął. */
+/** Ostatni wspólny mecz z graczem — do rozpoznania wśród wielu meczów dnia [zgłoszenie 9, pkt 10;
+ *  zgłoszenie 21]: mecz z dziś, który był jedną z trzech poprzednich gier użytkownika, ma nazwę od
+ *  liczby gier („poprzedni mecz”, „2 mecze temu”, „3 mecze temu” — `gamesSince` to liczba
+ *  zapisanych gier użytkownika po nim); starszy mecz z dziś ma godzinę; mecz z wcześniejszego dnia
+ *  — czas, jaki minął („wczoraj”, „3 dni temu”). */
 export function formatEncounter(atMs: number, gamesSince: number, nowMs: number = Date.now()): string {
-  if (isToday(atMs, nowMs)) return formatWhen(atMs, nowMs);
+  if (!isToday(atMs, nowMs)) return formatAgo(atMs, nowMs);
   if (gamesSince === 0) return i18n.t("ago.previousGame");
   if (gamesSince <= 2) return i18n.t("ago.gamesAgo", { count: gamesSince + 1 });
-  return formatAgo(atMs, nowMs);
+  return formatWhen(atMs, nowMs);
 }
 
 export function formatKda(kda: { kills: number; deaths: number; assists: number }): string {

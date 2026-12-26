@@ -81,30 +81,36 @@ describe("formatEncounter i formatWhen", () => {
   const now = new Date(2026, 11, 23, 20, 0).getTime();
   const today = new Date(2026, 11, 23, 14, 5).getTime();
 
-  it("mecze z dziś mają godzinę — w jednym dniu bywa ich bardzo dużo", () => {
-    expect(formatEncounter(today, 0, now)).toBe("dziś, 14:05");
+  it("dzisiejsze trzy poprzednie gry mają nazwę od liczby gier, starsze z dziś — godzinę [zgłoszenie 21]", () => {
+    expect(formatEncounter(today, 0, now)).toBe("poprzedni mecz");
+    expect(formatEncounter(today, 1, now)).toBe("2 mecze temu");
+    expect(formatEncounter(today, 2, now)).toBe("3 mecze temu");
+    expect(formatEncounter(today, 3, now)).toBe("dziś, 14:05");
     expect(formatEncounter(today, 7, now)).toBe("dziś, 14:05");
     expect(formatWhen(today, now)).toBe("dziś, 14:05");
   });
 
-  it("trzy poprzednie gry użytkownika mają nazwę od liczby gier, dalsze — czas, jaki minął", () => {
+  it("mecz z wcześniejszego dnia — zawsze czas, jaki minął, nawet gdy to poprzednia gra", () => {
     const yesterday = now - day;
-    expect(formatEncounter(yesterday, 0, now)).toBe("poprzedni mecz");
-    expect(formatEncounter(yesterday, 1, now)).toBe("2 mecze temu");
-    expect(formatEncounter(yesterday, 2, now)).toBe("3 mecze temu");
+    expect(formatEncounter(yesterday, 0, now)).toBe("wczoraj");
+    expect(formatEncounter(yesterday, 1, now)).toBe("wczoraj");
+    expect(formatEncounter(yesterday, 2, now)).toBe("wczoraj");
+    expect(formatEncounter(now - 2 * day, 2, now)).toBe("2 dni temu");
     expect(formatEncounter(now - 2 * day, 4, now)).toBe("2 dni temu");
     expect(formatEncounter(now - 40 * day, 30, now)).toBe("1 miesiąc temu");
     // Bez liczby gier zostaje czas, jaki minął.
     expect(formatWhen(yesterday, now)).toBe("wczoraj");
   });
 
-  it("po angielsku tak samo: godzina, gra wcześniejsza, liczebnik", async () => {
+  it("po angielsku tak samo: nazwa od liczby gier dla dzisiejszych, czas dla starszych", async () => {
     const i18n = (await import("../i18n")).default;
     await i18n.changeLanguage("en");
     try {
-      expect(formatEncounter(today, 0, now)).toBe("today, 14:05");
-      expect(formatEncounter(now - day, 0, now)).toBe("previous game");
-      expect(formatEncounter(now - day, 1, now)).toBe("2 games ago");
+      expect(formatEncounter(today, 0, now)).toBe("previous game");
+      expect(formatEncounter(today, 1, now)).toBe("2 games ago");
+      expect(formatEncounter(today, 3, now)).toBe("today, 14:05");
+      expect(formatEncounter(now - day, 0, now)).toBe("yesterday");
+      expect(formatEncounter(now - day, 1, now)).toBe("yesterday");
     } finally {
       await i18n.changeLanguage("pl");
     }

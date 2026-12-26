@@ -218,9 +218,10 @@ describe("Now", () => {
     expect(screen.queryByText("Przeciwnicy")).toBeNull();
   });
 
-  it("ostatni mecz: godzina dla dzisiejszych, nazwa od liczby gier dla trzech poprzednich", () => {
-    // Zgłoszenie 9, pkt 10: w jednym dniu bywa dużo meczów, więc mecz z dziś ma godzinę; trzy
-    // poprzednie gry użytkownika mają nazwę od liczby gier; dalsze — czas, jaki minął.
+  it("ostatni mecz: nazwa od liczby gier dla dzisiejszych, godzina dla starszych z dziś, czas dla wcześniejszych dni", () => {
+    // Zgłoszenie 21 (doprecyzowanie Zgłoszenia 9, pkt 10): nazwy od liczby gier — „poprzedni
+    // mecz”, „2 mecze temu”, „3 mecze temu” — tylko dla dzisiejszych gier (do 3 gier wstecz);
+    // starszy mecz z dziś ma godzinę; mecz z wcześniejszego dnia — czas, jaki minął.
     // Karta liczy „dziś” z prawdziwego zegara, więc zegar testu stoi na ustalonej chwili.
     const now = new Date(2026, 11, 23, 20, 0).getTime();
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -240,6 +241,8 @@ describe("Now", () => {
         ...view,
         enemies: [
           met("Dzis1", new Date(2026, 11, 23, 14, 5).getTime(), 0),
+          met("Dzis3", new Date(2026, 11, 23, 12, 0).getTime(), 1),
+          met("Dzis4", new Date(2026, 11, 23, 10, 0).getTime(), 2),
           met("Dzis2", new Date(2026, 11, 23, 9, 30).getTime(), 6),
           met("Wczoraj1", now - day, 0),
           met("Wczoraj2", now - day, 1),
@@ -255,14 +258,16 @@ describe("Now", () => {
         within(screen.getByText(`${name}#EUNE`, { selector: ".name" }).closest(".pcard") as HTMLElement);
       const value = (name: string, text: string) =>
         expect(cell(name).getByText(text, { selector: ".cell .val" })).toBeInTheDocument();
-      value("Dzis1", "dziś, 14:05");
+      value("Dzis1", "poprzedni mecz");
+      value("Dzis3", "2 mecze temu");
+      value("Dzis4", "3 mecze temu");
       value("Dzis2", "dziś, 09:30");
-      value("Wczoraj1", "poprzedni mecz");
-      value("Wczoraj2", "2 mecze temu");
-      value("Przedwczoraj", "3 mecze temu");
+      value("Wczoraj1", "wczoraj");
+      value("Wczoraj2", "wczoraj");
+      value("Przedwczoraj", "2 dni temu");
       value("Stary", "9 dni temu");
       // Pole mówi o wspólnym meczu, nie o czasie, jaki minął.
-      expect(cell("Dzis1").getByText("dziś, 14:05", { selector: ".cell .val" }).closest(".cell")).toHaveAttribute(
+      expect(cell("Dzis1").getByText("poprzedni mecz", { selector: ".cell .val" }).closest(".cell")).toHaveAttribute(
         "data-tip",
         "Ostatni wspólny mecz",
       );
