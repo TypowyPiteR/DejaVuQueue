@@ -1,6 +1,6 @@
 /* Ekran lobby [zgłoszenie 12, pkt 4]: rząd wysokich kart na całej szerokości — tyle kart, ile osób
-   (użytkownik pierwszy), blok wyśrodkowany i u góry ekranu, żeby pod nim był miejsce na dymek
-   wspólnych meczów. W kolejce karty są rozmyte, a na środku napis jak na ekranie stanu. */
+   (użytkownik pierwszy), blok stoi na środku ekranu [zgłoszenie 16, pkt 1]. W kolejce karty są
+   rozmyte, a na środku napis jak na ekranie stanu. */
 
 /* Ekran lobby nie przewija się w poziomie: niewidoczne etykiety pól (dymki po najechaniu) mogą
    wystawać poza prawą krawędź wąskiego okna i poszerzały obszar przewijania. */
@@ -9,6 +9,8 @@
   flex: 1 0 auto;
   display: flex;
   flex-direction: column;
+  /* Wyśrodkowany w pionie; `safe` — przy treści wyższej od ekranu start od góry, bez przycinania. */
+  justify-content: safe center;
   overflow-x: clip;
 }
 
@@ -40,6 +42,12 @@
 
 .app.now .lobby-row[data-count="5"] {
   --c: 5;
+}
+
+/* Karty rzędu rozciągają się do równej wysokości (domyślne rozciąganie siatki); margin-bottom
+   z ekranu gry robił z nich karty o 6 px różne — odstęp robi gap siatki [zgłoszenie 16, pkt 4]. */
+.app.now .lobby-row .pcard {
+  margin-bottom: 0;
 }
 
 /* Sześć i więcej osób: tyle kolumn, ile się zmieści od 190 px. */
@@ -111,8 +119,10 @@
   border-radius: 5px;
   border: 1px solid #2a3b52;
   text-align: left;
-  /* Długi komunikat zawija się zamiast wychodzić poza lewą krawędź wąskiego okna. */
-  max-width: min(560px, calc(100vw - 40px));
+  /* Szerokość podana wprost: bez niej dymek kurczy się do szerokości znacznika (16 px) i owija
+     na setki pikseli wysokości, tworząc niewidoczny pionowy scrollbar [zgłoszenie 16, pkt 3].
+     Długi komunikat zawija się zamiast wychodzić poza lewą krawędź wąskiego okna. */
+  width: min(560px, calc(100vw - 40px));
   white-space: normal;
   overflow-wrap: anywhere;
   opacity: 0;

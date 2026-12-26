@@ -1,9 +1,9 @@
 /* Wspólne karty ekranów „Teraz” i „Koniec gry” — ten sam motyw, karty jednej wysokości.
    Przeniesione z makiet (now-layout-v23.html, postgame-notes-v11.html); zakres .wd → .now / .post. */
 
-/* Rozmiary są stałe (nie zależą od okna). Wszystkie karty mają tę samą wysokość: co najmniej
-   --card-min, a miejsce w kolumnie dzielą po równo. Blok kart rośnie z oknem tylko do
-   --cards × --card-max, wyżej jest wyśrodkowany, a niższe okno przewija zamiast ściskać treść. */
+/* Rozmiary są stałe (nie zależą od okna). Karta ma wysokość swojej treści, co najmniej --card-min,
+   i nie rośnie do wysokości kolumny, gdy osób jest mniej niż rzędów [zgłoszenie 16, pkt 5]; blok
+   kart ma wysokość treści i stoi na środku ekranu, a niższe okno przewija zamiast ściskać treść. */
 :is(.now, .post) {
   background: var(--bg);
   color: var(--text);
@@ -16,14 +16,14 @@
 }
 
 :is(.now, .post) .cols {
-  flex: 1 0 auto;
+  /* Wysokość treści: marginesy auto stawiają blok na środku ekranu. */
+  flex: 0 1 auto;
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 16px;
   width: 100%;
   max-width: 1600px;
-  /* Górny limit bloku: --cards kart, odstępy między nimi i tytuł kolumny (29 px);
-     marginesy auto wyśrodkowują blok, gdy okno jest wyższe */
+  /* Górny limit bloku: --cards kart, odstępy między nimi i tytuł kolumny (29 px). */
   max-height: calc(var(--cards, 5) * var(--card-max) + (var(--cards, 5) - 1) * 6px + 29px);
   margin: auto;
 }
@@ -53,11 +53,11 @@
   color: var(--red);
 }
 
-/* Karta osoby — wszystkie karty tej samej wysokości */
+/* Karta osoby: wysokość swojej treści, nigdy mniej niż --card-min — także karta „Ty” bez rzędów
+   pól; rośnie tylko, gdy treść rośnie (np. otwarte pole notatki). */
 :is(.now, .post) .pcard {
   position: relative;
-  /* Równy udział w wysokości kolumny, nigdy mniej niż --card-min — także karta „Ty” bez rzędów pól */
-  flex: 1 1 0;
+  flex: 0 1 auto;
   min-height: var(--card-min);
   display: flex;
   flex-direction: column;

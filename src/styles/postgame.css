@@ -25,17 +25,9 @@
 }
 
 /* Karty „Koniec gry” mają wysokość swojej treści i nie rosną wraz z oknem (słowo użytkownika:
-   rozciągnięte okno zostawiało puste miejsce pod „Dodaj notatkę”). Blok kart też ma wysokość
-   treści, więc puste miejsce zostaje poza nim; otwarte pole notatki powiększa tylko swoją kartę.
-   Karta nie rozciąga się też do wysokości sąsiedniej kolumny (Arena: dwóch sojuszników wobec
-   sześciu przeciwników). */
-.post .cols {
-  flex: 0 1 auto;
-}
-
-.post .pcard {
-  flex: 0 1 auto;
-}
+   rozciągnięte okno zostawiało puste miejsce pod „Dodaj notatkę”); blok kart też ma wysokość
+   treści, więc puste miejsce zostaje poza nim. Od 2026-12-26 ta sama zasada obowiązuje wspólnie
+   z ekranem „Teraz” — reguły siedzą w cards.css, tu zostaje tylko notka dla kontekstu. */
 
 /* Ramka „Dodaj notatkę”: to samo miejsce co edytor, zanim zostanie otwarty */
 .post .addnote {

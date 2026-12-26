@@ -319,7 +319,8 @@
 /* Arena [zgłoszenie 12, pkt 8]: wszyscy gracze w dwóch kolumnach po kolei, bez tytułów kolumn —
    te same karty co na ekranie gry, w rzędach po dwóch; `--cards` to liczba rzędów. */
 .now .cols.arena {
-  grid-auto-rows: minmax(var(--card-min), 1fr);
+  /* Rzędy po wysokości treści — bez rozciągania, gdy drużyn jest mniej niż maksymalnie rzędów. */
+  grid-auto-rows: minmax(var(--card-min), auto);
   gap: 6px 16px;
   max-height: calc(var(--cards, 5) * var(--card-max) + (var(--cards, 5) - 1) * 6px);
 }

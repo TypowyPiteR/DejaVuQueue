@@ -413,12 +413,28 @@ describe("Now", () => {
     expect(nowCss).toMatch(/\.now \.row \.cell\s*\{[^}]*grid-column:\s*span 3/);
   });
 
-  it("karta „Koniec gry” ma wysokość swojej treści i nie rośnie wraz z oknem", () => {
-    // Słowo użytkownika: rozciągnięte okno zostawiało puste miejsce pod „Dodaj notatkę”. Karty
-    // nie rozciągają się do wysokości kolumny (Arena: dwóch sojuszników wobec sześciu
-    // przeciwników), a blok kart ma wysokość treści — puste miejsce zostaje poza nim.
-    const postgameCss = readFileSync("src/styles/postgame.css", "utf8");
-    expect(postgameCss).toMatch(/\.post \.pcard\s*\{[^}]*flex:\s*0 1 auto/);
-    expect(postgameCss).toMatch(/\.post \.cols\s*\{[^}]*flex:\s*0 1 auto/);
+  it("karty mają wysokość swojej treści, a blok kart stoi na środku ekranu", () => {
+    // Słowo użytkownika: rozciągnięte okno zostawiało puste miejsce pod „Dodaj notatkę”, a przy
+    // mniej niż pięciu osobach w drużynie karty „Gra” rosły sztucznie — mają stałą standardową
+    // wysokość i stoją wyśrodkowane od góry i od dołu. Karta nie rozciąga się do wysokości
+    // kolumny ani sąsiadów (Arena: dwóch sojuszników wobec sześciu przeciwników), blok kart ma
+    // wysokość treści, a niższe okno przewija zamiast ściskać treść.
+    const cardsCss = readFileSync("src/styles/cards.css", "utf8");
+    expect(cardsCss).toMatch(/:is\(\.now, \.post\) \.cols\s*\{[^}]*flex:\s*0 1 auto/);
+    expect(cardsCss).toMatch(/:is\(\.now, \.post\) \.pcard\s*\{[^}]*flex:\s*0 1 auto/);
+    // Arena: rzędy po wysokości treści, nie po równym podziale wysokości bloku.
+    const nowCss = readFileSync("src/styles/now.css", "utf8");
+    expect(nowCss).toMatch(/\.now \.cols\.arena\s*\{[^}]*grid-auto-rows:\s*minmax\(var\(--card-min\), auto\)/);
+  });
+
+  it("lobby stoi na środku ekranu, karty rzędu są równe, a dymek znacznika nie tworzy scrollbara", () => {
+    // Zgłoszenie 16: lobby wyśrodkowane w pionie (pkt 1); karty rzędu równej wysokości — resztka
+    // margin-bottom z ekranu gry robiła z nich karty o 6 px różne (pkt 4); dymek znacznika błędu
+    // o szerokości podanej wprost — bez niej kurczył się do szerokości znacznika (16 px), owijał
+    // na setki pikseli wysokości i wystawał poza okno jako niewidoczny scrollbar (pkt 3).
+    const lobbyCss = readFileSync("src/styles/lobby.css", "utf8");
+    expect(lobbyCss).toMatch(/\.app\.now \.lobby\s*\{[^}]*justify-content:\s*safe center/);
+    expect(lobbyCss).toMatch(/\.app\.now \.lobby-row \.pcard\s*\{[^}]*margin-bottom:\s*0/);
+    expect(lobbyCss).toMatch(/\.lobby-alert::after\s*\{[^}]*width:\s*min\(560px, calc\(100vw - 40px\)\)/);
   });
 });
