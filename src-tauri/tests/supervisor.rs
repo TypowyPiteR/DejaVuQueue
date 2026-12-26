@@ -2676,6 +2676,91 @@ async fn an_aram_dodge_then_repick_gets_a_fresh_synthetic_game() {
     harness.task.abort();
 }
 
+#[tokio::test]
+async fn an_aram_pick_that_never_reaches_a_real_game_leaves_no_cards() {
+    // Wybór ARAM, w którym przyszła faza GameStart bez sesji gameflow (realna gra nigdy nie
+    // przyszła), a potem powrót do spoczynku: szkielet syntetyczny znika, a kolejny wybór
+    // dostaje świeży identyfikator i własny skład bez scalania z poprzednim.
+    let mock = MockLcu::start(aram_routes()).await;
+    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
+        .await;
+    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
+    let first = harness.events.first("now", shows_synthetic_pick).await;
+    let first_id = first["gameId"].as_i64().expect("id syntetyczny");
+    assert!(first_id < 0);
+
+    harness.mock.set_phase("GameStart").await;
+    tokio::time::sleep(timing().tick * 5).await;
+    harness.mock.set_phase("Lobby").await;
+    let state = harness
+        .events
+        .first("app-state", |state| state["phase"] == json!("Lobby"))
+        .await;
+    assert_eq!(
+        state["gameId"],
+        json!(null),
+        "mecz syntetyczny nadal bieżący"
+    );
+    assert!(
+        !has_match(&harness.db.lock().unwrap(), first_id).unwrap(),
+        "szkielet syntetyczny został po powrocie do spoczynku"
+    );
+    let synthetic_nows = harness
+        .events
+        .matching("now", &|now| shows_synthetic_pick(now))
+        .len();
+    tokio::time::sleep(timing().tick * 3).await;
+    assert_eq!(
+        harness
+            .events
+            .matching("now", &|now| shows_synthetic_pick(now))
+            .len(),
+        synthetic_nows,
+        "po fazie Lobby przyszedł „now” z identyfikatorem syntetycznym"
+    );
+
+    // Kolejny wybór: ta sama sesja wyboru z innymi puuidami graczy (inny skład).
+    let mut next: Value = serde_json::from_slice(&aram_champ_select(42, [64, 17, 23, 51])).unwrap();
+    for side in ["myTeam", "theirTeam"] {
+        for player in next[side].as_array_mut().unwrap() {
+            let puuid = player["puuid"].as_str().unwrap().to_string();
+            player["puuid"] = json!(format!("next-{puuid}"));
+        }
+    }
+    harness
+        .mock
+        .set(CHAMP_SELECT_PATH, serde_json::to_vec(&next).unwrap())
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+    let repick = harness
+        .events
+        .first("now", |now| {
+            shows_synthetic_pick(now) && now["gameId"].as_i64() != Some(first_id)
+        })
+        .await;
+    let repick_id = repick["gameId"].as_i64().expect("id nowego wyboru");
+    assert!(
+        repick_id < 0 && repick_id != first_id,
+        "świeży identyfikator"
+    );
+    assert_eq!(champions(&repick, "allies"), [64, 17, 23, 51]);
+    let row = get_match(&harness.db.lock().unwrap(), repick_id)
+        .unwrap()
+        .expect("szkielet nowego wyboru");
+    assert_eq!(row.players.len(), 10, "gracze scaleni z poprzednim wyborem");
+    assert!(
+        row.players
+            .iter()
+            .all(|player| player.puuid == ME || player.puuid.starts_with("next-obf-")),
+        "gracze poprzedniego wyboru: {:?}",
+        row.players
+            .iter()
+            .map(|player| &player.puuid)
+            .collect::<Vec<_>>()
+    );
+    harness.task.abort();
+}
+
 /// Komórki powtarzają się między drużynami (0–4 po obu stronach): lokalny gracz jest wśród
 /// sojuszników. Przeciwnik z tego samego numeru komórki nie jest użytkownikiem i nie dostaje
 /// jego identyfikatora. Wcześniejsza wersja oznaczała lokalnym graczem obu — w szkieletcie dwie

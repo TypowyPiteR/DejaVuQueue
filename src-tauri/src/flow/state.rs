@@ -337,10 +337,16 @@ impl Machine {
                 // Gra poza zakresem się skończyła: jej napis znika ze stanu.
                 let ended = self.outside.take().is_some();
                 // Także przy otwartej „Historii”: po jej zamknięciu uniknięty mecz nie może być
-                // bieżącym meczem.
-                if self.current_game.is_some() && !self.game_started {
+                // bieżącym meczem. Syntetyczny wybór ARAM (ujemny identyfikator) znika tu także,
+                // gdy `game_started` było ustawione (np. faza GameStart bez realnej sesji) — tego
+                // meczu nie da się rozegrać.
+                if self
+                    .current_game
+                    .is_some_and(|id| id < 0 || !self.game_started)
+                {
                     // Unik w wyborze postaci: ten mecz się nie odbył — jego szkielet ma zniknąć z bazy.
                     let dodged = self.current_game.take().unwrap_or(0);
+                    self.game_started = false;
                     return vec![Effect::ForgetGame(dodged), Effect::EmitState];
                 }
                 // Wejście do kolejki kończy ekran „Koniec gry” [zgłoszenie 9, pkt 9]: użytkownik gra
@@ -508,7 +514,9 @@ impl Machine {
         let mut effects = Vec::new();
         // Zamknięcie klienta w wyborze postaci to unik (a awaria w tym czasie — też): szkielet
         // meczu, który się nie odbył, znika z bazy jak przy każdym uniku [zgłoszenie 6, pkt 16].
-        if let Some(dodged) = self.current_game.filter(|_| !self.game_started) {
+        // Syntetyczny wybór ARAM (ujemny identyfikator) znika tak samo także po fazie GameStart
+        // bez realnej sesji — tego meczu nie da się rozegrać.
+        if let Some(dodged) = self.current_game.filter(|id| *id < 0 || !self.game_started) {
             effects.push(Effect::ForgetGame(dodged));
         }
         let had_game = self.current_game.take().is_some();
@@ -1602,5 +1610,40 @@ mod tests {
         machine.step(Input::Phase("ChampSelect".into()));
         let effects = machine.step(session("ChampSelect", -43));
         assert!(effects.contains(&Effect::SaveSkeleton(-43)), "{effects:?}");
+    }
+
+    #[test]
+    fn an_aram_pick_started_without_a_game_is_forgotten_in_rest() {
+        // Faza GameStart bez realnej sesji (gra nigdy nie przyszła): wybór syntetyczny nie może
+        // zostać kartami w spoczynku, choć `game_started` było ustawione.
+        let mut machine = Machine::new(true);
+        machine.step(Input::Phase("ChampSelect".into()));
+        machine.step(session("ChampSelect", -42));
+        assert_eq!(machine.current_game(), Some(-42));
+        assert_eq!(
+            machine.step(Input::Phase("GameStart".into())),
+            [Effect::LoadSession]
+        );
+
+        let effects = machine.step(Input::Phase("Lobby".into()));
+
+        assert!(effects.contains(&Effect::ForgetGame(-42)), "{effects:?}");
+        assert!(effects.contains(&Effect::EmitState), "{effects:?}");
+        assert_eq!(machine.current_game(), None);
+    }
+
+    #[test]
+    fn an_aram_pick_started_without_a_game_is_forgotten_when_the_client_stays_away() {
+        let mut machine = Machine::new(true);
+        machine.step(Input::Phase("ChampSelect".into()));
+        machine.step(session("ChampSelect", -42));
+        machine.step(Input::Phase("GameStart".into()));
+        machine.step(Input::ClientGone);
+
+        let effects = machine.step(Input::ClientAbsent);
+
+        assert_eq!(effects, [Effect::ForgetGame(-42), Effect::EmitState]);
+        assert_eq!(machine.current_game(), None);
+        assert_eq!(machine.view(), View::Now);
     }
 }
