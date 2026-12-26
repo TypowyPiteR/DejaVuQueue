@@ -57,6 +57,7 @@ fn timing() -> Timing {
         session_reload: Duration::from_millis(10),
         stats_delays: vec![Duration::from_millis(30); 40],
         account_wait: Duration::from_millis(10),
+        name_pause: Duration::ZERO,
         reconnect: ReconnectPolicy {
             initial: Duration::from_millis(5),
             max: Duration::from_millis(20),
