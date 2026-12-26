@@ -138,8 +138,15 @@ pub fn count_known(conn: &Connection, puuids: &[String]) -> AppResult<usize> {
     Ok(known as usize)
 }
 
-/// Karta gracza: dane, podsumowanie i wspólne mecze od najnowszego.
-pub fn player_page(conn: &Connection, account_puuid: &str, puuid: &str) -> AppResult<PlayerPage> {
+/// Karta gracza: dane, podsumowanie i wspólne mecze od najnowszego. `exclude_game_id` — mecz
+/// trwający (wybór, start, gra), którego nie liczy się do „ile gier temu”: to jeszcze nie
+/// rozegrana gra [zgłoszenie 21, recenzja].
+pub fn player_page(
+    conn: &Connection,
+    account_puuid: &str,
+    puuid: &str,
+    exclude_game_id: Option<i64>,
+) -> AppResult<PlayerPage> {
     let player = conn
         .query_row(
             r#"
@@ -182,7 +189,8 @@ pub fn player_page(conn: &Connection, account_puuid: &str, puuid: &str) -> AppRe
                    m.queue_id,
                    (SELECT count(*) FROM "match" later
                      WHERE later.account_puuid = m.account_puuid
-                       AND later.created_at_ms > m.created_at_ms)
+                       AND later.created_at_ms > m.created_at_ms
+                       AND (?3 IS NULL OR later.game_id != ?3))
             FROM match_player mp
             JOIN "match" m ON m.game_id = mp.game_id
             LEFT JOIN note n ON n.game_id = m.game_id AND n.puuid = mp.puuid
@@ -190,7 +198,7 @@ pub fn player_page(conn: &Connection, account_puuid: &str, puuid: &str) -> AppRe
             ORDER BY m.created_at_ms DESC
             "#,
         )?
-        .query_map(params![account_puuid, puuid], |row| {
+        .query_map(params![account_puuid, puuid, exclude_game_id], |row| {
             let note = match row.get::<_, Option<i64>>(12)? {
                 Some(id) => Some(NoteRecord {
                     id,
@@ -485,7 +493,7 @@ mod tests {
         upsert_full(&conn, &rec).unwrap();
 
         // Baza trzyma nazwę z klienta; do pokazania jest krótka nazwa trybu 420.
-        let page = player_page(&conn, OWNER, "p1").unwrap();
+        let page = player_page(&conn, OWNER, "p1", None).unwrap();
         assert_eq!(page.matches[0].line.queue_name, "Solo/Duo");
         let lines = shared_matches(&conn, OWNER, "p1", 0, 5).unwrap();
         assert_eq!(lines[0].queue_name, "Solo/Duo");
@@ -511,7 +519,7 @@ mod tests {
         .unwrap();
 
         // Oba zapytania budują `MatchLine`: strona gracza w „Historia” i karty „Teraz”.
-        let page = player_page(&conn, OWNER, "p1").unwrap();
+        let page = player_page(&conn, OWNER, "p1", None).unwrap();
         assert_eq!(page.matches[0].line.duration_s, Some(1500));
         let lines = shared_matches(&conn, OWNER, "p1", 0, 5).unwrap();
         assert_eq!(lines[0].duration_s, Some(1500));
@@ -530,13 +538,23 @@ mod tests {
         upsert_skeleton(&conn, &record(4, 4000, None, &without_p1)).unwrap();
 
         // „Historia”: po meczu 2 były mecze 3 i 4, po meczu 1 — jeszcze mecz 2.
-        let page = player_page(&conn, OWNER, "p1").unwrap();
+        let page = player_page(&conn, OWNER, "p1", None).unwrap();
         let later: Vec<(i64, u32)> = page
             .matches
             .iter()
             .map(|played| (played.line.game_id, played.line.games_since))
             .collect();
         assert_eq!(later, [(2, 2), (1, 3)]);
+
+        // „Historia” w trakcie gry (4): trwająca gra nie liczy się do liczby gier — poprzedni
+        // mecz (2) jest „poprzednim meczem”, nie „3 mecze temu” [zgłoszenie 21, recenzja].
+        let page = player_page(&conn, OWNER, "p1", Some(4)).unwrap();
+        let later: Vec<(i64, u32)> = page
+            .matches
+            .iter()
+            .map(|played| (played.line.game_id, played.line.games_since))
+            .collect();
+        assert_eq!(later, [(2, 1), (1, 2)]);
 
         // Karty „Teraz”: mecz bieżący (4) nie liczy się do liczby gier.
         let lines = shared_matches(&conn, OWNER, "p1", 4, 5).unwrap();
@@ -591,7 +609,7 @@ mod tests {
         )
         .unwrap();
 
-        let page = player_page(&conn, OWNER, "p1").unwrap();
+        let page = player_page(&conn, OWNER, "p1", None).unwrap();
 
         assert_eq!(
             page.player,
@@ -636,7 +654,7 @@ mod tests {
         upsert_full(&conn, &record(1, 1000, Some(true), &five_vs_five())).unwrap();
 
         assert!(matches!(
-            player_page(&conn, OWNER, "nikt"),
+            player_page(&conn, OWNER, "nikt", None),
             Err(AppError::NotFound(_))
         ));
     }
@@ -648,7 +666,7 @@ mod tests {
         upsert_full(&conn, &record(1, 1000, Some(true), &five_vs_five())).unwrap();
         upsert_skeleton(&conn, &record(2, 2000, None, &five_vs_five_skeleton())).unwrap();
 
-        let page = player_page(&conn, OWNER, "p1").unwrap();
+        let page = player_page(&conn, OWNER, "p1", None).unwrap();
 
         assert_eq!(page.matches.len(), 2);
         assert!(!page.matches[0].line.stats_fetched);

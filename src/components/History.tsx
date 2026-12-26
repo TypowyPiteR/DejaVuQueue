@@ -41,11 +41,15 @@ export function History({
   saveNote,
   deleteNote,
   onDraftsChange,
+  currentGameId,
 }: {
   saveNote: SaveNote;
   deleteNote: DeleteNote;
   /** Zgłasza niezapisany tekst notatek — nadrzędny widok zapisuje go, zanim ekran zniknie [D20]. */
   onDraftsChange?: (drafts: MatchDraft[]) => void;
+  /** Mecz trwający (wybór, start, gra): jego wiersz ma godzinę, nie „poprzedni mecz”
+   *  [zgłoszenie 21, recenzja]. */
+  currentGameId?: number | null;
 }) {
   const [query, setQuery] = useState("");
   const [searched, setSearched] = useState("");
@@ -172,6 +176,7 @@ export function History({
             saveNote={saveNote}
             deleteNote={deleteNote}
             report={report}
+            currentGameId={currentGameId}
           />
         )}
       </div>
@@ -185,11 +190,13 @@ function PlayerPanel({
   saveNote,
   deleteNote,
   report,
+  currentGameId,
 }: {
   puuid: string;
   saveNote: SaveNote;
   deleteNote: DeleteNote;
   report: (drafts: MatchDraft[]) => void;
+  currentGameId?: number | null;
 }) {
   const [page, setPage] = useState<PlayerPage | null | undefined>(undefined);
   // Notatki znane stronie: z danych, potem aktualizowane po zapisie i usunięciu.
@@ -395,7 +402,11 @@ function PlayerPanel({
         <span className="chev" aria-hidden="true">
           <IconChevron />
         </span>
-        <span className="m-when">{formatEncounter(line.createdAtMs, line.gamesSince)}</span>
+        <span className="m-when">
+          {line.gameId === currentGameId
+            ? formatWhen(line.createdAtMs)
+            : formatEncounter(line.createdAtMs, line.gamesSince)}
+        </span>
         <span className="m-queue" title={queue}>
           {queue}
         </span>

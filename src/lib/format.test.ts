@@ -108,9 +108,11 @@ describe("formatEncounter i formatWhen", () => {
     try {
       expect(formatEncounter(today, 0, now)).toBe("previous game");
       expect(formatEncounter(today, 1, now)).toBe("2 games ago");
+      expect(formatEncounter(today, 2, now)).toBe("3 games ago");
       expect(formatEncounter(today, 3, now)).toBe("today, 14:05");
       expect(formatEncounter(now - day, 0, now)).toBe("yesterday");
       expect(formatEncounter(now - day, 1, now)).toBe("yesterday");
+      expect(formatEncounter(now - day, 2, now)).toBe("yesterday");
     } finally {
       await i18n.changeLanguage("pl");
     }

@@ -290,6 +290,7 @@ export default function App({ fixedWindow = false }: { fixedWindow?: boolean }) 
           <History
             saveNote={api.saveNote}
             deleteNote={api.deleteNote}
+            currentGameId={appState?.gameId ?? null}
             onDraftsChange={(current) => {
               historyDrafts.current = current;
             }}

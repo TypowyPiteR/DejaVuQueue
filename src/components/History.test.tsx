@@ -181,6 +181,28 @@ describe("History", () => {
     expect(playerPage).toHaveBeenCalledWith("p1");
   });
 
+  it("wiersz trwającej gry ma godzinę, a poprzednia gra — nazwę od liczby gier [zgłoszenie 21]", async () => {
+    searchPlayers.mockResolvedValue(rows);
+    const matches: PlayerMatch[] = [
+      { line: line(9, { gamesSince: 0 }), note: null, myChampionId: 1 },
+      { line: line(8, { gamesSince: 1 }), note: null, myChampionId: 1 },
+    ];
+    playerPage.mockImplementation(async (puuid) => pageFor(puuid, matches));
+    render(<History saveNote={saveNote} deleteNote={deleteNote} currentGameId={9} />);
+
+    const first = await screen.findByRole("button", { name: /KtośInny#123/ });
+    await waitFor(() => expect(first).toHaveAttribute("aria-pressed", "true"));
+    const detail = detailPanel();
+    await within(detail).findByText("KtośInny#123");
+
+    // Trwająca gra: godzina, nie „poprzedni mecz”.
+    expect(within(detail).getByTestId("match-9").querySelector(".m-when")?.textContent).toMatch(
+      /^dziś, \d\d:\d\d$/,
+    );
+    // Poprzednia gra: nazwa od liczby gier.
+    expect(within(detail).getByTestId("match-8").querySelector(".m-when")?.textContent).toBe("2 mecze temu");
+  });
+
   it("po wyszukaniu strona należy do pierwszego gracza z listy wyników", async () => {
     searchPlayers.mockImplementation(async (query) => (query === "" ? rows : query === "mir" ? [rows[1]] : []));
     playerPage.mockImplementation(async (puuid) => pageFor(puuid));

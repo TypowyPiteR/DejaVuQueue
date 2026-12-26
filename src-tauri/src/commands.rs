@@ -780,9 +780,14 @@ pub fn search_players(
     }
 }
 
-/// Strona gracza: dane, podsumowanie i wspólne mecze.
+/// Strona gracza: dane, podsumowanie i wspólne mecze. Trwająca gra (wybór, start, gra) nie liczy
+/// się do „ile gier temu” — to jeszcze nie rozegrana gra [zgłoszenie 21, recenzja].
 #[tauri::command]
-pub fn player_page(db: State<'_, Arc<Db>>, puuid: String) -> AppResult<PlayerPage> {
+pub fn player_page(
+    latest: State<'_, Arc<Latest>>,
+    db: State<'_, Arc<Db>>,
+    puuid: String,
+) -> AppResult<PlayerPage> {
     let conn = db.lock()?;
     let Some(owner) = crate::db::players::owner_puuid(&conn)? else {
         return Err(AppError::core_not_found_args(
@@ -790,7 +795,17 @@ pub fn player_page(db: State<'_, Arc<Db>>, puuid: String) -> AppResult<PlayerPag
             &[&puuid],
         ));
     };
-    crate::db::players::player_page(&conn, &owner, &puuid)
+    let in_progress = latest.app_state.lock().ok().and_then(|state| {
+        state.as_ref().and_then(|state| {
+            matches!(
+                state.phase.as_deref(),
+                Some("ChampSelect" | "GameStart" | "InProgress")
+            )
+            .then_some(state.game_id)
+            .flatten()
+        })
+    });
+    crate::db::players::player_page(&conn, &owner, &puuid, in_progress)
 }
 
 /// Wyposażenie, zaklęcia, runy i statystyki gracza z jednego meczu.
