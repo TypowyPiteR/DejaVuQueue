@@ -34,6 +34,15 @@ fn lenient_i64<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Err
     deserializer.deserialize_any(Lenient)
 }
 
+/// Pole, które w odpowiedzi bywa `null`: czyta się je jak brakujące — wartość domyślna.
+fn null_is_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// `/lol-gameflow/v1/session` — w fazie `None` klient odpowiada 404.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -230,13 +239,18 @@ pub struct LobbyGameConfig {
 }
 
 /// Sesja wyboru postaci (`/lol-champ-select/v1/session`) — w ARAMie sesja gameflow nie istnieje
-/// i skład jest tylko tutaj [zgłoszenie 19]. Czytane pola opisane; reszta pomijana.
+/// i skład jest tylko tutaj [zgłoszenie 19]. Czytane pola opisane; reszta pomijana. Odpowiedź
+/// w trakcie wyboru bywa niekompletna: brakujące pole albo `null` czyta się jako wartość domyślną
+/// (0, pusty tekst, pusta lista) — nieudany odczyt całej sesji zostawiłby drużynę bez kart.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ChampSelectSession {
     /// Komórka lokalnego gracza — identyfikuje go wśród `my_team`.
+    #[serde(deserialize_with = "null_is_default")]
     pub local_player_cell_id: i64,
+    #[serde(deserialize_with = "null_is_default")]
     pub my_team: Vec<ChampSelectPlayer>,
+    #[serde(deserialize_with = "null_is_default")]
     pub their_team: Vec<ChampSelectPlayer>,
 }
 
@@ -244,11 +258,15 @@ pub struct ChampSelectSession {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ChampSelectPlayer {
+    #[serde(deserialize_with = "null_is_default")]
     pub cell_id: i64,
+    #[serde(deserialize_with = "null_is_default")]
     pub summoner_id: u64,
     /// Zaciemniony na etapie wyboru — prawdziwy wraca z pełnym meczem.
+    #[serde(deserialize_with = "null_is_default")]
     pub puuid: String,
     /// `0`, dopóki postać nie jest przydzielona (przeciwnicy w ARAMie do startu meczu).
+    #[serde(deserialize_with = "null_is_default")]
     pub champion_id: i64,
 }
 
@@ -271,5 +289,52 @@ mod champ_select_tests {
         assert_eq!(cs.my_team[0].champion_id, 42);
         assert_eq!(cs.my_team[0].summoner_id, 1005);
         assert_eq!(cs.their_team[0].champion_id, 0);
+    }
+
+    #[test]
+    fn champ_select_session_reads_null_as_a_missing_field() {
+        // Odpowiedź w trakcie wyboru bywa niekompletna: `null` w polu czyta się jak brak pola —
+        // inaczej jedna pusta wartość wywala cały odczyt i drużyna nie ma kart.
+        let json = r#"{"localPlayerCellId": null, "myTeam": [
+            {"cellId": null, "summonerId": null, "championId": null, "puuid": null},
+            {"cellId": 4, "summonerId": 1006, "championId": 91, "puuid": "obf-a"}
+        ], "theirTeam": null}"#;
+
+        let cs: ChampSelectSession = serde_json::from_str(json).expect("sesja z polami null");
+
+        assert_eq!(cs.local_player_cell_id, 0);
+        assert_eq!(cs.my_team.len(), 2);
+        let blank = &cs.my_team[0];
+        assert_eq!(
+            (
+                blank.cell_id,
+                blank.summoner_id,
+                blank.champion_id,
+                blank.puuid.as_str()
+            ),
+            (0, 0, 0, "")
+        );
+        assert_eq!(cs.my_team[1].champion_id, 91);
+        assert!(cs.their_team.is_empty());
+    }
+
+    #[test]
+    fn champ_select_session_reads_missing_fields_as_defaults() {
+        let json = r#"{"myTeam": [{}]}"#;
+
+        let cs: ChampSelectSession = serde_json::from_str(json).unwrap();
+
+        assert_eq!(cs.local_player_cell_id, 0);
+        assert!(cs.their_team.is_empty());
+        let player = &cs.my_team[0];
+        assert_eq!(
+            (
+                player.cell_id,
+                player.summoner_id,
+                player.champion_id,
+                player.puuid.as_str()
+            ),
+            (0, 0, 0, "")
+        );
     }
 }

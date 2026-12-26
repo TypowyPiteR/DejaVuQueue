@@ -8,7 +8,7 @@ mod mock_lcu;
 mod lobby;
 
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -1259,6 +1259,7 @@ async fn demo_scenario_drives_the_real_supervisor() {
     use std::sync::atomic::Ordering;
 
     // Dziennik na czas testu: proces testów integracyjnych ma własny, w folderze tymczasowym.
+    let _turn = JournalTurn::take();
     let journal_dir = journal_dir();
     let scenario = Demo::launch();
     let db = Arc::new(open_in_memory().unwrap());
@@ -1535,11 +1536,49 @@ async fn demo_scenario_drives_the_real_supervisor() {
     task.abort();
 }
 
+/// Dziennik jest jeden na proces testów, a `journal::start` przestawia jego katalog: testy, które
+/// czytają plik dziennika, idą jedna po drugiej — inaczej jedna przestawiłaby katalog drugiej
+/// w trakcie czytania.
+static JOURNAL_TURN: AtomicBool = AtomicBool::new(false);
+
+/// Kolej testów czytających dziennik; zwolniona z końcem testu (także paniką).
+struct JournalTurn;
+
+impl JournalTurn {
+    fn take() -> Self {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while JOURNAL_TURN
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            assert!(
+                Instant::now() < deadline,
+                "poprzedni test czytający dziennik nie kończy się"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Self
+    }
+}
+
+impl Drop for JournalTurn {
+    fn drop(&mut self) {
+        JOURNAL_TURN.store(false, Ordering::Release);
+    }
+}
+
 /// Katalog dziennika na czas testu, który go sprawdza.
 fn journal_dir() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     dejavu_queue_lib::journal::start(dir.path());
     dir
+}
+
+/// Treść dziennika po zapisaniu dotychczasowych wpisów.
+fn journal_text(dir: &tempfile::TempDir) -> String {
+    dejavu_queue_lib::journal::settle();
+    std::fs::read_to_string(dir.path().join(dejavu_queue_lib::journal::LOG_FILE))
+        .expect("plik dziennika")
 }
 
 /// Zgłoszenie 9, pkt 2: mecz poza zakresem [D17] (tu narzędzie treningowe) niczego nie zapisuje,
@@ -2609,5 +2648,141 @@ async fn an_aram_pick_shows_the_user_in_their_own_team_when_cells_repeat() {
             .count(),
         5
     );
+    harness.task.abort();
+}
+
+/// Sesja wyboru postaci, której nie da się odczytać (odpowiedź w nieznanym kształcie), jest
+/// ponawiana jak brak wyboru — a dziennik mówi o prawdziwej przyczynie. Wcześniejsza wersja
+/// zapisywała każdą porażkę jako „brak wyboru”.
+#[tokio::test]
+async fn an_unreadable_champ_select_is_retried_and_its_cause_is_journaled() {
+    let _turn = JournalTurn::take();
+    let journal_dir = journal_dir();
+    // Klient nie ma jeszcze sesji wyboru postaci (404).
+    let mock = MockLcu::start(aram_routes()).await;
+    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
+    wait_hits(&harness, CHAMP_SELECT_PATH, 2).await;
+
+    // Klient odpowiada, ale nie sesją: odczyt jest ponawiany, a drużyny nie ma.
+    harness
+        .mock
+        .set(
+            CHAMP_SELECT_PATH,
+            br#"{"localPlayerCellId": "three"}"#.to_vec(),
+        )
+        .await;
+    let before = harness.mock.hit_count(CHAMP_SELECT_PATH);
+    wait_hits(&harness, CHAMP_SELECT_PATH, before + 2).await;
+    assert_eq!(
+        harness.events.count("now"),
+        0,
+        "karty z odczytu, który się nie udał"
+    );
+
+    // Klient odpowiada sesją: drużyna jest.
+    harness
+        .mock
+        .set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
+        .await;
+    let now = harness.events.first("now", shows_synthetic_pick).await;
+    assert_eq!(champions(&now, "allies"), [91, 17, 23, 51]);
+
+    let text = journal_text(&journal_dir);
+    for expected in ["session retry kind=not-found", "session retry kind=json"] {
+        assert!(
+            text.contains(expected),
+            "brak w dzienniku: {expected}\n{text}"
+        );
+    }
+    harness.task.abort();
+}
+
+/// Odpowiedzi klienta dla wyboru ARAM po lobby: jak [`aram_routes`] oraz lobby kolejki 450 —
+/// jego numer jest zapamiętywany na wybór postaci (sesja wyboru go nie niesie).
+fn aram_routes_after_lobby() -> Vec<(String, Vec<u8>)> {
+    let me = json!({
+        "summonerId": ME_SUMMONER_ID,
+        "puuid": ME,
+        "summonerIconId": 29,
+        "isBot": false,
+        "isSpectator": false,
+    });
+    let mut routes = aram_routes();
+    routes.push((
+        "/lol-lobby/v2/lobby".to_string(),
+        serde_json::to_vec(&json!({
+            "members": [me],
+            "localMember": me,
+            "gameConfig": {"queueId": 450, "maxLobbySize": 5},
+        }))
+        .unwrap(),
+    ));
+    routes
+}
+
+/// Diagnostyka wyboru ARAM: dziennik mówi, jak wyglądał wybór — jak poznano lokalnego gracza,
+/// ile osób po obu stronach, ile ma już postać i jaka to kolejka — bez identyfikatorów i nazw.
+#[tokio::test]
+async fn the_journal_describes_the_champ_select_pick() {
+    let _turn = JournalTurn::take();
+    let journal_dir = journal_dir();
+    let mock = MockLcu::start(aram_routes_after_lobby()).await;
+    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
+        .await;
+    let harness = start_timing_at(mock, true, timing(), "Lobby").await;
+    // Lobby kolejki 450 przeczytane: jego numer jest zapamiętany na wybór postaci.
+    harness
+        .events
+        .first("lobby", |lobby| {
+            lobby["members"]
+                .as_array()
+                .is_some_and(|members| members.len() == 1)
+        })
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+    harness.events.first("now", shows_synthetic_pick).await;
+
+    let text = journal_text(&journal_dir);
+    assert!(
+        text.contains(
+            "champ-select local=by-cell my=5 their=5 my-champions=5 their-champions=0 queue=450"
+        ),
+        "brak w dzienniku: champ-select local=by-cell my=5 their=5 my-champions=5 their-champions=0 queue=450\n{text}"
+    );
+    harness.task.abort();
+}
+
+/// Identyfikator syntetyczny jest stały przez cały wybór: postacie się zmieniają (przetasowanie,
+/// zamiana w drużynie), mecz na ekranie — nie. Ten sam `gameId`, sygnał „znaleziono grę” raz.
+#[tokio::test]
+async fn an_aram_pick_keeps_its_id_while_the_picks_change() {
+    let mock = MockLcu::start(aram_routes()).await;
+    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
+        .await;
+    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
+
+    let first = harness.events.first("now", shows_synthetic_pick).await;
+    let id = first["gameId"].as_i64().expect("id syntetyczny");
+
+    // Sojusznik z komórki 1 zamienia postać.
+    harness
+        .mock
+        .set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 64, 23, 51]))
+        .await;
+    let changed = harness
+        .events
+        .first("now", |now| {
+            shows_synthetic_pick(now) && now["allies"][1]["championId"] == json!(64)
+        })
+        .await;
+    assert_eq!(changed["gameId"].as_i64(), Some(id), "ten sam wybór");
+    assert_eq!(champions(&changed, "allies"), [91, 64, 23, 51]);
+    // Zapisany szkielet ma nową postać pod tym samym identyfikatorem.
+    let row = get_match(&harness.db.lock().unwrap(), id)
+        .unwrap()
+        .expect("szkielet syntetyczny");
+    assert!(row.players.iter().any(|player| player.champion_id == 64));
+    // Sygnał „znaleziono grę” raz na mecz: zmiana postaci nie jest nową grą.
+    assert_eq!(harness.events.count("game-found"), 1);
     harness.task.abort();
 }

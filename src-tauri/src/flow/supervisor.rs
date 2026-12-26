@@ -1031,9 +1031,16 @@ impl<S: Source> Supervisor<S> {
     /// miał kartę „Ja”; puuid pozostałych jest zaciemniony przez klienta, więc ich liczniki
     /// wspólnych meczów wypełnią się dopiero z pełnym meczem. Lokalny gracz jest szukany tylko
     /// w `myTeam` ([`local_player`]): przeciwnik o tym samym numerze komórki albo identyfikatorze
-    /// przywoływacza nie jest użytkownikiem i nie dostaje jego puuid. `None` — nie ma sesji wyboru.
-    async fn champ_select_session(&self, live: &mut Live<S>, lcu: &S) -> Option<GameflowSession> {
-        let select = lcu.champ_select().await.ok()??;
+    /// przywoływacza nie jest użytkownikiem i nie dostaje jego puuid. `Ok(None)` — klient nie ma
+    /// sesji wyboru (404); `Err` — odczyt się nie udał.
+    async fn champ_select_session(
+        &self,
+        live: &Live<S>,
+        lcu: &S,
+    ) -> AppResult<Option<GameflowSession>> {
+        let Some(select) = lcu.champ_select().await? else {
+            return Ok(None);
+        };
         let queue_id = live.lobby_queue_id.unwrap_or(0);
         // Identyfikator jest świeży, gdy maszyna go nie pamięta jako bieżącego meczu: po uniku
         // jego szkielet znika, więc kolejny wybór dostaje nowy — inaczej sesja z tym samym id
@@ -1056,7 +1063,7 @@ impl<S: Source> Supervisor<S> {
         // bywają te same po obu stronach, więc przeciwnik ani nie jest użytkownikiem, ani nie
         // dostaje jego puuid (w bazie gracz meczu ma klucz `puuid` — zapis przeciwnika z
         // identyfikatorem konta zastąpiłby wiersz użytkownika).
-        let local = local_player(&select, account.as_ref());
+        let (local, how) = local_player(&select, account.as_ref());
         let account_puuid = account.map_or_else(String::new, |account| account.puuid);
         let ally = |(index, player): (usize, &ChampSelectPlayer)| -> TeamPlayer {
             TeamPlayer {
@@ -1070,7 +1077,7 @@ impl<S: Source> Supervisor<S> {
                 champion_id: player.champion_id,
             }
         };
-        Some(GameflowSession {
+        let session = GameflowSession {
             phase: "ChampSelect".into(),
             game_data: GameflowGameData {
                 game_id,
@@ -1091,7 +1098,23 @@ impl<S: Source> Supervisor<S> {
                     })
                     .collect(),
             },
-        })
+        };
+        // Dziennik: jak wyglądał wybór — jak poznano lokalnego gracza, ile osób po obu stronach,
+        // ile ma już postać i jaka to kolejka (publiczny numer). Bez identyfikatorów i nazw;
+        // o szkieletcie mówią własne wpisy.
+        journal::log(
+            "champ-select",
+            format!(
+                "local={} my={} their={} my-champions={} their-champions={} queue={}",
+                how,
+                select.my_team.len(),
+                select.their_team.len(),
+                with_champion(&select.my_team),
+                with_champion(&select.their_team),
+                queue_id
+            ),
+        );
+        Ok(Some(session))
     }
 
     async fn load_session(&self, live: &mut Live<S>) {
@@ -1121,9 +1144,17 @@ impl<S: Source> Supervisor<S> {
                     live.account = asked_account(lcu.as_ref()).await.ok().flatten();
                 }
                 match self.champ_select_session(live, lcu.as_ref()).await {
-                    Some(session) => session,
-                    None => {
+                    Ok(Some(session)) => session,
+                    // Klient nie ma sesji wyboru postaci.
+                    Ok(None) => {
                         journal::log("session", "retry kind=not-found");
+                        Self::retry_later(live);
+                        return;
+                    }
+                    // Odczyt się nie udał (timeout, inny kod niż 404, odpowiedź w nieznanym
+                    // kształcie): dziennik mówi o przyczynie — to nie jest brak wyboru.
+                    Err(error) => {
+                        journal::log("session", format!("retry kind={}", error.kind()));
                         Self::retry_later(live);
                         return;
                     }
@@ -1587,23 +1618,36 @@ pub async fn wait_for_stats_with<S: Source>(
     false
 }
 
-/// Pozycja lokalnego gracza wśród sojuszników (`myTeam`) sesji wyboru postaci: po komórce, a gdy
-/// żadna nie pasuje — po identyfikatorze przywoływacza konta. `None`, gdy go tam nie ma. Tylko
-/// `myTeam`: komórki i identyfikatory przywoływaczy bywają te same po obu stronach (zamiana
-/// drużyn, utrata gracza), więc ktoś w `theirTeam` o numerze komórki lokalnego gracza nie jest
-/// użytkownikiem i nie może dostać jego puuid.
-fn local_player(select: &ChampSelectSession, account: Option<&CurrentSummoner>) -> Option<usize> {
-    select
+/// Pozycja lokalnego gracza wśród sojuszników (`myTeam`) sesji wyboru postaci i jak go poznano
+/// (do dziennika): po komórce, a gdy żadna nie pasuje — po identyfikatorze przywoływacza konta.
+/// `None`, gdy go tam nie ma. Tylko `myTeam`: komórki i identyfikatory przywoływaczy bywają te
+/// same po obu stronach (zamiana drużyn, utrata gracza), więc ktoś w `theirTeam` o numerze komórki
+/// lokalnego gracza nie jest użytkownikiem i nie może dostać jego puuid.
+fn local_player(
+    select: &ChampSelectSession,
+    account: Option<&CurrentSummoner>,
+) -> (Option<usize>, &'static str) {
+    let by_cell = select
         .my_team
         .iter()
-        .position(|player| player.cell_id == select.local_player_cell_id)
-        .or_else(|| {
-            let summoner_id = account?.summoner_id;
-            select
-                .my_team
-                .iter()
-                .position(|player| player.summoner_id != 0 && player.summoner_id == summoner_id)
-        })
+        .position(|player| player.cell_id == select.local_player_cell_id);
+    let by_summoner = || {
+        let summoner_id = account?.summoner_id;
+        select
+            .my_team
+            .iter()
+            .position(|player| player.summoner_id != 0 && player.summoner_id == summoner_id)
+    };
+    match (by_cell, by_summoner()) {
+        (Some(index), _) => (Some(index), "by-cell"),
+        (None, Some(index)) => (Some(index), "by-summoner"),
+        (None, None) => (None, "none"),
+    }
+}
+
+/// Ile osób drużyny ma już przydzieloną postać.
+fn with_champion(team: &[ChampSelectPlayer]) -> usize {
+    team.iter().filter(|player| player.champion_id != 0).count()
 }
 
 /// Czy lista graczy sesji zawiera konto `puuid` — czy sesja opisuje mecz tego konta.
@@ -1802,8 +1846,16 @@ mod tests {
             summoner_id: 1005,
         };
 
-        assert_eq!(local_player(&select, Some(&account)), Some(3));
-        assert_eq!(local_player(&select, None), Some(3));
+        assert_eq!(local_player(&select, Some(&account)), (Some(3), "by-cell"));
+        assert_eq!(local_player(&select, None), (Some(3), "by-cell"));
+
+        // Obie wskazówki pasują do różnych osób (niespójne dane): decyduje komórka.
+        let torn = ChampSelectSession {
+            local_player_cell_id: 0,
+            my_team: vec![player(0, 1006), player(1, 1005)],
+            their_team: Vec::new(),
+        };
+        assert_eq!(local_player(&torn, Some(&account)), (Some(0), "by-cell"));
 
         // Komórka lokalnego gracza nie pasuje do żadnego sojusznika (numeracja się zmieniła):
         // o użytkowniku mówi identyfikator przywoływacza konta.
@@ -1812,8 +1864,11 @@ mod tests {
             my_team: vec![player(5, 1006), player(6, 1005)],
             their_team: select.their_team.clone(),
         };
-        assert_eq!(local_player(&renumbered, Some(&account)), Some(1));
-        assert_eq!(local_player(&renumbered, None), None);
+        assert_eq!(
+            local_player(&renumbered, Some(&account)),
+            (Some(1), "by-summoner")
+        );
+        assert_eq!(local_player(&renumbered, None), (None, "none"));
 
         // Konto po stronie przeciwników — z tym samym numerem komórki i identyfikatorem: nikt
         // wśród sojuszników nie jest użytkownikiem, więc nikt nie dostaje jego puuid.
@@ -1822,7 +1877,7 @@ mod tests {
             my_team: vec![player(0, 1006), player(1, 1007)],
             their_team: vec![player(0, 1011), player(3, 1005)],
         };
-        assert_eq!(local_player(&swapped, Some(&account)), None);
+        assert_eq!(local_player(&swapped, Some(&account)), (None, "none"));
 
         // Identyfikator 0 nie jest niczyim identyfikatorem.
         let unnamed = ChampSelectSession {
@@ -1834,6 +1889,6 @@ mod tests {
             summoner_id: 0,
             ..account.clone()
         };
-        assert_eq!(local_player(&unnamed, Some(&no_account)), None);
+        assert_eq!(local_player(&unnamed, Some(&no_account)), (None, "none"));
     }
 }
