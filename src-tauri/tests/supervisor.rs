@@ -3088,7 +3088,7 @@ fn aram_routes_after_lobby() -> Vec<(String, Vec<u8>)> {
         serde_json::to_vec(&json!({
             "members": [me],
             "localMember": me,
-            "gameConfig": {"queueId": 450, "maxLobbySize": 5},
+            "gameConfig": {"queueId": 450, "maxLobbySize": 5, "gameMode": "KIWI"},
         }))
         .unwrap(),
     ));
@@ -3124,6 +3124,109 @@ async fn the_journal_describes_the_champ_select_pick() {
         ),
         "brak w dzienniku: champ-select local=by-cell my=5 their=5 my-champions=5 their-champions=0 queue=450\n{text}"
     );
+    harness.task.abort();
+}
+
+/// Wybór ARAM: Chaos po lobby ARAM, zanim klient przydzieli postacie (w tym trybie dopiero
+/// kilkanaście sekund po starcie wyboru) [zgłoszenie 20]: lobby mówi, że to ARAM (tryb `KIWI`),
+/// więc skład z sesji wyboru jest przyjęty od razu — karty pokazują się bez postaci, a postacie
+/// dochodzą przy odświeżeniu składu.
+#[tokio::test]
+async fn an_aram_pick_without_champions_yet_shows_the_team_after_an_aram_lobby() {
+    let mock = MockLcu::start(aram_routes_after_lobby()).await;
+    mock.set(CHAMP_SELECT_PATH, aram_champ_select(0, [0, 0, 0, 0]))
+        .await;
+    mock.set(SESSION_PATH, previous_game_session("EndOfGame"))
+        .await;
+    let harness = start_timing_at(mock, true, timing(), "Lobby").await;
+    harness
+        .events
+        .first("lobby", |lobby| {
+            lobby["members"]
+                .as_array()
+                .is_some_and(|members| members.len() == 1)
+        })
+        .await;
+    // Klient w wyborze odpowiada jeszcze sesją poprzedniego (skończonego) meczu.
+    harness.mock.set_phase("ChampSelect").await;
+
+    let now = harness.events.first("now", shows_synthetic_pick).await;
+    assert_eq!(champions(&now, "allies"), [0, 0, 0, 0]);
+    assert_eq!(champions(&now, "enemies"), [0; 5]);
+
+    // Postacie przychodzą w trakcie wyboru: te same karty, uzupełnione postacie.
+    harness
+        .mock
+        .set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
+        .await;
+    let filled = harness
+        .events
+        .first("now", |now| {
+            shows_synthetic_pick(now) && now["allies"][0]["championId"] == json!(91)
+        })
+        .await;
+    assert_eq!(champions(&filled, "allies"), [91, 17, 23, 51]);
+    harness.task.abort();
+}
+
+/// Klasyczny wybór po lobby klasycznym (tryb `CLASSIC`): sojusznicy jeszcze bez postaci, więc
+/// sesja wyboru nie jest przyjmowana jako ARAM — złagodzona sygnatura dotyczy tylko lobby ARAM
+/// [zgłoszenie 20]. Odrzucenie trafia do dziennika z liczbami.
+#[tokio::test]
+async fn a_classic_pick_after_a_classic_lobby_waits_for_the_gameflow_session() {
+    let _turn = JournalTurn::take();
+    let journal_dir = journal_dir();
+    let me = json!({
+        "summonerId": ME_SUMMONER_ID,
+        "puuid": ME,
+        "summonerIconId": 29,
+        "isBot": false,
+        "isSpectator": false,
+    });
+    let mut routes = aram_routes();
+    routes.push((
+        "/lol-lobby/v2/lobby".to_string(),
+        serde_json::to_vec(&json!({
+            "members": [me],
+            "localMember": me,
+            "gameConfig": {"queueId": 420, "maxLobbySize": 5, "gameMode": "CLASSIC"},
+        }))
+        .unwrap(),
+    ));
+    let mock = MockLcu::start(routes).await;
+    mock.set(CHAMP_SELECT_PATH, aram_champ_select(0, [0, 0, 0, 0]))
+        .await;
+    mock.set(SESSION_PATH, previous_game_session("EndOfGame"))
+        .await;
+    let harness = start_timing_at(mock, true, timing(), "Lobby").await;
+    harness
+        .events
+        .first("lobby", |lobby| {
+            lobby["members"]
+                .as_array()
+                .is_some_and(|members| members.len() == 1)
+        })
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+
+    wait_hits(&harness, CHAMP_SELECT_PATH, 2).await;
+    assert!(
+        harness
+            .events
+            .matching("now", &|now| shows_synthetic_pick(now))
+            .is_empty(),
+        "mecz syntetyczny z klasycznego wyboru"
+    );
+    let text = journal_text(&journal_dir);
+    for expected in [
+        "champ-select rejected my=5 their=5 my-champions=0 their-champions=0 queue=420",
+        "session retry reason=champ-select-not-aram",
+    ] {
+        assert!(
+            text.contains(expected),
+            "brak w dzienniku: {expected}\n{text}"
+        );
+    }
     harness.task.abort();
 }
 
@@ -3295,6 +3398,7 @@ async fn a_classic_pick_behind_a_finished_game_is_left_to_the_gameflow_session()
 
     let text = journal_text(&journal_dir);
     for expected in [
+        "champ-select rejected my=5 their=5 my-champions=0 their-champions=0 queue=0",
         "session retry reason=champ-select-not-aram",
         "session retry reason=finished-game",
     ] {

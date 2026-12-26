@@ -236,6 +236,8 @@ pub struct LobbyMember {
 pub struct LobbyGameConfig {
     pub queue_id: i64,
     pub max_lobby_size: i64,
+    /// Tryb gry wg klienta, np. `KIWI` (ARAM) — [zgłoszenie 20].
+    pub game_mode: String,
 }
 
 /// Sesja wyboru postaci (`/lol-champ-select/v1/session`) — w ARAMie sesja gameflow nie istnieje

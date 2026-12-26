@@ -221,6 +221,10 @@ struct Live<S> {
     /// Kolejka z ostatnio widzianego lobby — w ARAMie sesja wyboru postaci jej nie niesie
     /// [zgłoszenie 19].
     lobby_queue_id: Option<i64>,
+    /// Tryb gry z ostatnio widzianego lobby — `KIWI` to ARAM [zgłoszenie 20]: zostaje na czas
+    /// wyboru, żeby znać tryb, zanim klient poda sesję gameflow (w ARAM: Chaos odpowiedź bywa
+    /// sesją poprzedniego meczu, a postacie przychodzą dopiero kilkanaście sekund po starcie).
+    lobby_game_mode: Option<String>,
     /// Kiedy lobby było ostatnio czytane (przerwa między odczytami jak przy sesji).
     last_lobby_load: Option<Instant>,
     /// Zdarzenie lobby przyszło w czasie przerwy: odczyt na najbliższym tyknięciu.
@@ -314,6 +318,7 @@ impl<S> Live<S> {
             postgame_editing: false,
             lobby: None,
             lobby_queue_id: None,
+            lobby_game_mode: None,
             last_lobby_load: None,
             pending_lobby: false,
             lobby_ticks: 0,
@@ -1092,14 +1097,31 @@ impl<S: Source> Supervisor<S> {
         // Sygnatura ARAM: obie drużyny znane, sojusznicy z przydzielonymi postaciami (w ARAMie
         // losowane na start), przeciwnicy bez — ich postacie klient ujawnia dopiero przy starcie
         // meczu. Klasyczny wybór tak nie wygląda, a jego skład niesie sesja gameflow.
+        // [zgłoszenie 20] W ARAM: Chaos klient przydziela postacie dopiero kilkanaście sekund po
+        // starcie wyboru — gdy lobby mówi, że to ARAM (tryb `KIWI`), brak postaci u sojuszników
+        // nie odrzuca składu: karty pokazują się od razu, a postacie dochodzą z odświeżeniem.
+        let aram_lobby = live.lobby_game_mode.as_deref() == Some("KIWI");
         if select.my_team.is_empty()
             || select.their_team.is_empty()
-            || select.my_team.iter().any(|player| player.champion_id == 0)
+            || (!aram_lobby && select.my_team.iter().any(|player| player.champion_id == 0))
             || select
                 .their_team
                 .iter()
                 .any(|player| player.champion_id != 0)
         {
+            // Dziennik: dlaczego skład nie jest w kształcie ARAM — liczby jak w udanym wpisie
+            // [zgłoszenie 20].
+            journal::log(
+                "champ-select",
+                format!(
+                    "rejected my={} their={} my-champions={} their-champions={} queue={}",
+                    select.my_team.len(),
+                    select.their_team.len(),
+                    with_champion(&select.my_team),
+                    with_champion(&select.their_team),
+                    live.lobby_queue_id.unwrap_or(0)
+                ),
+            );
             return ChampPick::NotAram;
         }
         let queue_id = live.lobby_queue_id.unwrap_or(0);
@@ -1482,8 +1504,10 @@ impl<S: Source> Supervisor<S> {
                 return;
             }
         };
-        // Kolejka zapamiętana na wybór postaci ARAM: sesja wyboru jej nie niesie [zgłoszenie 19].
+        // Kolejka i tryb zapamiętane na wybór postaci ARAM: sesja wyboru ich nie niesie
+        // [zgłoszenie 19, 20].
         live.lobby_queue_id = Some(lobby.game_config.queue_id);
+        live.lobby_game_mode = Some(lobby.game_config.game_mode.clone());
         // Konto użytkownika jak przy sesji: niepełna odpowiedź klienta nie jest zapamiętywana.
         if live
             .account
