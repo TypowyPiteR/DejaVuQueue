@@ -40,6 +40,8 @@ pub struct MockLcu {
     responders: Responders,
     sockets: Arc<Mutex<Vec<WsSink>>>,
     stop: watch::Sender<bool>,
+    serve: tokio::task::JoinHandle<()>,
+    connections: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
 }
 
 impl MockLcu {
@@ -58,9 +60,10 @@ impl MockLcu {
         let hits = Arc::new(Mutex::new(Vec::new()));
         let sockets = Arc::new(Mutex::new(Vec::new()));
         let responders: Responders = Arc::new(AsyncMutex::new(HashMap::new()));
+        let connections = Arc::new(Mutex::new(Vec::new()));
         let (stop, stopped) = watch::channel(false);
 
-        tokio::spawn(serve(
+        let serve = tokio::spawn(serve(
             listener,
             tls,
             token.clone(),
@@ -68,6 +71,7 @@ impl MockLcu {
             responders.clone(),
             hits.clone(),
             sockets.clone(),
+            connections.clone(),
             stopped,
         ));
 
@@ -79,6 +83,8 @@ impl MockLcu {
             responders,
             sockets,
             stop,
+            serve,
+            connections,
         }
     }
 
@@ -171,13 +177,27 @@ impl MockLcu {
         }
     }
 
-    /// Zamyka gniazda i przestaje nasłuchiwać — jak zakończony klient League.
+    /// Zamyka gniazda i przestaje nasłuchiwać — jak zakończony klient League. Po powrocie port
+    /// odrzuca nowe połączenia, a wszystkie dotychczasowe (także przyjęte w trakcie zamykania)
+    /// są zerwane.
     pub async fn stop(self) {
+        self.stop.send_replace(true);
+        // Listener należy do zadania `serve`: czekamy na jego koniec, żeby port był zwolniony
+        // jeszcze przed powrotem z `stop()`.
+        let _ = self.serve.await;
+        // Gniazda dołączone w trakcie zamykania też dostają `Close`.
         let sinks = self.sockets.lock().expect("gniazda").clone();
         for sink in sinks {
             let _ = sink.lock().await.send(Message::Close(None)).await;
         }
-        self.stop.send_replace(true);
+        // Zerwij wszystkie przyjęte połączenia, także te w trakcie TLS albo obsługi żądania.
+        let connections: Vec<_> =
+            std::mem::take(&mut *self.connections.lock().expect("połączenia"));
+        for connection in connections {
+            connection.abort();
+            let _ = connection.await;
+        }
+        self.sockets.lock().expect("gniazda").clear();
     }
 }
 
@@ -242,10 +262,12 @@ async fn serve(
     responders: Responders,
     hits: Arc<Mutex<Vec<String>>>,
     sockets: Arc<Mutex<Vec<WsSink>>>,
+    connections: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     mut stopped: watch::Receiver<bool>,
 ) {
     loop {
         let stream = tokio::select! {
+            biased;
             _ = stopped.changed() => break,
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => stream,
@@ -261,7 +283,7 @@ async fn serve(
             sockets.clone(),
             stopped.clone(),
         );
-        tokio::spawn(async move {
+        let connection = tokio::spawn(async move {
             if let Ok(stream) = tls.accept(stream).await {
                 let _ = handle(
                     stream,
@@ -275,6 +297,7 @@ async fn serve(
                 .await;
             }
         });
+        connections.lock().expect("połączenia").push(connection);
     }
 }
 
