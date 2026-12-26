@@ -52,6 +52,9 @@ pub struct Timing {
     pub stats_delays: Vec<Duration>,
     /// Odstęp między pytaniami o konto klienta, który już odpowiada, a jeszcze się nie loguje.
     pub account_wait: Duration,
+    /// Przerwa między kolejnymi pytaniami o nazwy graczy (sesja i lobby) — żeby nie słać ich
+    /// do klienta jednym ciągiem.
+    pub name_pause: Duration,
     /// Polityka ponownych połączeń gniazda zdarzeń.
     pub reconnect: ReconnectPolicy,
     /// Co jaki czas faza jest sprawdzana żądaniem także przy ruchliwym gnieździe zdarzeń.
@@ -77,6 +80,7 @@ impl Default for Timing {
             session_reload: Duration::from_secs(2),
             stats_delays,
             account_wait: Duration::from_secs(5),
+            name_pause: Duration::from_millis(150),
             reconnect: ReconnectPolicy::default(),
             phase_check: Duration::from_secs(30),
             absent_after: minute / 6,
@@ -1355,10 +1359,16 @@ impl<S: Source> Supervisor<S> {
             .iter()
             .chain(&session.game_data.team_two)
             .filter(|member| !member.puuid.is_empty() && member.puuid != account.puuid);
+        let mut asked = false;
         for member in members {
             if live.names.contains_key(&member.puuid) || live.name_misses.contains(&member.puuid) {
                 continue;
             }
+            // Pytania o nazwy nie idą do klienta jednym ciągiem — między kolejnymi jest przerwa.
+            if asked {
+                time::sleep(self.timing.name_pause).await;
+            }
+            asked = true;
             match lcu.summoner(member.summoner_id).await {
                 Ok(summoner) => {
                     live.names.insert(member.puuid.clone(), summoner);
@@ -1450,6 +1460,7 @@ impl<S: Source> Supervisor<S> {
         };
         let mut puuids = Vec::new();
         let mut persons = Vec::new();
+        let mut asked = false;
         for member in &lobby.members {
             // Boty (puste `puuid`) i widzowie nie są graczami lobby.
             if member.puuid.is_empty() || member.is_bot || member.is_spectator {
@@ -1463,7 +1474,12 @@ impl<S: Source> Supervisor<S> {
                 name.clone()
             } else {
                 // Nazwa jak przy meczu: z pytania o przywoływacza. Nieudane pytanie niczego nie
-                // zapamiętuje — karta jest bez nazwy do następnego odczytu lobby.
+                // zapamiętuje — karta jest bez nazwy do następnego odczytu lobby. Pytania o nazwy
+                // nie idą jednym ciągiem — między kolejnymi jest przerwa.
+                if asked {
+                    time::sleep(self.timing.name_pause).await;
+                }
+                asked = true;
                 let looked = lcu
                     .summoner(member.summoner_id)
                     .await

@@ -59,6 +59,59 @@ fn lobby_body(others: &[u64]) -> Vec<u8> {
     .unwrap()
 }
 
+/// Pytania o nazwy osób lobby idą z przerwą — nie jednym ciągiem; liczba pytań nie przekracza
+/// liczby pozostałych osób w lobby.
+#[tokio::test]
+async fn lobby_name_lookups_are_spaced_and_bounded() {
+    let times = Arc::new(Mutex::new(Vec::<Instant>::new()));
+    let mut routes = base_routes();
+    routes.retain(|(path, _)| !path.starts_with("/lol-summoner/v1/summoners/"));
+    routes.push((
+        QUEUES_PATH.to_string(),
+        br#"[{"id":450,"description":"ARAM","mapId":12}]"#.to_vec(),
+    ));
+    let mock = MockLcu::start(routes).await;
+    let members = [1006, 1007, 1008, 1009];
+    for (path, body) in name_routes() {
+        if !members.iter().any(|id| path.ends_with(&id.to_string())) {
+            continue;
+        }
+        let times = Arc::clone(&times);
+        mock.respond_with(&path, move |_| {
+            times.lock().unwrap().push(Instant::now());
+            Some(body.clone())
+        })
+        .await;
+    }
+    mock.set(LOBBY_PATH, lobby_body(&members)).await;
+    let mut spaced = timing();
+    spaced.name_pause = Duration::from_millis(30);
+    let harness = start_timing_at(mock, true, spaced, "Lobby").await;
+    harness
+        .events
+        .first("lobby", |view| {
+            view["members"]
+                .as_array()
+                .is_some_and(|members| members.len() == 5)
+        })
+        .await;
+
+    let times = times.lock().unwrap().clone();
+    assert_eq!(times.len(), 4, "pytania o nazwy pozostałych osób lobby");
+    for pair in times.windows(2) {
+        let gap = pair[1] - pair[0];
+        assert!(
+            gap >= Duration::from_millis(24),
+            "przerwa {gap:?} za krótka"
+        );
+    }
+    assert!(
+        harness.mock.hit_count("/lol-summoner/v1/summoners/") <= 4,
+        "pytania o nazwy ponad lobby"
+    );
+    harness.task.abort();
+}
+
 /// Lobby klienta jest pokazywane na ekranie: użytkownik pierwszy, pozostali z nazwami i historią
 /// z bazy; boty i widzowie pomijani, poświadczenia z odpowiedzi klienta nie trafiają do payloadu.
 #[tokio::test]

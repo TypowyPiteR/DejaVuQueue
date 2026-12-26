@@ -113,7 +113,14 @@ pub fn corner(size: PhysicalSize<u32>, area: &WorkArea) -> PhysicalPosition<i32>
 /// monitorze 2560×1440 w skali 100% interfejs jest ×1,33, a w skali Windows 125% — ×1,07
 /// (fizycznie zawsze ×1,33).
 pub fn zoom_for(window_height: u32, monitor_scale: f64) -> f64 {
-    f64::from(window_height) / DESIGN_HEIGHT / monitor_scale
+    // Skala 0, ujemna albo niefinitywna dawałaby dzielenie przez zero albo bzdurny wynik —
+    // liczymy ją jak 100%.
+    let scale = if monitor_scale.is_finite() && monitor_scale > 0.0 {
+        monitor_scale
+    } else {
+        1.0
+    };
+    f64::from(window_height) / DESIGN_HEIGHT / scale
 }
 
 /// Dopasowuje okno do rozmiaru: stały rozmiar bez zmieniania i maksymalizacji, wyśrodkowany
@@ -217,6 +224,18 @@ mod tests {
         assert!(near(zoom_for(1120, 1.25), (4.0 / 3.0) / 1.25));
         // Okno ściśnięte obszarem roboczym: interfejs proporcjonalnie mniejszy.
         assert!(near(zoom_for(800, 1.0), 800.0 / 840.0));
+    }
+
+    #[test]
+    fn a_zero_or_broken_monitor_scale_counts_as_one() {
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        // Skala 0 dawałaby nieskończoność (dzielenie przez zero) — ma znaczyć 100%.
+        assert!(near(zoom_for(840, 0.0), 1.0));
+        assert!(near(zoom_for(1120, 0.0), 4.0 / 3.0));
+        assert!(near(zoom_for(840, -1.5), 1.0));
+        assert!(near(zoom_for(840, f64::NAN), 1.0));
+        assert!(near(zoom_for(840, f64::INFINITY), 1.0));
+        assert!(near(zoom_for(840, f64::NEG_INFINITY), 1.0));
     }
 
     #[test]

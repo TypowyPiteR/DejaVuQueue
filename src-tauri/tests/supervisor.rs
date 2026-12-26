@@ -175,6 +175,7 @@ fn timing() -> Timing {
         session_reload: Duration::from_millis(10),
         stats_delays: vec![Duration::from_millis(30); 40],
         account_wait: Duration::from_millis(10),
+        name_pause: Duration::ZERO,
         reconnect: ReconnectPolicy {
             initial: Duration::from_millis(5),
             max: Duration::from_millis(20),
@@ -2584,6 +2585,45 @@ fn aram_champ_select(my_pick: i64, ally_picks: [i64; 4]) -> Vec<u8> {
 /// Karty „Teraz” wyboru ARAM: mecz o syntetycznym (ujemnym) identyfikatorze.
 fn shows_synthetic_pick(now: &Value) -> bool {
     now["gameId"].as_i64().is_some_and(|id| id < 0)
+}
+
+/// Pytania o nazwy graczy idą z przerwą — nie jednym ciągiem; liczba pytań nie przekracza
+/// liczby pozostałych członków sesji.
+#[tokio::test]
+async fn session_name_lookups_are_spaced_and_bounded() {
+    let times = Arc::new(Mutex::new(Vec::<Instant>::new()));
+    let mut routes = aram_routes();
+    routes.retain(|(path, _)| !path.starts_with("/lol-summoner/v1/summoners/"));
+    let mock = MockLcu::start(routes).await;
+    for (path, body) in name_routes() {
+        let times = Arc::clone(&times);
+        mock.respond_with(&path, move |_| {
+            times.lock().unwrap().push(Instant::now());
+            Some(body.clone())
+        })
+        .await;
+    }
+    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
+        .await;
+    let mut spaced = timing();
+    spaced.name_pause = Duration::from_millis(30);
+    let harness = start_timing_at(mock, true, spaced, "ChampSelect").await;
+    harness.events.first("now", shows_synthetic_pick).await;
+
+    let times = times.lock().unwrap().clone();
+    assert_eq!(times.len(), 9, "pytania o nazwy pozostałych graczy");
+    for pair in times.windows(2) {
+        let gap = pair[1] - pair[0];
+        assert!(
+            gap >= Duration::from_millis(24),
+            "przerwa {gap:?} za krótka"
+        );
+    }
+    assert!(
+        harness.mock.hit_count("/lol-summoner/v1/summoners/") <= 9,
+        "pytania o nazwy ponad skład"
+    );
+    harness.task.abort();
 }
 
 /// Postacie kart „Teraz” po danej stronie, w kolejności.
