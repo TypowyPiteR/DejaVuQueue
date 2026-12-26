@@ -832,6 +832,15 @@ fn client() -> AppResult<LcuClient> {
     LcuClient::new(&creds)
 }
 
+/// Scena trybu demo po nazwie — narzędzie do testów przez port debugowania, nie przycisk
+/// programu: `invoke("demo_scene", { name: "game5" })` ustawia stan źródła demo od razu i go
+/// trzyma, aż inna scena albo `cycle` go zmieni. Poza trybem demo błąd jak dla innych poleceń
+/// demo; nieznana nazwa — `core.error.unknownDemoScene`.
+#[tauri::command]
+pub async fn demo_scene(to_machine: State<'_, ToMachine>, name: String) -> AppResult<()> {
+    crate::demo::run_scene(&name, Some(&to_machine.0)).await
+}
+
 /// Ikona jako adres `data:image/…;base64,…` (portrety postaci to PNG, ikony przywoływaczy JPEG).
 /// Bez klienta League i bez ikony w pamięci podręcznej odpowiada `NotFound` — interfejs pokazuje
 /// wtedy kafelek z literą.

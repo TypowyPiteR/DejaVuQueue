@@ -68,6 +68,7 @@
       "dataDirHasDatabase": "wybrany folder zawiera już bazę Déjà Queue",
       "dbLockPoisoned": "blokada bazy danych została przejęta po błędzie w innym wątku",
       "demoNotLaunched": "tryb demo nie został uruchomiony",
+      "unknownDemoScene": "nieznana scena dema: {}",
       "mergeMismatch": "pełny mecz {} nie jest meczem {}",
       "noteNotFound": "notatka {}/{}"
     },
