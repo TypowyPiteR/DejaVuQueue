@@ -59,7 +59,7 @@ export const api = {
       checkUpdates: changes.checkUpdates ?? null,
       language: changes.language ?? null,
       wakeOnGame: changes.wakeOnGame ?? null,
-      window_size: changes.windowSize ?? null,
+      windowSize: changes.windowSize ?? null,
     }),
   /** Okno wyboru folderu; `null`, gdy użytkownik je zamknął. */
   chooseDataDir: () => invoke<string | null>("choose_data_dir"),

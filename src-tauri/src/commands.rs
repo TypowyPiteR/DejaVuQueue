@@ -110,10 +110,10 @@ pub fn set_settings(
             let _ = crate::demo::relabel_notes(&db, cfg.lang());
         }
     }
-    // Rozmiar okna: poza trybem sterowanym skryptem (port debugowania), gdzie oknem rządzi skrypt.
-    if window_size_changed
-        && !crate::window_steered_by_script(crate::demo::enabled(), std::env::args())
-    {
+    // Rozmiar okna: wybrany w ustawieniach jest stosowany od razu — także w demie sterowanym
+    // skryptem (skrypt sam może chcieć to sprawdzić); tylko przy starcie takiego demy okno zostaje
+    // skryptowi.
+    if window_size_changed {
         let (chosen, _) = window_choices(&app, &cfg)?;
         if let Some(window) = app.get_webview_window("main") {
             let size = chosen.as_deref().and_then(WindowSize::from_key);
