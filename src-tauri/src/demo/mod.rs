@@ -25,9 +25,9 @@ use crate::flow::source::{EventFeed, Source};
 use crate::flow::state::Input;
 use crate::lcu::finder::Credentials;
 use crate::lcu::raw::{
-    ChampSelectSession, CurrentSummoner, FullMatch, GameflowGameData, GameflowSession, Identity,
-    IdentityPlayer, Lobby, LobbyGameConfig, LobbyMember, MatchIndex, Participant, QueueInfo,
-    Summoner, Team, TeamPlayer,
+    ChampSelectPlayer, ChampSelectSession, CurrentSummoner, FullMatch, GameflowGameData,
+    GameflowSession, Identity, IdentityPlayer, Lobby, LobbyGameConfig, LobbyMember, MatchIndex,
+    Participant, QueueInfo, Summoner, Team, TeamPlayer,
 };
 use crate::lcu::ws::{LcuEvent, ReconnectPolicy};
 use crate::matches::{merge_full_match, skeleton_from_session};
@@ -752,6 +752,8 @@ struct DemoState {
     training: bool,
     /// Lobby klienta w scenariuszu: identyfikatory przywoływaczy, pierwszy to użytkownik.
     lobby: Option<Lobby>,
+    /// Sesja wyboru ARAM sceny `champselect-aram`; `None` poza nią.
+    champ_select: Option<ChampSelectScene>,
 }
 
 /// Scenariusz demo: trzyma bieżącą fazę, sesję i gotowe mecze oraz ogłasza zmiany fazy.
@@ -827,6 +829,7 @@ impl Demo {
             state.picks_known = 0;
             state.matches.remove(&plan.game_id);
             state.training = false;
+            state.champ_select = None;
         }
         self.set_phase("ChampSelect");
     }
@@ -834,7 +837,11 @@ impl Demo {
     /// Narzędzie treningowe w wyborze postaci: mecz poza zakresem [D17] — ekran „Teraz” mówi,
     /// że go nie zapisuje [zgłoszenie 9, pkt 2].
     pub fn start_training(&self) {
-        self.lock().training = true;
+        {
+            let mut state = self.lock();
+            state.training = true;
+            state.champ_select = None;
+        }
         self.set_phase("ChampSelect");
     }
 
@@ -986,6 +993,11 @@ impl Demo {
                     self.pick(&plan, seat);
                 }
             }
+            Scene::ChampSelectAram => {
+                self.reset_source();
+                self.lock().champ_select = Some(ChampSelectScene::new());
+                self.set_phase("ChampSelect");
+            }
             Scene::Game5 => {
                 self.reset_source();
                 let plan = scene_plan(5201, 2);
@@ -1046,6 +1058,7 @@ impl Demo {
             state.training = false;
             state.unreachable = false;
             state.lobby = None;
+            state.champ_select = None;
             state.matches.clear();
         }
         self.set_running(true);
@@ -1053,7 +1066,7 @@ impl Demo {
 }
 
 /// Wszystkie nazwy scen — stabilne, dokładnie te: skrypt testów i dokumentacja powołują się na nie.
-pub const SCENE_NAMES: [&str; 16] = [
+pub const SCENE_NAMES: [&str; 17] = [
     "lobby1",
     "lobby2",
     "lobby3",
@@ -1062,6 +1075,7 @@ pub const SCENE_NAMES: [&str; 16] = [
     "lobby-queued",
     "lobby-failed",
     "champselect",
+    "champselect-aram",
     "game5",
     "game-arena",
     "post5",
@@ -1084,6 +1098,8 @@ enum Scene {
     LobbyFailed,
     /// Wybór postaci w toku — część postaci wybrana, bez uniku.
     ChampSelect,
+    /// Wybór postaci ARAM — sesja gameflow nie istnieje (404), skład tylko w sesji wyboru.
+    ChampSelectAram,
     /// Gra pięć na pięć.
     Game5,
     /// Gra Areny — trzy osoby w sześciu drużynach.
@@ -1115,6 +1131,7 @@ impl Scene {
                 "lobby-queued" => Self::LobbyQueued,
                 "lobby-failed" => Self::LobbyFailed,
                 "champselect" => Self::ChampSelect,
+                "champselect-aram" => Self::ChampSelectAram,
                 "game5" => Self::Game5,
                 "game-arena" => Self::GameArena,
                 "post5" => Self::Post5,
@@ -1179,6 +1196,72 @@ fn scene_plan(seed: u64, index: usize) -> GamePlan {
 /// Plan meczu Areny dla sceny — jak [`scene_plan`].
 fn scene_arena_plan(seed: u64, index: usize) -> GamePlan {
     plan_arena_game(&mut Rng::new(seed), index)
+}
+
+/// Postacie sceny `champselect-aram` — z tabeli demo, żeby miały nazwy i portrety.
+const ARAM_PICKS: [i64; 5] = [22, 51, 99, 42, 145];
+
+/// Sesja wyboru ARAM trzymana w scenie `champselect-aram`: pierwszy odczyt to wybór
+/// początkowy, kolejne — po zamianie postaci, żeby ekran „Teraz” się odświeżył.
+struct ChampSelectScene {
+    initial: ChampSelectSession,
+    swapped: ChampSelectSession,
+    reads: u32,
+}
+
+impl ChampSelectScene {
+    fn new() -> Self {
+        Self {
+            initial: aram_champ_select(false),
+            swapped: aram_champ_select(true),
+            reads: 0,
+        }
+    }
+
+    fn read(&mut self) -> ChampSelectSession {
+        let session = if self.reads == 0 {
+            &self.initial
+        } else {
+            &self.swapped
+        };
+        self.reads = self.reads.saturating_add(1);
+        session.clone()
+    }
+}
+
+/// Sesja wyboru ARAM jak u klienta: komórki 0–4 w obu drużynach (te same numery po obu
+/// stronach), lokalny gracz — właściciel konta — w komórce 3 sojuszników, puuidy zaciemnione
+/// i różne od konta, identyfikatory przywoływaczy z puli demo (program pozna z nich nazwy).
+/// `swapped` — po zamianie postaci lokalnego gracza z pierwszym sojusznikiem.
+fn aram_champ_select(swapped: bool) -> ChampSelectSession {
+    let mut picks = ARAM_PICKS;
+    if swapped {
+        picks.swap(0, 3);
+    }
+    let people = pool();
+    let my_players = [&people[0], &people[1], &people[2], &OWNER, &people[3]];
+    let their_players = [&people[4], &people[5], &people[6], &people[7], &people[8]];
+    let my_team = (0..5)
+        .map(|cell| ChampSelectPlayer {
+            cell_id: cell,
+            summoner_id: my_players[cell as usize].summoner_id,
+            puuid: format!("obf-my-{cell}"),
+            champion_id: picks[cell as usize],
+        })
+        .collect();
+    let their_team = (0..5)
+        .map(|cell| ChampSelectPlayer {
+            cell_id: cell,
+            summoner_id: their_players[cell as usize].summoner_id,
+            puuid: format!("obf-their-{cell}"),
+            champion_id: 0,
+        })
+        .collect();
+    ChampSelectSession {
+        local_player_cell_id: 3,
+        my_team,
+        their_team,
+    }
 }
 
 /// Scena trybu demo po nazwie dla działającego programu: uchwyt dema bierze z jego uruchomienia;
@@ -1583,10 +1666,13 @@ impl Source for DemoSource {
         Ok(MatchIndex::default())
     }
 
-    /// Demo prowadzi wybór postaci przez sesję gameflow (scena `champselect`); wariant ARAM
-    /// (skład tylko w sesji wyboru) dopiero, gdy zajdzie potrzeba takiej sceny.
+    /// Demo prowadzi wybór postaci przez sesję gameflow (scena `champselect`); w scenie
+    /// `champselect-aram` sesji gameflow nie ma (404), a skład jest w sesji wyboru — pierwszy
+    /// odczyt to wybór początkowy, kolejny po zamianie postaci.
     async fn champ_select(&self) -> AppResult<Option<ChampSelectSession>> {
-        Ok(None)
+        self.answering()?;
+        let mut state = self.demo.lock();
+        Ok(state.champ_select.as_mut().map(ChampSelectScene::read))
     }
 
     /// Kolejki widziane w demo — nazwa trybu dla ekranu lobby.
@@ -2062,6 +2148,7 @@ mod scene_tests {
                 "lobby-queued",
                 "lobby-failed",
                 "champselect",
+                "champselect-aram",
                 "game5",
                 "game-arena",
                 "post5",
@@ -2156,6 +2243,78 @@ mod scene_tests {
             source.lobby().await,
             Err(AppError::Lcu(LcuError::NotFound))
         ));
+    }
+
+    #[tokio::test]
+    async fn champselect_aram_holds_an_aram_pick_without_a_gameflow_session() {
+        use std::collections::HashSet;
+
+        let (demo, source) = fresh();
+
+        demo.scene("champselect-aram", None).await.unwrap();
+
+        // Faza wyboru jak w ARAMie, a sesji gameflow nie ma — klient odpowiada 404.
+        assert_eq!(source.phase().await.unwrap(), "ChampSelect");
+        assert!(matches!(
+            source.session().await,
+            Err(AppError::Lcu(LcuError::NotFound))
+        ));
+        assert!(matches!(
+            source.lobby().await,
+            Err(AppError::Lcu(LcuError::NotFound))
+        ));
+        let session = source
+            .champ_select()
+            .await
+            .unwrap()
+            .expect("sesja wyboru ARAM");
+        assert_eq!(session.my_team.len(), 5);
+        assert_eq!(session.their_team.len(), 5);
+        // Komórki 0–4 w obu drużynach — te same numery po obu stronach.
+        let cells = |team: &[ChampSelectPlayer]| -> Vec<i64> {
+            let mut cells: Vec<i64> = team.iter().map(|player| player.cell_id).collect();
+            cells.sort();
+            cells
+        };
+        assert_eq!(cells(&session.my_team), [0, 1, 2, 3, 4]);
+        assert_eq!(cells(&session.their_team), [0, 1, 2, 3, 4]);
+        // Lokalny gracz wskazany komórką w swojej drużynie to właściciel konta — karta „Ja”.
+        let local = session
+            .my_team
+            .iter()
+            .find(|player| player.cell_id == session.local_player_cell_id)
+            .expect("lokalny gracz w myTeam");
+        assert_eq!(local.summoner_id, OWNER.summoner_id);
+        // Sojusznicy mają różne niezerowe postacie, przeciwnicy jeszcze bez postaci.
+        let picks: HashSet<i64> = session.my_team.iter().map(|p| p.champion_id).collect();
+        assert_eq!(picks.len(), 5);
+        assert!(picks.iter().all(|id| *id != 0));
+        assert!(session.their_team.iter().all(|p| p.champion_id == 0));
+        // Puuidy wyglądają na zaciemnione, a identyfikatory przywoływaczy demo zna z nazw.
+        for player in session.my_team.iter().chain(&session.their_team) {
+            assert!(player.puuid.starts_with("obf-"), "{}", player.puuid);
+            assert_ne!(player.puuid, OWNER.puuid());
+            let summoner = source.summoner(player.summoner_id).await.unwrap();
+            assert!(!summoner.game_name.is_empty());
+        }
+        // Zamiana postaci: kolejny odczyt różni się od pierwszego (ekran się odświeży).
+        let swapped = source
+            .champ_select()
+            .await
+            .unwrap()
+            .expect("sesja po zamianie");
+        let local_champion = |session: &ChampSelectSession| {
+            session
+                .my_team
+                .iter()
+                .find(|player| player.cell_id == session.local_player_cell_id)
+                .map(|player| player.champion_id)
+        };
+        assert_ne!(local_champion(&session), local_champion(&swapped));
+        assert!(
+            local_champion(&swapped).is_some_and(|id| id != 0),
+            "po zamianie lokalny gracz ma postać"
+        );
     }
 
     #[tokio::test]
