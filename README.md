@@ -24,6 +24,8 @@ version.*
   match the cards stay, blurred, with "Waiting in the queue" in the middle. When champion select
   starts, the match cards take their place. If a save fails meanwhile, the lobby stays and a small
   alert mark by the queue name carries the message.
+
+  ![The Lobby screen](https://github.com/TypowyPiteR/DejaVuQueue/releases/latest/download/screenshot-lobby.png)
 - **Game.** When a game is found, the screen lists allies and enemies with champion portraits, the
   number of matches you share, your win–loss balance against them and the last encounter; hover a
   card for the shared matches and your notes. In Arena, where the client does not name the teams
@@ -31,6 +33,8 @@ version.*
   front of the game: only its taskbar button flashes, and if you are in History or in the settings you
   stay there. If you prefer the window to come forward on its own and switch to the game, there is a
   setting for it.
+
+  ![The Arena screen](https://github.com/TypowyPiteR/DejaVuQueue/releases/latest/download/screenshot-arena.png)
 - **Postgame.** After the game the screen stays until the next one — or until you open History, enter
   the queue, close the League client for about ten seconds, or let thirty seconds pass without
   touching a note. That time starts anew when the statistics of the game arrive, when you open a
