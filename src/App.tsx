@@ -32,7 +32,7 @@ type Screen = View | "settings";
 
 export default function App({ fixedWindow = false }: { fixedWindow?: boolean }) {
   const [appState, setAppState] = useState<AppState | null>(null);
-  // Stały rozmiar okna [zgłoszenie 13]: wtedy nie ma przycisku maksymalizacji. Stan startowy
+  // Stały rozmiar okna [zgłoszenie 15, pkt 2]: wtedy nie ma przycisku maksymalizacji. Stan startowy
   // pochodzi z ustawień wczytanych przed pierwszym ekranem, zmiany zgłasza rdzeń zdarzeniem.
   const [canMaximize, setCanMaximize] = useState(!fixedWindow);
   const [now, setNow] = useState<NowView | null>(null);
@@ -127,7 +127,7 @@ export default function App({ fixedWindow = false }: { fixedWindow?: boolean }) 
   const screen: Screen = tab === "settings" ? "settings" : view;
 
   // Nowy mecz albo właśnie zakończony wraca do zakładki „Gra” — także z ustawień [D2] — ale tylko
-  // przy włączonej opcji „Wzbudź aplikację po wykryciu gry”. Bez niej aplikacja nie ściąga użytkownika
+  // przy włączonej opcji „Pokaż okno aplikacji po wykryciu gry”. Bez niej aplikacja nie ściąga użytkownika
   // z miejsca, w którym jest; rdzeń zostawia wtedy także otwartą „Historię”.
   const wakeOnGame = appState?.wakeOnGame ?? false;
   const seen = useRef<{ now: number | null; postgame: number | null }>({ now: null, postgame: null });

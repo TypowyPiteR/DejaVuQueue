@@ -123,7 +123,7 @@ pub struct Machine {
     /// Mecz w fazie gry poza zakresem [D17] (trening, mecz bez innych graczy, TFT): ekran „Teraz”
     /// mówi o nim zamiast czekać na grę [zgłoszenie 9, pkt 2].
     outside: Option<Outside>,
-    /// „Wzbudź aplikację po wykryciu gry”: wspólne z ustawieniami, bo zmienia się w trakcie.
+    /// „Pokaż okno aplikacji po wykryciu gry”: wspólne z ustawieniami, bo zmienia się w trakcie.
     /// Bez niego nowy mecz nie ściąga użytkownika z otwartej „Historii”.
     wake_on_game: Arc<AtomicBool>,
     /// Mecz, dla którego już wysłano sygnał „znaleziono grę”: po powrocie klienta w trakcie gry
@@ -150,7 +150,7 @@ impl Machine {
         }
     }
 
-    /// Podaje ustawienie „Wzbudź aplikację po wykryciu gry”. Sam automat bez tej metody ma je
+    /// Podaje ustawienie „Pokaż okno aplikacji po wykryciu gry”. Sam automat bez tej metody ma je
     /// włączone; program podaje wartość z konfiguracji, a w niej jest ono domyślnie wyłączone.
     pub fn with_wake_on_game(mut self, wake: Arc<AtomicBool>) -> Self {
         self.wake_on_game = wake;
@@ -785,7 +785,7 @@ mod tests {
         assert_eq!(machine.view(), View::Now);
     }
 
-    /// Automat z meczem 1 w toku i z ustawieniem „Wzbudź aplikację po wykryciu gry”.
+    /// Automat z meczem 1 w toku i z ustawieniem „Pokaż okno aplikacji po wykryciu gry”.
     fn in_game_waking(wake: bool) -> Machine {
         let mut machine = in_game();
         machine.wake_on_game = Arc::new(AtomicBool::new(wake));

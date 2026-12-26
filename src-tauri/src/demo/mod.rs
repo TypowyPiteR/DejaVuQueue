@@ -512,7 +512,7 @@ impl GamePlan {
     pub fn full_match(&self, created_ms: i64) -> FullMatch {
         let mut participant_identities = Vec::new();
         let mut participants = Vec::new();
-        // Arena: pary rozstrzygają (drużyna 100 = miejsca 1.–4.), bez względu na wynik użytkownika.
+        // Arena: o wyniku rozstrzygają strony meczu (u klienta 100 i 0), bez względu na wynik użytkownika.
         let arena = self.queue.id == ARENA.id;
         for (index, seat) in self.seats.iter().enumerate() {
             let participant_id = index as i64 + 1;
@@ -556,7 +556,8 @@ impl GamePlan {
                 }),
             });
         }
-        // Arena jak w próbce u klienta: drużyna 100 to miejsca 1.–4. (wygrana), reszta — 0.
+        // Arena jak w próbce u klienta: strony meczu to 100 (wygrana) i 0, po dziewięć graczy —
+        // trii drużyn (playerSubteamId 1–6) rozkładają się między nie.
         let teams = if arena {
             vec![
                 Team {
@@ -919,14 +920,23 @@ impl Demo {
         // się kończy), nie ma kto potwierdzać — stąd limit czasu.
         if self.hold.receiver_count() > 0 {
             let mut parked = self.parked.subscribe();
-            let _ = tokio::time::timeout(HOLD_PATIENCE, async {
-                while !*parked.borrow_and_update() {
-                    if parked.changed().await.is_err() {
-                        std::future::pending::<()>().await;
+            // Cykl parkuje w swoim pierwszym tyk; aplikujemy dopiero po jego potwierdzeniu.
+            // Limit oczekiwania jest podzielony na próby na wypadek zawieszonego zadania cyklu —
+            // po nich aplikujemy mimo to, żeby wywołanie nie wisiało w nieskończoność.
+            for _ in 0..HOLD_PATIENCE_TRIES {
+                if tokio::time::timeout(HOLD_PATIENCE, async {
+                    while !*parked.borrow_and_update() {
+                        if parked.changed().await.is_err() {
+                            std::future::pending::<()>().await;
+                        }
                     }
+                })
+                .await
+                .is_ok()
+                {
+                    break;
                 }
-            })
-            .await;
+            }
         }
         self.apply(scene, input);
         Ok(())
@@ -1035,6 +1045,7 @@ impl Demo {
             state.training = false;
             state.unreachable = false;
             state.lobby = None;
+            state.matches.clear();
         }
         self.set_running(true);
     }
@@ -1121,6 +1132,8 @@ impl Scene {
 /// Ile czekać na potwierdzenie zatrzymania cyklu: zwykle dochodzi od razu; limit jest na
 /// wypadek właśnie kończącego się wątku cyklu (testy grają skończoną liczbę meczów).
 const HOLD_PATIENCE: Duration = Duration::from_millis(100);
+/// Ile prób oczekiwania na parkowanie cyklu, zanim scena aplikuje mimo wszystko.
+const HOLD_PATIENCE_TRIES: u32 = 20;
 
 /// Czekanie na żądanie sceny (flaga `hold`) — do użycia w `select` obok snu cyklu.
 async fn wait_for_hold(receive: &mut watch::Receiver<bool>) {
@@ -1200,19 +1213,23 @@ pub async fn play(
     let mut index = 0;
     'cycle: while games == 0 || index < games {
         index += 1;
-        // Czysty start rundy (także po powrocie ze sceny przez `cycle`): klient działa, bez
-        // lobby, spoczynek w lobby — jak na starcie dema.
-        demo.set_unreachable(false);
-        demo.set_running(true);
-        demo.set_no_lobby();
-        demo.set_phase("Lobby");
-        // Po uniku trasa ekranów stanu [zgłoszenie 6, pkt 18]: klient wyłączony, klient
-        // niedostępny, znów połączenie, błąd zapisu. Każdy stan trwa dłużej niż tyk supervisora,
-        // bo ten zauważa klienta dopiero przy swoim tyknięciu.
         // Mecz w wyborze postaci, z którego ktoś unika [zgłoszenie 6, pkt 16]: karty pojawiają się
-        // i znikają, szkielet nie zostaje w bazie, a „Teraz” wraca do ekranu stanu.
+        // i znikają, szkielet nie zostaje w bazie, a „Teraz” wraca do ekranu stanu. (Plan liczony
+        // zawsze; stan dostaje go tylko bez żądania sceny — patrz niżej.)
         let dodged = plan_game(&mut rng, 5000 + index);
-        demo.start_game(&dodged);
+        // Czysty start rundy (także po powrocie ze sceny przez `cycle`): klient działa, bez
+        // lobby, spoczynek w lobby — jak na starcie dema. Każdy stan trwa dłużej niż tyk
+        // supervisora, bo ten zauważa klienta dopiero przy swoim tyknięciu [zgłoszenie 6, pkt 18].
+        // Scena może jednak czekać już przed pierwszą rundą (`--demo-scene` przy starcie) albo
+        // tuż po wznowieniu: czyszczenie nadpisałoby jej stan, zanim cykl zdąży zaparkować na
+        // pierwszym tyk — dlatego tylko bez żądania sceny.
+        if !*hold.borrow_and_update() {
+            demo.set_unreachable(false);
+            demo.set_running(true);
+            demo.set_no_lobby();
+            demo.set_phase("Lobby");
+            demo.start_game(&dodged);
+        }
         for seat in 0..3 {
             if tick(&demo, &mut hold, base, 1).await {
                 continue 'cycle;
@@ -2253,6 +2270,35 @@ mod scene_tests {
             outside_of(&session),
             Some(crate::matches::Outside::Training)
         );
+    }
+
+    #[tokio::test]
+    async fn a_scene_requested_before_the_cycle_starts_is_not_overwritten() {
+        let (demo, source) = fresh();
+
+        // Scena bez żywego cyklu: aplikuje od razu, nie ma komu potwierdzać parkowania.
+        demo.scene("off", None).await.unwrap();
+        // Cykl startuje PO scenie (jak `--demo-scene` przy starcie programu): czyszczenie
+        // pierwszej rundy nie może nadpisać jej stanu, zanim cykl zaparkuje.
+        let player = demo.clone();
+        let cycle = tokio::spawn(async move {
+            play(player, TEST_BASE, 0, 42, None).await;
+        });
+        // Kilka tyknięć cyklu ma czas zejść.
+        tokio::time::sleep(TEST_BASE * 8).await;
+
+        // Scena „off”: klient wyłączony — źródło dalej nie odpowiada.
+        assert!(
+            source.phase().await.is_err(),
+            "czyszczenie rundy nadpisało scenę: klient znowu „działa”"
+        );
+        // Po wznowieniu cykl rusza normalnie od czystego stanu (pierwszy unik).
+        demo.scene("cycle", None).await.unwrap();
+        until(2_000, || async {
+            matches!(source.phase().await.as_deref(), Ok("ChampSelect"))
+        })
+        .await;
+        cycle.abort();
     }
 
     #[tokio::test]

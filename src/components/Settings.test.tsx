@@ -252,7 +252,7 @@ describe("Settings", () => {
     expect(panel()).not.toHaveTextContent("Jednym plikiem");
     expect(panel()).not.toHaveTextContent("Sprawdzanie przy starcie i co 6 godzin");
   });
-  // Rozmiar okna [zgłoszenie 13]: jak w kliencie League — trzy stałe rozmiary, do wyboru te, które
+  // Rozmiar okna [zgłoszenie 15, pkt 2]: jak w kliencie League — trzy stałe rozmiary, do wyboru te, które
   // mieszczą się na monitorze; wybrany jest zaznaczony, a zmiana trafia do rdzenia.
   it("pokazuje rozmiary okna mieszczące się na monitorze i zapisuje wybrany", async () => {
     getSettings.mockResolvedValue({

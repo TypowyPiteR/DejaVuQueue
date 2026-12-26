@@ -161,7 +161,7 @@ pub struct Config {
     /// Język interfejsu wybrany w ustawieniach; `None` — język systemu Windows.
     #[serde(deserialize_with = "optional_lang")]
     pub language: Option<Lang>,
-    /// „Wzbudź aplikację po wykryciu gry”: okno samo się pokazuje i dostaje fokus.
+    /// „Pokaż okno aplikacji po wykryciu gry”: okno samo się pokazuje i dostaje fokus.
     pub wake_on_game: bool,
     /// Rozmiar okna wybrany w ustawieniach — nazwa jednego z trzech stałych rozmiarów
     /// (`2560x1440`); `None` — największy mieszczący się na monitorze.

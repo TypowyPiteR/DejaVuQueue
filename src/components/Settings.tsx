@@ -280,7 +280,7 @@ export function Settings({
           </div>
         </section>
 
-        {/* Rozmiar okna [zgłoszenie 13]: jak w kliencie League — trzy stałe rozmiary, do wyboru te,
+        {/* Rozmiar okna [zgłoszenie 15, pkt 2]: jak w kliencie League — trzy stałe rozmiary, do wyboru te,
             które mieszczą się na monitorze; gdy żaden się nie mieści, okno jest swobodne i wyboru nie ma. */}
         {(settings?.windowSizes.length ?? 0) > 0 && (
           <section>

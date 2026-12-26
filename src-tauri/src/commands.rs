@@ -46,7 +46,7 @@ pub struct Latest {
 /// Kanał do automatu stanów — tędy przyciski interfejsu podają mu wejścia.
 pub struct ToMachine(pub UnboundedSender<Input>);
 
-/// Czy przy znalezieniu gry okno ma się pokazać i dostać fokus (ustawienie „Wzbudź aplikację
+/// Czy przy znalezieniu gry okno ma się pokazać i dostać fokus (ustawienie „Pokaż okno aplikacji
 /// po wykryciu gry”); wspólne dla polecenia ustawień i automatu, bo zmienia się w trakcie.
 pub struct WakeOnGame(pub Arc<AtomicBool>);
 
@@ -58,7 +58,7 @@ pub fn get_settings(app: AppHandle) -> AppResult<SettingsView> {
 
 /// Zmienia ustawienia; `None` zostawia wartość bez zmian. Autostart jest od razu dopasowany
 /// do nowego ustawienia, a zmiana języka od razu zastosowana (także w menu zasobnika). Rozmiar
-/// okna [zgłoszenie 13]: pusty napis znaczy „największy mieszczący się na monitorze”, a wybrany
+/// okna [zgłoszenie 15, pkt 2]: pusty napis znaczy „największy mieszczący się na monitorze”, a wybrany
 /// rozmiar jest od razu zastosowany do okna.
 #[tauri::command]
 pub fn set_settings(
@@ -125,7 +125,7 @@ pub fn set_settings(
     settings_view(&app)
 }
 
-/// Rozmiar okna z ustawień [zgłoszenie 13] — nazwa jednego z trzech stałych rozmiarów albo
+/// Rozmiar okna z ustawień [zgłoszenie 15, pkt 2] — nazwa jednego z trzech stałych rozmiarów albo
 /// pusty napis (największy mieszczący się na monitorze); każda inna jest błędem.
 fn parse_window_size(value: &str) -> AppResult<Option<WindowSize>> {
     match value {
