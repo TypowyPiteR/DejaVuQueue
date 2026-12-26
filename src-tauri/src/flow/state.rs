@@ -165,6 +165,11 @@ impl Machine {
         self.current_game
     }
 
+    /// Ostatnio widziany mecz — identyfikator ostatniej gry przyjętej z sesji.
+    pub fn last_game(&self) -> Option<i64> {
+        self.last_game
+    }
+
     pub fn client_connected(&self) -> bool {
         self.connected
     }

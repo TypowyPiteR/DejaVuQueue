@@ -2786,3 +2786,245 @@ async fn an_aram_pick_keeps_its_id_while_the_picks_change() {
     assert_eq!(harness.events.count("game-found"), 1);
     harness.task.abort();
 }
+
+/// Poprzedni mecz: klient w następnym wyborze postaci odpowiada jeszcze sesją gameflow tego
+/// meczu. Nie koliduje z meczami z próbek (`OLD_GAME`, `NEW_GAME`).
+const PREVIOUS: i64 = 2_000_000_000;
+
+/// Sesja gameflow poprzedniego meczu w danej fazie.
+fn previous_game_session(phase: &str) -> Vec<u8> {
+    let mut session: Value = serde_json::from_slice(&fixture("session.json")).unwrap();
+    session["phase"] = json!(phase);
+    session["gameData"]["gameId"] = json!(PREVIOUS);
+    serde_json::to_vec(&session).unwrap()
+}
+
+/// Po skończonym meczu klient w następnym wyborze ARAM odpowiada jeszcze sesją tamtego meczu
+/// (200, nie 404), a jego identyfikator jest w bazie ze statystykami. Wcześniejsza wersja
+/// czytała z tego „mecz skończony — czytaj dalej” i przez cały wybór nie pokazywała nic.
+#[tokio::test]
+async fn an_aram_pick_right_after_a_finished_game_shows_the_team() {
+    use dejavu_queue_lib::lcu::raw::FullMatch;
+
+    let mock = MockLcu::start(aram_routes()).await;
+    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
+        .await;
+    mock.set(SESSION_PATH, previous_game_session("EndOfGame"))
+        .await;
+    let full: FullMatch = serde_json::from_slice(&full_match_for(PREVIOUS)).unwrap();
+    let harness = prepare_start(mock, true, timing(), "ChampSelect", |db| {
+        dejavu_queue_lib::matches::save_full_match(db, PREVIOUS, &full, ME, "").unwrap();
+    })
+    .await;
+
+    let now = harness.events.first("now", shows_synthetic_pick).await;
+    assert_eq!(now["me"]["puuid"], json!(ME));
+    assert_eq!(champions(&now, "allies"), [91, 17, 23, 51]);
+    assert_eq!(champions(&now, "enemies"), [0; 5]);
+    let synthetic = now["gameId"].as_i64().unwrap();
+
+    // Prawdziwy mecz: jego sesja gameflow zastępuje wybór — szkielet syntetyczny znika,
+    // tamten mecz zostaje ze statystykami.
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("GameStart"))
+        .await;
+    harness.mock.set_phase("GameStart").await;
+    harness
+        .events
+        .first("now", |now| {
+            now["gameId"] == json!(NEW_GAME) && !now["enemies"].is_null()
+        })
+        .await;
+    assert!(
+        !has_match(&harness.db.lock().unwrap(), synthetic).unwrap(),
+        "szkielet wyboru został przy prawdziwym meczu"
+    );
+    assert!(has_match(&harness.db.lock().unwrap(), PREVIOUS).unwrap());
+    harness.task.abort();
+}
+
+/// To samo, gdy sesji poprzedniego meczu nie ma w bazie (program nie widział tamtej gry):
+/// wybór ARAM ma karty, a nie ekran „Koniec gry” cudzego meczu.
+#[tokio::test]
+async fn an_aram_pick_is_shown_while_the_client_still_answers_with_an_ended_game() {
+    let mock = MockLcu::start(aram_routes()).await;
+    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
+        .await;
+    mock.set(SESSION_PATH, previous_game_session("EndOfGame"))
+        .await;
+    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
+
+    let now = harness.events.first("now", shows_synthetic_pick).await;
+    assert_eq!(champions(&now, "allies"), [91, 17, 23, 51]);
+    assert_eq!(champions(&now, "enemies"), [0; 5]);
+    assert_eq!(
+        harness.events.count("postgame"),
+        0,
+        "ekran „Koniec gry” tamtej gry"
+    );
+    harness.task.abort();
+}
+
+/// Klasyczny wybór za skończonym meczem: sesja wyboru postaci nie ma kształtu ARAM (sojusznicy
+/// jeszcze bez postaci), więc nic z niej nie składamy — bez meczu syntetycznego — a skład
+/// przychodzi z sesji gameflow nowego meczu, gdy klient ją poda.
+#[tokio::test]
+async fn a_classic_pick_behind_a_finished_game_is_left_to_the_gameflow_session() {
+    use dejavu_queue_lib::lcu::raw::FullMatch;
+
+    let _turn = JournalTurn::take();
+    let journal_dir = journal_dir();
+    let mock = MockLcu::start(aram_routes()).await;
+    let mut classic: Value =
+        serde_json::from_slice(&aram_champ_select(42, [91, 17, 23, 51])).unwrap();
+    for player in classic["myTeam"].as_array_mut().unwrap() {
+        player["championId"] = json!(0);
+    }
+    mock.set(CHAMP_SELECT_PATH, serde_json::to_vec(&classic).unwrap())
+        .await;
+    mock.set(SESSION_PATH, previous_game_session("EndOfGame"))
+        .await;
+    let full: FullMatch = serde_json::from_slice(&full_match_for(PREVIOUS)).unwrap();
+    let harness = prepare_start(mock, true, timing(), "ChampSelect", |db| {
+        dejavu_queue_lib::matches::save_full_match(db, PREVIOUS, &full, ME, "").unwrap();
+    })
+    .await;
+
+    // Nic syntetycznego: żadnych kart ani meczu o ujemnym identyfikatorze. Sesja wyboru jest
+    // czytana najwyżej raz na odczyt sesji gameflow.
+    wait_hits(&harness, CHAMP_SELECT_PATH, 2).await;
+    assert_eq!(harness.events.count("now"), 0, "karty z klasycznego wyboru");
+    assert!(
+        harness
+            .events
+            .matching("app-state", &|state| shows_synthetic_pick(state))
+            .is_empty(),
+        "mecz syntetyczny z klasycznego wyboru"
+    );
+    assert!(
+        harness.mock.hit_count(CHAMP_SELECT_PATH) <= harness.mock.hit_count(SESSION_PATH),
+        "sesja wyboru czytana częściej niż sesja gameflow"
+    );
+
+    // Sesja gameflow nowego meczu: jego karty.
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    let now = harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+    assert_eq!(now["me"]["championId"], json!(0));
+
+    let text = journal_text(&journal_dir);
+    for expected in [
+        "session retry reason=champ-select-not-aram",
+        "session retry reason=finished-game",
+    ] {
+        assert!(
+            text.contains(expected),
+            "brak w dzienniku: {expected}\n{text}"
+        );
+    }
+    harness.task.abort();
+}
+
+/// Jedna nieudana próba odczytu sesji wyboru w trakcie wyboru (tu: 404) nie rusza pokazanego
+/// wyboru: identyfikator i szkielet zostają, karty wracają z następnym odczytem. Gdyby szkielet
+/// był usuwany zaraz po odczycie starej sesji gameflow, karty znikałyby i wracały z nowym
+/// identyfikatorem.
+#[tokio::test]
+async fn one_unreadable_champ_select_does_not_move_a_shown_aram_pick() {
+    let mock = MockLcu::start(aram_routes()).await;
+    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
+        .await;
+    mock.set(SESSION_PATH, previous_game_session("EndOfGame"))
+        .await;
+    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
+    let first = harness.events.first("now", shows_synthetic_pick).await;
+    let id = first["gameId"].as_i64().unwrap();
+    let idle_states = || {
+        harness
+            .events
+            .matching("app-state", &|state| state["gameId"].is_null())
+            .len()
+    };
+    let idle_before = idle_states();
+
+    // Klient na chwilę nie ma sesji wyboru: następny odczyt dostaje 404…
+    harness.mock.remove(CHAMP_SELECT_PATH).await;
+    let asked = harness.mock.hit_count(CHAMP_SELECT_PATH);
+    wait_hits(&harness, CHAMP_SELECT_PATH, asked + 1).await;
+    // …a cykl z tym odczytem się kończy — o tym mówi następne pytanie o sesję gameflow.
+    let reads = harness.mock.hit_count(SESSION_PATH);
+    wait_hits(&harness, SESSION_PATH, reads + 1).await;
+    assert!(
+        saved(&harness.db, id).is_some(),
+        "szkielet wyboru zniknął po nieudanym odczycie"
+    );
+    assert_eq!(
+        idle_states(),
+        idle_before,
+        "stan bez bieżącego meczu w trakcie wyboru"
+    );
+
+    // Klient odpowiada znowu: ten sam mecz, karty na miejscu.
+    harness
+        .mock
+        .set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 64, 23, 51]))
+        .await;
+    let back = harness
+        .events
+        .first("now", |now| {
+            shows_synthetic_pick(now) && now["allies"][1]["championId"] == json!(64)
+        })
+        .await;
+    assert_eq!(
+        back["gameId"].as_i64(),
+        Some(id),
+        "zmieniony identyfikator wyboru"
+    );
+    assert!(saved(&harness.db, id).is_some());
+    assert_eq!(harness.events.count("game-found"), 1);
+    harness.task.abort();
+}
+
+/// Szkielet wyboru znika także wtedy, gdy na starcie meczu klient jeszcze chwilę odpowiada
+/// sesją poprzedniego meczu: wtedy identyfikator syntetyczny jest już wyzerowany (faza nie jest
+/// już wyborem), a szkielet wciąż czeka na sesję prawdziwego meczu.
+#[tokio::test]
+async fn the_pick_skeleton_goes_once_the_real_game_arrives_after_a_stale_start() {
+    let mock = MockLcu::start(aram_routes()).await;
+    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
+        .await;
+    mock.set(SESSION_PATH, previous_game_session("EndOfGame"))
+        .await;
+    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
+    let first = harness.events.first("now", shows_synthetic_pick).await;
+    let id = first["gameId"].as_i64().unwrap();
+
+    // Gra startuje, a klient jeszcze odpowiada sesją poprzedniego meczu: odczyt jest ponawiany,
+    // karty wyboru zostają.
+    harness.mock.set_phase("GameStart").await;
+    tokio::time::sleep(timing().tick * 5).await;
+    let reads = harness.mock.hit_count(SESSION_PATH);
+    wait_hits(&harness, SESSION_PATH, reads + 1).await;
+    assert!(saved(&harness.db, id).is_some());
+
+    // Sesja prawdziwego meczu: jego karty, szkielet wyboru znika.
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("GameStart"))
+        .await;
+    harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+    assert!(
+        !has_match(&harness.db.lock().unwrap(), id).unwrap(),
+        "szkielet wyboru został przy prawdziwym meczu"
+    );
+    harness.task.abort();
+}

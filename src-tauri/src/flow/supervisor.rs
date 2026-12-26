@@ -258,6 +258,18 @@ impl Throttle {
     }
 }
 
+/// Wynik próby złożenia sesji wyboru ARAM z sesji wyboru postaci.
+enum ChampPick {
+    /// Sesja przejściowa wyboru ARAM.
+    Aram(GameflowSession),
+    /// Klient nie ma sesji wyboru postaci (404) — poza wyborem.
+    NoSession,
+    /// Sesja wyboru postaci jest, ale nie w kształcie ARAM (klasyczny wybór): skład da sesja gameflow.
+    NotAram,
+    /// Odczyt sesji wyboru postaci się nie udał.
+    Failed(AppError),
+}
+
 impl<S> Live<S> {
     fn new(setup_done: bool, wake_on_game: Arc<AtomicBool>) -> Self {
         Self {
@@ -1022,6 +1034,15 @@ impl<S: Source> Supervisor<S> {
         live.session_retries += 1;
     }
 
+    /// Czy baza ma już mecz `game_id` ze statystykami.
+    fn has_finished(&self, game_id: i64) -> bool {
+        self.db
+            .lock()
+            .ok()
+            .and_then(|conn| get_match(&conn, game_id).ok().flatten())
+            .is_some_and(|record| record.stats_fetched)
+    }
+
     /// Czyta sesję, poznaje nazwy graczy i podaje sesję automatu.
     /// Składa przejściową sesję gameflow z sesji wyboru postaci [zgłoszenie 19]: `myTeam` jako
     /// drużyna pierwsza, `theirTeam` jako przeciwnicy, kolejka z zapamiętanych danych lobby
@@ -1031,16 +1052,27 @@ impl<S: Source> Supervisor<S> {
     /// miał kartę „Ja”; puuid pozostałych jest zaciemniony przez klienta, więc ich liczniki
     /// wspólnych meczów wypełnią się dopiero z pełnym meczem. Lokalny gracz jest szukany tylko
     /// w `myTeam` ([`local_player`]): przeciwnik o tym samym numerze komórki albo identyfikatorze
-    /// przywoływacza nie jest użytkownikiem i nie dostaje jego puuid. `Ok(None)` — klient nie ma
-    /// sesji wyboru (404); `Err` — odczyt się nie udał.
-    async fn champ_select_session(
-        &self,
-        live: &Live<S>,
-        lcu: &S,
-    ) -> AppResult<Option<GameflowSession>> {
-        let Some(select) = lcu.champ_select().await? else {
-            return Ok(None);
+    /// przywoływacza nie jest użytkownikiem i nie dostaje jego puuid. Wynik: sesja przejściowa,
+    /// brak sesji wyboru, wybór nie w kształcie ARAM albo błąd odczytu ([`ChampPick`]).
+    async fn champ_select_session(&self, live: &Live<S>, lcu: &S) -> ChampPick {
+        let select = match lcu.champ_select().await {
+            Ok(Some(select)) => select,
+            Ok(None) => return ChampPick::NoSession,
+            Err(error) => return ChampPick::Failed(error),
         };
+        // Sygnatura ARAM: obie drużyny znane, sojusznicy z przydzielonymi postaciami (w ARAMie
+        // losowane na start), przeciwnicy bez — ich postacie klient ujawnia dopiero przy starcie
+        // meczu. Klasyczny wybór tak nie wygląda, a jego skład niesie sesja gameflow.
+        if select.my_team.is_empty()
+            || select.their_team.is_empty()
+            || select.my_team.iter().any(|player| player.champion_id == 0)
+            || select
+                .their_team
+                .iter()
+                .any(|player| player.champion_id != 0)
+        {
+            return ChampPick::NotAram;
+        }
         let queue_id = live.lobby_queue_id.unwrap_or(0);
         // Identyfikator jest świeży, gdy maszyna go nie pamięta jako bieżącego meczu: po uniku
         // jego szkielet znika, więc kolejny wybór dostaje nowy — inaczej sesja z tym samym id
@@ -1114,7 +1146,7 @@ impl<S: Source> Supervisor<S> {
                 queue_id
             ),
         );
-        Ok(Some(session))
+        ChampPick::Aram(session)
     }
 
     async fn load_session(&self, live: &mut Live<S>) {
@@ -1123,64 +1155,82 @@ impl<S: Source> Supervisor<S> {
         };
         // Faza może się zmienić w czasie odczytu (np. unik): taka sesja jest przestarzała.
         let epoch = live.phase_epoch;
-        let session = match lcu.session().await {
-            Ok(session) => session,
-            // ARAM [zgłoszenie 19]: w wyborze postaci sesja gameflow nie istnieje (404) — skład
-            // jest w sesji wyboru postaci; składamy z niej przejściową sesję gameflow o
-            // syntetycznym, ujemnym identyfikatorze.
-            Err(AppError::Lcu(LcuError::NotFound))
-                if live
-                    .machine
-                    .phase()
-                    .is_some_and(|phase| phase == "ChampSelect") =>
+        let read = lcu.session().await;
+        // ARAM [zgłoszenie 19]: w wyborze postaci sesja gameflow nie musi być sesją tego wyboru.
+        // Bywa jej brak (404), a po poprzednim meczu klient odpowiada jeszcze przez cały wybór
+        // sesją tamtego, skończonego meczu. Skład jest wtedy tylko w sesji wyboru postaci:
+        // składamy z niej przejściową sesję gameflow o syntetycznym, ujemnym identyfikatorze.
+        // Bez niej (nie ma wyboru, odczyt się nie udał, klasyczny wybór) dalej idzie wynik
+        // odczytu gameflow — jak dotąd.
+        let picking = live.machine.phase() == Some("ChampSelect");
+        let pick = if picking
+            && !matches!(&read, Ok(session) if is_live_pick(
+                session,
+                self.has_finished(session.game_data.game_id),
+                live.machine.last_game(),
+            )) {
+            // Konto potrzeba od razu: bez niego podmiana puuid lokalnego gracza w sesji wyboru
+            // nie podmieni (przy starcie w wyborze lobby nie było).
+            if live
+                .account
+                .as_ref()
+                .is_none_or(|account| account.puuid.is_empty())
             {
-                // Konto potrzeba od razu: bez niego podmiana puuid lokalnego gracza w sesji
-                // wyboru nie podmieni (przy starcie w wyborze lobby nie było).
-                if live
-                    .account
-                    .as_ref()
-                    .is_none_or(|account| account.puuid.is_empty())
-                {
-                    live.account = asked_account(lcu.as_ref()).await.ok().flatten();
-                }
-                match self.champ_select_session(live, lcu.as_ref()).await {
-                    Ok(Some(session)) => session,
-                    // Klient nie ma sesji wyboru postaci.
-                    Ok(None) => {
-                        journal::log("session", "retry kind=not-found");
-                        Self::retry_later(live);
-                        return;
-                    }
-                    // Odczyt się nie udał (timeout, inny kod niż 404, odpowiedź w nieznanym
-                    // kształcie): dziennik mówi o przyczynie — to nie jest brak wyboru.
-                    Err(error) => {
-                        journal::log("session", format!("retry kind={}", error.kind()));
-                        Self::retry_later(live);
-                        return;
-                    }
-                }
+                live.account = asked_account(lcu.as_ref()).await.ok().flatten();
             }
-            Err(error) => {
+            Some(self.champ_select_session(live, lcu.as_ref()).await)
+        } else {
+            None
+        };
+        let no_gameflow = matches!(read, Err(AppError::Lcu(LcuError::NotFound)));
+        // Sesja wyboru postaci jest, ale nie w kształcie ARAM: skład da sesja gameflow.
+        if matches!(pick, Some(ChampPick::NotAram)) {
+            journal::log("session", "retry reason=champ-select-not-aram");
+        }
+        // Odczyt sesji wyboru się nie udał, a sesja gameflow odpowiada (stara): przyczyna do
+        // dziennika; o dalszym losie odczytu decyduje jak dotąd sesja gameflow.
+        if let Some(ChampPick::Failed(error)) = &pick
+            && !no_gameflow
+        {
+            journal::log("champ-select", format!("failed kind={}", error.kind()));
+        }
+        let session = match pick {
+            Some(ChampPick::Aram(session)) => session,
+            // Brak sesji gameflow (404): o przyczynie mówi odczyt sesji wyboru postaci — to nie
+            // zawsze jest „brak wyboru”.
+            Some(ChampPick::NoSession) if no_gameflow => {
+                journal::log("session", "retry kind=not-found");
+                Self::retry_later(live);
+                return;
+            }
+            Some(ChampPick::Failed(error)) if no_gameflow => {
                 journal::log("session", format!("retry kind={}", error.kind()));
                 Self::retry_later(live);
                 return;
             }
+            // Bez sesji wyboru ARAM: jak dotąd — z oryginalnym wynikiem odczytu gameflow.
+            _ => match read {
+                Ok(session) => session,
+                Err(AppError::Lcu(LcuError::NotFound)) if picking => {
+                    journal::log("session", "retry kind=not-found");
+                    Self::retry_later(live);
+                    return;
+                }
+                Err(error) => {
+                    journal::log("session", format!("retry kind={}", error.kind()));
+                    Self::retry_later(live);
+                    return;
+                }
+            },
         };
         if live.phase_epoch != epoch {
             return;
         }
         let game_id = session.game_data.game_id;
-        // Szkielet syntetyczny ARAM [zgłoszenie 19] przy realnym meczu znika — nigdy nie będzie
-        // miał statystyk. Po wyjściu z wyboru postaci identyfikator ulega unieważnieniu, żeby
-        // kolejny wybór dostał świeży.
+        // Po wyjściu z wyboru postaci identyfikator syntetycznego wyboru ARAM [zgłoszenie 19]
+        // ulega unieważnieniu, żeby kolejny wybór dostał świeży. Jego szkielet znika dopiero
+        // z sesją prawdziwego meczu, która przeszła wszystkie sprawdzenia (koniec tej funkcji).
         let synthetic = self.synthetic_game_id.load(Ordering::Relaxed);
-        if synthetic != 0 && game_id != 0 && synthetic != game_id {
-            self.synthetic_game_id.store(0, Ordering::Relaxed);
-            let _ = self
-                .db
-                .lock()
-                .and_then(|conn| delete_unfinished(&conn, synthetic));
-        }
         if synthetic != 0
             && live
                 .machine
@@ -1194,12 +1244,7 @@ impl<S: Source> Supervisor<S> {
         // Wyjątek [zgłoszenie 9, pkt 13]: klient właśnie skończył grę, której program nie widział —
         // ten mecz dostaje ekran „Koniec gry”, także gdy baza ma go już ze statystykami.
         let after_end = live.machine.wants_ended_game();
-        let finished = self
-            .db
-            .lock()
-            .ok()
-            .and_then(|conn| get_match(&conn, game_id).ok().flatten())
-            .is_some_and(|record| record.stats_fetched);
+        let finished = self.has_finished(game_id);
         if finished && live.machine.current_game() != Some(game_id) && !after_end {
             journal::log("session", "retry reason=finished-game");
             Self::retry_later(live);
@@ -1327,6 +1372,22 @@ impl<S: Source> Supervisor<S> {
             } else {
                 live.skeletons.insert(record.game_id, record);
             }
+        }
+        // Szkielet syntetycznego wyboru ARAM [zgłoszenie 19] przy prawdziwym meczu znika — nigdy
+        // nie będzie miał statystyk. Dopiero tu, przy sesji, która przeszła wszystkie
+        // sprawdzenia: w wyborze ARAM odczyt gameflow bywa sesją poprzedniego meczu, więc nieudany
+        // odczyt sesji wyboru nie może zdjąć kart ani zmienić identyfikatora wyboru. Wybór do
+        // usunięcia to ten, którego karty automat jeszcze pokazuje (ujemny identyfikator) — nie
+        // zapamiętany identyfikator, bo ten po wyjściu z wyboru jest już wyzerowany.
+        let shown_pick = live.machine.current_game().filter(|current| *current < 0);
+        if game_id > 0
+            && let Some(synthetic) = shown_pick
+        {
+            self.synthetic_game_id.store(0, Ordering::Relaxed);
+            let _ = self
+                .db
+                .lock()
+                .and_then(|conn| delete_unfinished(&conn, synthetic));
         }
         // Licznik szybkich prób startuje od nowa dopiero przy odczycie, z którym program może coś
         // zrobić. Odczyt, który z niczym nie wraca (brak konta, pusty albo nierozstrzygnięty
@@ -1650,6 +1711,22 @@ fn with_champion(team: &[ChampSelectPlayer]) -> usize {
     team.iter().filter(|player| player.champion_id != 0).count()
 }
 
+/// Czy sesja gameflow opisuje wybór postaci, który właśnie trwa — a nie poprzedni, skończony
+/// mecz, którego sesja bywa jeszcze dostępna w wyborze ARAM. Musi mieć identyfikator, którego
+/// baza nie ma jako meczu ze statystykami (`finished`) i którego automat nie widział jako minionej
+/// gry (`seen`), i mówić o grze trwającej: wyborze, starcie albo trakcie (sesja prawdziwego meczu
+/// może przyjść, zanim klient zmieni fazę).
+fn is_live_pick(session: &GameflowSession, finished: bool, seen: Option<i64>) -> bool {
+    let game_id = session.game_data.game_id;
+    game_id != 0
+        && !finished
+        && seen != Some(game_id)
+        && matches!(
+            session.phase.as_str(),
+            "ChampSelect" | "GameStart" | "InProgress"
+        )
+}
+
 /// Czy lista graczy sesji zawiera konto `puuid` — czy sesja opisuje mecz tego konta.
 fn session_lists(session: &GameflowSession, puuid: &str) -> bool {
     session
@@ -1771,7 +1848,8 @@ fn json<T: Serialize>(value: &T) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ChampSelectPlayer, ChampSelectSession, CurrentSummoner, Throttle, found_event, local_player,
+        ChampSelectPlayer, ChampSelectSession, CurrentSummoner, GameflowGameData, GameflowSession,
+        QueueInfo, Throttle, found_event, is_live_pick, local_player,
     };
 
     #[test]
@@ -1890,5 +1968,43 @@ mod tests {
             ..account.clone()
         };
         assert_eq!(local_player(&unnamed, Some(&no_account)), (None, "none"));
+    }
+
+    #[test]
+    fn only_the_session_of_the_live_pick_is_the_picks_own() {
+        let session = |phase: &str, game_id: i64| GameflowSession {
+            phase: phase.into(),
+            game_data: GameflowGameData {
+                game_id,
+                game_mode: String::new(),
+                queue: QueueInfo::default(),
+                team_one: Vec::new(),
+                team_two: Vec::new(),
+            },
+        };
+
+        // Sesja własnego wyboru: nowy mecz w fazie gry trwającej — także starcie i gra, bo sesja
+        // prawdziwego meczu może wyprzedzić zmianę fazy u klienta.
+        for phase in ["ChampSelect", "GameStart", "InProgress"] {
+            assert!(is_live_pick(&session(phase, 7), false, None), "{phase}");
+        }
+        // Inny mecz niż ostatnio widziany.
+        assert!(is_live_pick(&session("ChampSelect", 8), false, Some(7)));
+
+        // Poprzedni, skończony mecz: w bazie ze statystykami albo widziany jako miniona gra.
+        assert!(!is_live_pick(&session("InProgress", 7), true, None));
+        assert!(!is_live_pick(&session("ChampSelect", 7), false, Some(7)));
+        // Koniec gry, spoczynek, powtórka; sesja bez meczu.
+        for phase in [
+            "WaitingForStats",
+            "EndOfGame",
+            "PreEndOfGame",
+            "Lobby",
+            "None",
+            "Replay",
+        ] {
+            assert!(!is_live_pick(&session(phase, 7), false, None), "{phase}");
+        }
+        assert!(!is_live_pick(&session("ChampSelect", 0), false, None));
     }
 }
