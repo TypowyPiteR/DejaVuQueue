@@ -59,7 +59,7 @@ const view: NowView = {
 
 describe("Now", () => {
   it("w spoczynku pokazuje ekran czekania bez tytułów kolumn", () => {
-    render(<Now view={null} clientConnected problem={null} />);
+    render(<Now view={null} clientConnected clientChecked problem={null} />);
 
     expect(screen.getByText("Czekam na rozpoczęcie gry")).toBeInTheDocument();
     expect(screen.queryByText("Sojusznicy")).toBeNull();
@@ -68,16 +68,27 @@ describe("Now", () => {
   });
 
   it("gdy klient nie działa, ekran stanu mówi o tym", () => {
-    render(<Now view={null} clientConnected={false} problem={null} />);
+    render(<Now view={null} clientConnected={false} clientChecked problem={null} />);
 
     expect(screen.getByText("Klient League nie jest uruchomiony")).toBeInTheDocument();
     expect(screen.queryByText("Czekam na rozpoczęcie gry")).toBeNull();
     expect(document.querySelector(".status.off")).not.toBeNull();
   });
 
+  it("przed sprawdzeniem klienta pokazuje czekanie, a nie „klient wyłączony”", () => {
+    render(<Now view={null} clientConnected={false} clientChecked={false} problem={null} />);
+
+    expect(screen.getByText("Czekam na rozpoczęcie gry")).toBeInTheDocument();
+    expect(screen.queryByText("Klient League nie jest uruchomiony")).toBeNull();
+    expect(document.querySelector(".status.waiting")).not.toBeNull();
+    expect(document.querySelector(".status.off")).toBeNull();
+    // Bez przekreślenia znaku: klient jeszcze nie jest uznany za wyłączonego.
+    expect(document.querySelectorAll(".status.waiting svg path")).toHaveLength(1);
+  });
+
   it("w kolejce mówi o tym zamiast czekać na grę — także przy meczu do zaakceptowania", () => {
     for (const phase of ["Matchmaking", "ReadyCheck"]) {
-      const { unmount } = render(<Now view={null} clientConnected problem={null} phase={phase} />);
+      const { unmount } = render(<Now view={null} clientConnected clientChecked problem={null} phase={phase} />);
 
       expect(screen.getByText("Czekam w kolejce")).toBeInTheDocument();
       expect(screen.queryByText("Czekam na rozpoczęcie gry")).toBeNull();
@@ -86,13 +97,13 @@ describe("Now", () => {
       unmount();
     }
     // Fazy spoza kolejki zostają przy czekaniu.
-    render(<Now view={null} clientConnected problem={null} phase="Lobby" />);
+    render(<Now view={null} clientConnected clientChecked problem={null} phase="Lobby" />);
     expect(screen.getByText("Czekam na rozpoczęcie gry")).toBeInTheDocument();
   });
 
   it("błąd działania jest ważniejszy niż kolejka", () => {
     render(
-      <Now view={null} clientConnected problem={{ kind: "failure", text: "Błąd bazy danych: database is locked" }} phase="Matchmaking" />,
+      <Now view={null} clientConnected clientChecked problem={{ kind: "failure", text: "Błąd bazy danych: database is locked" }} phase="Matchmaking" />,
     );
 
     expect(screen.getByText("Coś poszło nie tak")).toBeInTheDocument();
@@ -107,7 +118,7 @@ describe("Now", () => {
       ["tft", "Nie zapisuję Teamfight Tactics"],
     ] as const;
     for (const [outside, caption] of captions) {
-      const { unmount } = render(<Now view={null} clientConnected problem={null} phase="ChampSelect" outside={outside} />);
+      const { unmount } = render(<Now view={null} clientConnected clientChecked problem={null} phase="ChampSelect" outside={outside} />);
 
       expect(screen.getByText(caption)).toBeInTheDocument();
       expect(screen.queryByText("Czekam na rozpoczęcie gry")).toBeNull();
@@ -119,7 +130,7 @@ describe("Now", () => {
   });
 
   it("stan klienta jest ważniejszy niż mecz poza zakresem", () => {
-    render(<Now view={null} clientConnected={false} problem={null} phase="ChampSelect" outside="training" />);
+    render(<Now view={null} clientConnected={false} clientChecked problem={null} phase="ChampSelect" outside="training" />);
 
     expect(screen.getByText("Klient League nie jest uruchomiony")).toBeInTheDocument();
     expect(screen.queryByText("Nie zapisuję treningu")).toBeNull();
@@ -127,7 +138,7 @@ describe("Now", () => {
 
   it("klient niedostępny: napis i powód", () => {
     render(
-      <Now view={null} clientConnected={false} problem={{ kind: "unreachable", text: "Klient League odrzucił poświadczenia" }} />,
+      <Now view={null} clientConnected={false} clientChecked problem={{ kind: "unreachable", text: "Klient League odrzucił poświadczenia" }} />,
     );
 
     expect(screen.getByText("Nie można połączyć się z klientem League")).toBeInTheDocument();
@@ -137,7 +148,7 @@ describe("Now", () => {
 
   it("błąd działania: napis i komunikat, ważniejszy niż stan klienta", () => {
     render(
-      <Now view={null} clientConnected={false} problem={{ kind: "failure", text: "Błąd bazy danych: database is locked" }} />,
+      <Now view={null} clientConnected={false} clientChecked problem={{ kind: "failure", text: "Błąd bazy danych: database is locked" }} />,
     );
 
     expect(screen.getByText("Coś poszło nie tak")).toBeInTheDocument();
@@ -147,7 +158,7 @@ describe("Now", () => {
   });
 
   it("pokazuje karty z nazwami, plakietką „Ty” i historią", () => {
-    render(<Now view={view} clientConnected problem={null} />);
+    render(<Now view={view} clientConnected clientChecked problem={null} />);
 
     expect(screen.getByText("TwojNick#EUNE")).toBeInTheDocument();
     expect(screen.getByText("Ty")).toBeInTheDocument();
@@ -160,7 +171,7 @@ describe("Now", () => {
   });
 
   it("gracz bez historii ma tylko portret i nick", () => {
-    render(<Now view={view} clientConnected problem={null} />);
+    render(<Now view={view} clientConnected clientChecked problem={null} />);
 
     const card = screen.getByText("Nowy#EUNE").closest(".pcard");
 
@@ -169,7 +180,7 @@ describe("Now", () => {
   });
 
   it("sojusznicy i przeciwnicy trafiają do swoich kolumn", () => {
-    render(<Now view={view} clientConnected problem={null} />);
+    render(<Now view={view} clientConnected clientChecked problem={null} />);
 
     const allies = document.querySelector(".col.with");
     const enemies = document.querySelector(".col.vs");
@@ -193,7 +204,7 @@ describe("Now", () => {
         player("a3", "Cztery", false, false),
       ],
     };
-    const { container } = render(<Now view={arena} clientConnected problem={null} />);
+    const { container } = render(<Now view={arena} clientConnected clientChecked problem={null} />);
 
     const grid = container.querySelector(".cols.arena");
     expect(grid).not.toBeNull();
@@ -237,7 +248,7 @@ describe("Now", () => {
         ],
       };
 
-      render(<Now view={cards} clientConnected problem={null} />);
+      render(<Now view={cards} clientConnected clientChecked problem={null} />);
 
       // Ten sam napis ma dymek karty (lista wspólnych meczów), więc szukamy w polu karty.
       const cell = (name: string) =>
@@ -274,33 +285,33 @@ describe("Now", () => {
   };
 
   it("w fazie Lobby pokazuje lobby zamiast czekania", () => {
-    render(<Now view={null} clientConnected problem={null} phase="Lobby" lobby={lobbyView} />);
+    render(<Now view={null} clientConnected clientChecked problem={null} phase="Lobby" lobby={lobbyView} />);
 
     expect(document.querySelector(".lobby")).not.toBeNull();
     expect(screen.queryByText("Czekam na rozpoczęcie gry")).toBeNull();
   });
 
   it("w kolejce lobby zostaje z nakładką „Czekam w kolejce”", () => {
-    render(<Now view={null} clientConnected problem={null} phase="Matchmaking" lobby={lobbyView} />);
+    render(<Now view={null} clientConnected clientChecked problem={null} phase="Matchmaking" lobby={lobbyView} />);
 
     expect(document.querySelector(".lobby")?.getAttribute("data-searching")).toBe("true");
     expect(screen.getByText("Czekam w kolejce")).toBeInTheDocument();
   });
 
   it("lobby zostaje w fazie ChampSelect, dopóki nie ma kart meczu", () => {
-    render(<Now view={null} clientConnected problem={null} phase="ChampSelect" lobby={lobbyView} />);
+    render(<Now view={null} clientConnected clientChecked problem={null} phase="ChampSelect" lobby={lobbyView} />);
 
     expect(document.querySelector(".lobby")).not.toBeNull();
     expect(document.querySelector(".lobby")?.getAttribute("data-searching")).toBe("false");
   });
 
   it("karty meczu i ekrany stanu wygrywają z lobby", () => {
-    const first = render(<Now view={null} clientConnected={false} problem={null} phase="Lobby" lobby={lobbyView} />);
+    const first = render(<Now view={null} clientConnected={false} clientChecked problem={null} phase="Lobby" lobby={lobbyView} />);
     expect(document.querySelector(".lobby")).toBeNull();
     expect(screen.getByText("Klient League nie jest uruchomiony")).toBeInTheDocument();
     first.unmount();
 
-    render(<Now view={view} clientConnected problem={null} phase="ChampSelect" lobby={lobbyView} />);
+    render(<Now view={view} clientConnected clientChecked problem={null} phase="ChampSelect" lobby={lobbyView} />);
     expect(document.querySelector(".lobby")).toBeNull();
     expect(screen.getByText("Sojusznicy")).toBeInTheDocument();
   });
@@ -311,7 +322,7 @@ describe("Now", () => {
     const { container } = render(
       <Now
         view={null}
-        clientConnected
+        clientConnected clientChecked
         problem={{ kind: "failure", text: "Błąd bazy danych: database is locked" }}
         phase="Lobby"
         lobby={lobbyView}
@@ -332,7 +343,7 @@ describe("Now", () => {
     render(
       <Now
         view={null}
-        clientConnected
+        clientConnected clientChecked
         problem={{ kind: "failure", text: "Błąd bazy danych: database is locked" }}
         phase="Matchmaking"
         lobby={lobbyView}
@@ -347,7 +358,7 @@ describe("Now", () => {
     render(
       <Now
         view={null}
-        clientConnected
+        clientConnected clientChecked
         problem={{ kind: "unreachable", text: "Klient League nie odpowiada" }}
         phase="Lobby"
         lobby={lobbyView}
@@ -364,7 +375,7 @@ describe("Now", () => {
     render(
       <Now
         view={null}
-        clientConnected
+        clientConnected clientChecked
         problem={{ kind: "failure", text: "Błąd bazy danych: database is locked" }}
         phase="ChampSelect"
         outside="training"
@@ -377,7 +388,7 @@ describe("Now", () => {
   });
 
   it("bez lobby w fazie Lobby jest czekanie", () => {
-    render(<Now view={null} clientConnected problem={null} phase="Lobby" lobby={null} />);
+    render(<Now view={null} clientConnected clientChecked problem={null} phase="Lobby" lobby={null} />);
 
     expect(document.querySelector(".lobby")).toBeNull();
     expect(screen.getByText("Czekam na rozpoczęcie gry")).toBeInTheDocument();
@@ -385,7 +396,7 @@ describe("Now", () => {
 
   it("przed pierwszym stanem od rdzenia nie pokazuje lobby, choćby rdzeń je pamiętał", () => {
     render(
-      <Now view={null} clientConnected={false} problem={null} phase="Lobby" lobby={lobbyView} unknown />,
+      <Now view={null} clientConnected={false} clientChecked problem={null} phase="Lobby" lobby={lobbyView} unknown />,
     );
 
     expect(document.querySelector(".lobby")).toBeNull();
@@ -393,7 +404,7 @@ describe("Now", () => {
 
   it("przed pierwszym stanem od rdzenia nie pokazuje żadnego ekranu stanu", () => {
     // Na starcie „klient wyłączony” by mignęło na ułamek sekundy, zanim przyszedł pierwszy stan.
-    render(<Now view={null} clientConnected={false} problem={null} unknown />);
+    render(<Now view={null} clientConnected={false} clientChecked problem={null} unknown />);
 
     expect(document.querySelector(".now .status")).toBeNull();
     expect(screen.queryByText("Klient League nie jest uruchomiony")).toBeNull();
@@ -458,7 +469,7 @@ describe("Now", () => {
     expect(fullHeight).toBeDefined();
 
     const shown = (fixedWindow: boolean) => (
-      <Now view={null} clientConnected problem={null} phase="Lobby" lobby={lobbyView} fixedWindow={fixedWindow} />
+      <Now view={null} clientConnected clientChecked problem={null} phase="Lobby" lobby={lobbyView} fixedWindow={fixedWindow} />
     );
     const { container, rerender } = render(shown(false));
     const mark = () => container.querySelector(".app.now")?.getAttribute("data-fixed-window");

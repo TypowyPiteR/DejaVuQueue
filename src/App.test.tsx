@@ -17,7 +17,7 @@ const getLobby = vi.mocked(api.getLobby);
 const saveNote = vi.mocked(api.saveNote);
 const onWindowSize = vi.mocked(api.onWindowSize);
 
-const idle: AppState = { clientConnected: true, phase: "Lobby", view: "now", setupDone: true, demo: true, problem: null, gameId: null, wakeOnGame: false, outside: null };
+const idle: AppState = { clientConnected: true, clientChecked: true, phase: "Lobby", view: "now", setupDone: true, demo: true, problem: null, gameId: null, wakeOnGame: false, outside: null };
 const settings: SettingsView = {
   autostart: true,
   checkUpdates: true,
@@ -462,6 +462,22 @@ describe("App", () => {
 
     expect(document.querySelector(".status")).toBeNull();
     expect(screen.queryByText("Klient League nie jest uruchomiony")).toBeNull();
+  });
+
+  it("stan neutralny na starcie pokazuje czekanie, a po połączeniu przechodzi w stan połączony", async () => {
+    getAppState.mockResolvedValue({ ...idle, clientConnected: false, clientChecked: false, phase: null });
+    render(<App />);
+
+    expect(await screen.findByText("Czekam na rozpoczęcie gry")).toBeInTheDocument();
+    expect(screen.queryByText("Klient League nie jest uruchomiony")).toBeNull();
+    expect(document.querySelector(".status.off")).toBeNull();
+
+    await act(async () => {
+      emit.state({ ...idle, clientConnected: true, clientChecked: true, phase: "Lobby" });
+    });
+    expect(screen.getByText("Czekam na rozpoczęcie gry")).toBeInTheDocument();
+    expect(document.querySelector(".status.waiting")).not.toBeNull();
+    expect(document.querySelector(".status.off")).toBeNull();
   });
 
   it("stan sprzed subskrypcji: bez meczu nie pokazuje zapamiętanych kart, z meczem — pokazuje", async () => {

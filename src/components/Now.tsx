@@ -30,11 +30,15 @@ function inQueue(phase: string | null | undefined): boolean {
  *  zakresem, kolejka, czekanie. */
 function idleState(
   problem: Problem | null,
+  clientChecked: boolean,
   clientConnected: boolean,
   phase: string | null | undefined,
   outside: Outside | null | undefined,
 ): Idle {
   if (problem?.kind === "failure") return "failure";
+  // Klient jeszcze nie sprawdzony: stan neutralny to czekanie, bez „klienta wyłączonego”
+  // i bez „niedostępnego” (inaczej na starcie mignąłby brak klienta).
+  if (!clientChecked) return "waiting";
   if (problem?.kind === "unreachable") return "unreachable";
   if (!clientConnected) return "off";
   if (outside) return `outside-${outside}`;
@@ -68,6 +72,7 @@ function tipFor(enemy: boolean, index: number, count: number) {
 export function Now({
   view,
   clientConnected,
+  clientChecked,
   problem,
   phase,
   outside,
@@ -77,6 +82,8 @@ export function Now({
 }: {
   view: NowView | null;
   clientConnected: boolean;
+  /** Czy wynik sprawdzenia klienta jest już znany; `false` — stan neutralny na starcie. */
+  clientChecked: boolean;
   /** Problem zgłoszony przez rdzeń; decyduje, który ekran stanu pokazać w spoczynku. */
   problem: Problem | null;
   /** Faza klienta wg rdzenia: w kolejce spoczynek mówi o tym zamiast o czekaniu na grę. */
@@ -111,7 +118,9 @@ export function Now({
   // czekania. Stan klienta (wyłączony, niedostępny) i mecz poza zakresem wygrywają z lobby;
   // błąd działania nie zasłania go [zgłoszenie 12, pkt 6] — zostaje znacznikiem w linii tytułowej.
   const clientState =
-    problem?.kind === "unreachable" || !clientConnected || Boolean(outside);
+    (problem?.kind === "unreachable" && clientChecked) ||
+    (clientChecked && !clientConnected) ||
+    Boolean(outside);
   const shownLobby = !view && !unknown && !clientState && lobby ? lobby : null;
   const failure = problem?.kind === "failure" ? problem : null;
 
@@ -153,8 +162,12 @@ export function Now({
       )}
       {!view && !unknown && !shownLobby && (
         <Status
-          state={idleState(problem, clientConnected, phase, outside)}
-          detail={problem?.kind === "failure" || problem?.kind === "unreachable" ? problem.text : undefined}
+          state={idleState(problem, clientChecked, clientConnected, phase, outside)}
+          detail={
+            problem?.kind === "failure" || (clientChecked && problem?.kind === "unreachable")
+              ? problem.text
+              : undefined
+          }
         />
       )}
     </div>

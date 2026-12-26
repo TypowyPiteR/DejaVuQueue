@@ -10,6 +10,8 @@ export type Outside = "training" | "alone" | "tft";
 
 export interface AppState {
   clientConnected: boolean;
+  /** Czy wynik sprawdzenia klienta jest już znany; `false` tylko w neutralnym stanie na starcie. */
+  clientChecked: boolean;
   phase: string | null;
   view: View;
   setupDone: boolean;

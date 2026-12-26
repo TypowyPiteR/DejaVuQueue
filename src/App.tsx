@@ -267,7 +267,7 @@ export default function App({ fixedWindow = false }: { fixedWindow?: boolean }) 
       />
       <div className="dqcontent">
         {shown === "now" && (
-          <Now view={now} clientConnected={appState?.clientConnected ?? false} problem={appState?.problem ?? null} phase={appState?.phase ?? null} outside={appState?.outside ?? null} unknown={appState === null} lobby={lobby} fixedWindow={fixedWindowSize} />
+          <Now view={now} clientConnected={appState?.clientConnected ?? false} clientChecked={appState?.clientChecked ?? false} problem={appState?.problem ?? null} phase={appState?.phase ?? null} outside={appState?.outside ?? null} unknown={appState === null} lobby={lobby} fixedWindow={fixedWindowSize} />
         )}
         {shown === "postgame" &&
           (postgame ? (

@@ -600,7 +600,7 @@ async fn client_restarted_while_the_login_was_awaited_is_backfilled_after_it_ret
     *creds.lock().unwrap() = None;
     events
         .first("app-state", |state| {
-            state["clientConnected"] == json!(false)
+            state["clientConnected"] == json!(false) && state["clientChecked"] == json!(true)
         })
         .await;
 
@@ -747,6 +747,7 @@ async fn client_rejecting_credentials_is_unreachable_until_it_recovers() {
         })
         .await;
     assert_eq!(state["clientConnected"], json!(false));
+    assert_eq!(state["clientChecked"], json!(true));
     assert_eq!(
         state["problem"]["text"],
         json!("Klient League odrzucił poświadczenia")
@@ -833,7 +834,7 @@ async fn client_disappearing_mid_stats_poll_does_not_panic_and_reconnects() {
     harness
         .events
         .first("app-state", |state| {
-            state["clientConnected"] == json!(false)
+            state["clientConnected"] == json!(false) && state["clientChecked"] == json!(true)
         })
         .await;
 
@@ -1360,11 +1361,37 @@ async fn demo_scenario_drives_the_real_supervisor() {
         match state["problem"]["kind"].as_str() {
             Some("failure") => "failure",
             Some("unreachable") => "unreachable",
-            _ if state["clientConnected"] == json!(true) => "waiting",
+            // Neutralny stan startowy (klient jeszcze nie sprawdzony) to czekanie, nie brak klienta.
+            _ if state["clientConnected"] == json!(true)
+                || state["clientChecked"] == json!(false) =>
+            {
+                "waiting"
+            }
             _ => "off",
         }
     };
     let order: Vec<&str> = seen.iter().map(|state| kind(state as &Value)).collect();
+    // Przed pierwszym połączeniem jest dokładnie jeden neutralny stan startowy, a żaden nie mówi
+    // o braku klienta (po `clientChecked`, nie po `clientConnected`).
+    let connected = seen
+        .iter()
+        .position(|state| state["clientConnected"] == json!(true))
+        .expect("stan połączenia");
+    let before = &seen[..connected];
+    assert_eq!(
+        before
+            .iter()
+            .filter(|state| state["clientChecked"] == json!(false))
+            .count(),
+        1,
+        "neutralne stany startowe: {before:?}"
+    );
+    assert!(
+        before
+            .iter()
+            .all(|state| state["clientChecked"] == json!(false)),
+        "stan przed połączeniem mówi o braku klienta: {before:?}"
+    );
     let first_of = |name: &str| order.iter().position(|seen| *seen == name);
     let (waiting, off, unreachable, failed) = (
         first_of("waiting"),
@@ -1440,7 +1467,10 @@ async fn demo_scenario_drives_the_real_supervisor() {
     // znikają, a stan mówi o wyłączonym kliencie; gdy klient wraca w tej samej grze, karty wracają.
     // (Trasa ekranów stanu przed meczem też ma stany „klient wyłączony, bez meczu” — liczone tu.)
     let gone = |state: &Value| {
-        state["clientConnected"] == false && state["view"] == "now" && state["gameId"].is_null()
+        state["clientConnected"] == false
+            && state["clientChecked"] == json!(true)
+            && state["view"] == "now"
+            && state["gameId"].is_null()
     };
     let before = events.matching("app-state", &gone).len();
     events.wait("app-state", before, gone).await;
@@ -1940,7 +1970,10 @@ async fn game_screens_give_way_when_the_client_stays_away_and_come_back_with_the
     let gone = harness
         .events
         .first("app-state", |state| {
-            state["clientConnected"] == false && state["view"] == "now" && state["gameId"].is_null()
+            state["clientConnected"] == false
+                && state["clientChecked"] == json!(true)
+                && state["view"] == "now"
+                && state["gameId"].is_null()
         })
         .await;
     assert_eq!(gone["phase"], json!(null));
@@ -1975,7 +2008,10 @@ async fn the_postgame_screen_gives_way_when_the_client_stays_away() {
     let gone = harness
         .events
         .first("app-state", |state| {
-            state["clientConnected"] == false && state["view"] == "now" && state["gameId"].is_null()
+            state["clientConnected"] == false
+                && state["clientChecked"] == json!(true)
+                && state["view"] == "now"
+                && state["gameId"].is_null()
         })
         .await;
     assert_eq!(gone["view"], json!("now"));
@@ -2014,7 +2050,9 @@ async fn a_short_client_outage_keeps_the_game_on_screen() {
     *harness.creds.lock().unwrap() = None;
     harness
         .events
-        .first("app-state", |state| state["clientConnected"] == false)
+        .first("app-state", |state| {
+            state["clientConnected"] == false && state["clientChecked"] == json!(true)
+        })
         .await;
     let restarted = MockLcu::start_on(port, base_routes()).await;
     restarted.set_phase_quiet("ChampSelect").await;
@@ -2025,9 +2063,34 @@ async fn a_short_client_outage_keeps_the_game_on_screen() {
         .await;
     tokio::time::sleep(timing().tick * 4).await;
 
+    // Przed pierwszym połączeniem jest dokładnie jeden neutralny stan startowy, a żaden nie mówi
+    // o braku klienta (po `clientChecked`, nie po `clientConnected`).
+    let seen = harness.events.matching("app-state", &|_| true);
+    let connected = seen
+        .iter()
+        .position(|state| state["clientConnected"] == json!(true))
+        .expect("stan połączenia");
+    let before = &seen[..connected];
+    assert_eq!(
+        before
+            .iter()
+            .filter(|state| state["clientChecked"] == json!(false))
+            .count(),
+        1,
+        "neutralne stany startowe: {before:?}"
+    );
+    assert!(
+        before
+            .iter()
+            .all(|state| state["clientChecked"] == json!(false)),
+        "stan przed połączeniem mówi o braku klienta: {before:?}"
+    );
     // Stany z czasu braku klienta (kropka gaśnie od razu) nie mogą być bez bieżącego meczu.
     let cleared = harness.events.matching("app-state", &|state| {
-        state["clientConnected"] == false && state["view"] == "now" && state["gameId"].is_null()
+        state["clientConnected"] == false
+            && state["clientChecked"] == json!(true)
+            && state["view"] == "now"
+            && state["gameId"].is_null()
     });
     assert!(
         cleared.is_empty(),
@@ -2059,7 +2122,9 @@ async fn a_dodge_by_closing_the_client_leaves_no_skeleton() {
     harness
         .events
         .first("app-state", |state| {
-            state["clientConnected"] == false && state["gameId"].is_null()
+            state["clientConnected"] == false
+                && state["clientChecked"] == json!(true)
+                && state["gameId"].is_null()
         })
         .await;
 
@@ -2457,7 +2522,71 @@ async fn at_start_without_a_client_the_boot_state_is_still_sent() {
 
     let state = events.first("app-state", |_| true).await;
     assert_eq!(state["clientConnected"], json!(false));
+    assert_eq!(state["clientChecked"], json!(true));
     assert_eq!(state["view"], json!("now"));
+    task.abort();
+}
+
+/// Klient działa od startu: pierwszy stan jest neutralny (`clientChecked: false`), więc „Teraz”
+/// od razu pokazuje czekanie, a „klient wyłączony” nie mignie przed połączeniem. Po połączeniu
+/// `clientChecked` jest już `true`.
+#[tokio::test]
+async fn at_start_with_a_running_client_the_first_state_is_neutral_until_connected() {
+    let mock = MockLcu::start(base_routes()).await;
+    let harness = prepare_start(mock, true, timing(), "Lobby", |_| {}).await;
+
+    let seen = harness.events.matching("app-state", &|_| true);
+    let first = seen.first().expect("stan startowy");
+    assert_eq!(first["clientConnected"], json!(false));
+    assert_eq!(first["clientChecked"], json!(false));
+    assert_eq!(first["view"], json!("now"));
+    let connected = seen
+        .iter()
+        .position(|state| state["clientConnected"] == json!(true))
+        .expect("stan połączenia");
+    let before = &seen[..connected];
+    assert_eq!(
+        before
+            .iter()
+            .filter(|state| state["clientChecked"] == json!(false))
+            .count(),
+        1,
+        "neutralny stan startowy: {before:?}"
+    );
+    assert!(
+        before
+            .iter()
+            .all(|state| state["clientChecked"] == json!(false)),
+        "stan przed połączeniem mówi o braku klienta: {before:?}"
+    );
+    assert_eq!(seen[connected]["clientChecked"], json!(true));
+    harness.task.abort();
+}
+
+/// Start bez klienta to nieobecność jak każda inna: po `absent_after` `ClientAbsent` jest podawany
+/// automatowi (w dzienniku zostaje wpis o nieobecności), a nie dopiero po pierwszym zniknięciu.
+#[tokio::test]
+async fn at_start_without_a_client_the_absence_settles_after_the_threshold() {
+    let _turn = JournalTurn::take();
+    let journal_dir = journal_dir();
+    let db = Arc::new(open_in_memory().unwrap());
+    let events = Collector::default();
+    let supervisor = Supervisor::new(db, Arc::new(events.clone())).with_timing(timing());
+    let task = tokio::spawn(supervisor.run(Arc::new(|| None)));
+
+    events.first("app-state", |_| true).await;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let text = journal_text(&journal_dir);
+        if text.contains("client absent after_s=") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "brak wpisu o nieobecności klienta na starcie:\n{text}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     task.abort();
 }
 

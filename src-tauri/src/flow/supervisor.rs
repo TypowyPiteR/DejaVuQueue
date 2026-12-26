@@ -153,6 +153,8 @@ pub struct Supervisor<S: Source = LiveSource> {
 struct Live<S> {
     machine: Machine,
     connected: bool,
+    /// Czy wynik sprawdzenia klienta jest już znany (udane połączenie albo niedostępny).
+    client_checked: bool,
     creds: Option<Credentials>,
     lcu: Option<Arc<S>>,
     account: Option<CurrentSummoner>,
@@ -279,6 +281,7 @@ impl<S> Live<S> {
         Self {
             machine: Machine::new(setup_done).with_wake_on_game(wake_on_game),
             connected: false,
+            client_checked: false,
             creds: None,
             lcu: None,
             account: None,
@@ -418,8 +421,10 @@ impl<S: Source> Supervisor<S> {
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         // Zgłoszenie 17: przy starcie bez klienta maszyna niczym się nie zmienia, więc bez
         // jednorazowej emisji stan startowy nie leci nigdy — „Teraz” zostaje czarne do przełączenia
-        // zakładki. Tylko w gałęzi braku klienta (niżej): gdy klient działa, pierwsze połączenie
-        // samo przynosi stan, a „w ciemno” przed połączeniem mignęłoby „klient wyłączony”.
+        // zakładki. Stan startowy leci raz w każdej sytuacji startu: bez klienta — od razu z
+        // `client_checked = true` (ekran „klient wyłączony”), a gdy klient działa — neutralny
+        // (`client_checked = false`), żeby „Teraz” od pierwszego momentu czekało, a nie mignęło
+        // „klientem wyłączonym”.
         let mut boot_state_sent = false;
 
         loop {
@@ -428,9 +433,13 @@ impl<S: Source> Supervisor<S> {
                     live.connected = false;
                     journal::log("client", "gone reason=process-missing");
                     self.apply(&mut live, Input::ClientGone).await;
-                    live.unusable_since.get_or_insert_with(Instant::now);
                 }
-                if !boot_state_sent {
+                // Start bez klienta to nieobecność jak każda inna: `ClientAbsent` ma zadziałać po
+                // `absent_after`, a nie dopiero po pierwszym zniknięciu klienta.
+                live.unusable_since.get_or_insert_with(Instant::now);
+                let checked_now = !live.client_checked;
+                live.client_checked = true;
+                if !boot_state_sent || checked_now {
                     self.emit_state(&live);
                     boot_state_sent = true;
                 }
@@ -438,6 +447,11 @@ impl<S: Source> Supervisor<S> {
                 self.idle(&mut receiver, &mut live, tick.tick()).await;
                 continue;
             };
+            if !boot_state_sent {
+                // Są poświadczenia, ale klient jeszcze nie odpowiedział: stan neutralny.
+                self.emit_state(&live);
+                boot_state_sent = true;
+            }
             let (source, mut events) =
                 match S::open(&creds, self.timing.reconnect, self.websocket).await {
                     Ok(opened) => opened,
@@ -473,6 +487,7 @@ impl<S: Source> Supervisor<S> {
             }
             // Najpierw „połączony”, dopiero potem kasowanie „niedostępny”: inaczej interfejs
             // dostaje na moment stan „klient wyłączony”.
+            live.client_checked = true;
             live.connected = true;
             live.unreachable = Throttle::default();
             live.phase_check_failed = Throttle::default();
@@ -840,6 +855,10 @@ impl<S: Source> Supervisor<S> {
 
     /// Zapamiętuje problem i mówi o nim interfejsowi, gdy jest inny niż dotychczasowy.
     fn set_problem(&self, live: &mut Live<S>, problem: Option<Problem>) {
+        // „Niedostępny” to już znany wynik sprawdzenia klienta — stan przestaje być neutralny.
+        if matches!(&problem, Some(problem) if problem.kind == ProblemKind::Unreachable) {
+            live.client_checked = true;
+        }
         if live.problem != problem {
             journal::log(
                 "problem",
@@ -1605,6 +1624,7 @@ impl<S: Source> Supervisor<S> {
     fn emit_state(&self, live: &Live<S>) {
         let state = AppState {
             client_connected: live.connected,
+            client_checked: live.client_checked,
             phase: live.machine.phase().map(str::to_string),
             view: live.machine.view(),
             setup_done: live.machine.view() != View::Setup,

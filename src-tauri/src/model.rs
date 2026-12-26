@@ -163,6 +163,9 @@ pub struct PlayerPage {
 #[serde(rename_all = "camelCase")]
 pub struct AppState {
     pub client_connected: bool,
+    /// Czy wynik sprawdzenia klienta jest już znany: `false` tylko w stanie neutralnym na starcie,
+    /// zanim połączenie się uda albo klient zostanie uznany za niedostępnego.
+    pub client_checked: bool,
     pub phase: Option<String>,
     pub view: crate::flow::state::View,
     pub setup_done: bool,
