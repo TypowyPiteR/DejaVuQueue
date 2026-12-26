@@ -314,7 +314,7 @@ impl Rng {
 struct Seat {
     player: &'static DemoPlayer,
     team: i64,
-    /// Para w Arenie (`stats.playerSubteamId` u klienta): 1–4; 0 poza Areną.
+    /// Trio w Arenie (`stats.playerSubteamId` u klienta): 1–6; 0 poza Areną.
     subteam: i64,
     champion: i64,
     kills: i64,
@@ -409,40 +409,43 @@ const ARENA: Queue = Queue {
     map_id: 30,
 };
 
-/// Mecz Areny: osiem osób w czterech parach, użytkownik z partnerem z pierwszej pary. Pary zajmują
-/// miejsca jak u klienta: pierwsze dwie pary to drużyna 100 (wygrana), ostatnie dwie — 200; gdy
-/// użytkownik wygrywa, jego para jest w pierwszej dwójce, inaczej w drugiej.
+/// Mecz Areny [korekta 2026-12-26]: osiemnaście miejsc — sześć drużyn po trzy osoby, użytkownik
+/// z dwiema osobami ze swojej trii. Po stronie klienta `playerSubteamId` (tu: `subteam`) łączy
+/// graczy w trię — gracz należy do jednej trii, a wynik ma cała tria naraz; drużyna 100 to tria
+/// wygrane, 200 — przegrane (po trzy tria na stronę).
 fn plan_arena_game(rng: &mut Rng, index: usize) -> GamePlan {
-    let chosen = rng.sample(pool(), 7);
+    let chosen = rng.sample(pool(), 17);
     let owner_win = rng.chance(50);
-    // Miejsce pary użytkownika (0–3); pozostałe pary biorą resztę miejsc po kolei.
-    let owner_place = if owner_win {
-        rng.below(2)
-    } else {
-        2 + rng.below(2)
+    let owner_side = if owner_win { 100 } else { 200 };
+    // Tria użytkownika jest pierwsza na liście — jak każda lista u klienta; pozostałe pięć trii
+    // bierze resztę losowej piętnastki. Dwie z nich dzielą stronę z trio użytkownika.
+    let mut trios: Vec<Vec<&DemoPlayer>> = vec![vec![&OWNER, chosen[0], chosen[1]]];
+    trios.extend(chosen[2..].chunks(3).map(|trio| trio.to_vec()));
+    let shares_owner_side: Vec<bool> = {
+        let sides: Vec<usize> = (2..=6).collect();
+        let joined = rng.sample(&sides, 2);
+        (0..=6)
+            .map(|subteam| subteam == 1 || joined.iter().any(|&&picked| picked == subteam))
+            .collect()
     };
-    let mut places: Vec<usize> = (0..4).filter(|place| *place != owner_place).collect();
-    places.insert(0, owner_place);
-    let mut players: Vec<(&DemoPlayer, i64, i64)> = Vec::with_capacity(8);
-    for (pair, &place) in places.iter().enumerate() {
-        let team = if place < 2 { 100 } else { 200 };
-        let members: Vec<&DemoPlayer> = if pair == 0 {
-            vec![&OWNER, chosen[0]]
-        } else {
-            vec![chosen[pair * 2 - 1], chosen[pair * 2]]
-        };
-        players.extend(
-            members
-                .into_iter()
-                .map(|player| (player, team, pair as i64 + 1)),
-        );
-    }
-    // Pary po kolei, para użytkownika pierwsza — jak każda lista u klienta.
-    let seats = players
+    let seats = trios
         .into_iter()
-        .map(|(player, team, subteam)| Seat {
-            subteam,
-            ..seat(rng, player, team, true)
+        .enumerate()
+        .flat_map(|(position, trio)| {
+            let subteam = position as i64 + 1;
+            let side = if shares_owner_side[subteam as usize] {
+                owner_side
+            } else if owner_side == 100 {
+                200
+            } else {
+                100
+            };
+            trio.into_iter()
+                .map(|player| Seat {
+                    subteam,
+                    ..seat(rng, player, side, true)
+                })
+                .collect::<Vec<_>>()
         })
         .collect();
 
@@ -1224,29 +1227,30 @@ mod tests {
         assert!(record.players.iter().any(|player| player.perks.is_some()));
     }
 
-    /// [zgłoszenie 12, pkt 8] Mecz Areny w demo wygląda jak u klienta: w sesji wszyscy gracze w jednej
-    /// liście i tryb `CHERRY` (ekran „Teraz” ułoży ich w dwóch kolumnach po kolei), w pełnym meczu
-    /// pary łączy `playerSubteamId`, a `teamId` i `teams` są jak w próbce Areny — po meczu partner
-    /// z pary użytkownika jest sojusznikiem.
+    /// [zgłoszenie 12, pkt 8, korekta 2026-12-26] Mecz Areny w demo wygląda jak u klienta: Arena to
+    /// trzy osoby w sześciu drużynach — w sesji wszyscy gracze (osiemnastu) w jednej liście i tryb
+    /// `CHERRY` (ekran „Teraz” ułoży ich w dwóch kolumnach po kolei), w pełnym meczu trię łączy
+    /// `playerSubteamId`, a `teamId` i `teams` są jak w próbce Areny — po meczu obie osoby z trii
+    /// użytkownika są sojusznikami z wynikiem swojej drużyny.
     #[test]
     fn an_arena_game_looks_like_the_client() {
-        use std::collections::HashMap;
+        use std::collections::{HashMap, HashSet};
 
         let mut rng = Rng::new(11);
         let plan = plan_arena_game(&mut rng, 3001);
 
-        assert_eq!(plan.seats.len(), 8);
-        let session = plan.session(8);
+        assert_eq!(plan.seats.len(), 18);
+        let session = plan.session(18);
         assert!(crate::matches::is_arena(&session));
         assert_eq!(session.game_data.game_mode, "CHERRY");
         assert_eq!(session.game_data.queue.id, 1700);
-        assert_eq!(session.game_data.team_one.len(), 8);
+        assert_eq!(session.game_data.team_one.len(), 18);
         assert!(session.game_data.team_two.is_empty());
         assert_eq!(session.game_data.team_one[0].puuid, OWNER.puuid());
         let mut record =
             skeleton_from_session(&session, &owner(), &HashMap::new()).expect("mecz do zapisu");
         assert_eq!(record.queue_id, 1700);
-        // W trakcie meczu klient nie zna par: sam użytkownik wśród sojuszników.
+        // W trakcie meczu klient nie zna trii: sam użytkownik wśród sojuszników.
         assert_eq!(
             record
                 .players
@@ -1257,11 +1261,28 @@ mod tests {
         );
 
         let full = plan.full_match(1_000);
-        assert_eq!(full.participants.len(), 8);
+        assert_eq!(full.participants.len(), 18);
         let subteam = |index: usize| full.participants[index].stats["playerSubteamId"].as_i64();
+        // Trio użytkownika: trzy gracze o tym samym `playerSubteamId` na początku listy.
         assert_eq!(subteam(0), Some(1));
-        assert_eq!(subteam(1), Some(1), "partner z pary użytkownika");
-        assert!(subteam(2).is_some_and(|id| id > 1));
+        assert_eq!(subteam(1), Some(1), "osoba z trii użytkownika");
+        assert_eq!(subteam(2), Some(1), "osoba z trii użytkownika");
+        assert!(subteam(3).is_some_and(|id| id > 1));
+        // Sześć trii, po trzy osoby w każdej — gracz należy do jednej trii.
+        let subteams: HashSet<i64> = full
+            .participants
+            .iter()
+            .map(|participant| participant.stats["playerSubteamId"].as_i64().unwrap())
+            .collect();
+        assert_eq!(subteams.len(), 6);
+        for trio in 1..=6_i64 {
+            let members = full
+                .participants
+                .iter()
+                .filter(|participant| participant.stats["playerSubteamId"].as_i64() == Some(trio))
+                .count();
+            assert_eq!(members, 3, "tria {trio}");
+        }
         for (index, participant) in full.participants.iter().enumerate() {
             let won = participant.stats["win"].as_bool().expect("wynik");
             assert_eq!(won, participant.team_id == 100, "uczestnik {index}");
@@ -1275,13 +1296,21 @@ mod tests {
             places,
             vec![(100, "Win".to_string()), (0, "Fail".to_string())]
         );
-        // Zwycięstwo użytkownika zgadza się z planem meczu.
+        // Zwycięstwo użytkownika zgadza się z planem meczu — i cała jego tria dzieli wynik.
         assert_eq!(
             full.participants[0].stats["win"].as_bool(),
             Some(plan.owner_win)
         );
+        assert_eq!(
+            full.participants[1].stats["win"].as_bool(),
+            Some(plan.owner_win)
+        );
+        assert_eq!(
+            full.participants[2].stats["win"].as_bool(),
+            Some(plan.owner_win)
+        );
 
-        // Po meczu: partner z pary jest sojusznikiem użytkownika, pozostali — przeciwnikami.
+        // Po meczu: obie osoby z trii są sojusznikami użytkownika, pozostali — przeciwnikami.
         merge_full_match(&mut record, &full).unwrap();
         assert_eq!(
             record
@@ -1289,7 +1318,7 @@ mod tests {
                 .iter()
                 .filter(|player| record.is_ally(player))
                 .count(),
-            2
+            3
         );
         assert_eq!(record.owner_win, Some(plan.owner_win));
     }
