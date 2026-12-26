@@ -437,7 +437,42 @@ describe("Now", () => {
     expect(lobbyCss).toMatch(/\.app\.now \.lobby-row \.pcard\s*\{[^}]*margin-bottom:\s*0/);
     expect(lobbyCss).toMatch(/\.lobby-alert::after\s*\{[^}]*width:\s*min\(560px, calc\(100vw - 40px\)\)/);
     // Zgłoszenie 18: karta „Ja” sama w lobby ma wysokość pełnej karty z danymi (pomiar 2026-12-26),
-    // nie kurczy się do swojej treści.
-    expect(lobbyCss).toMatch(/\.app\.now \.pcard\.tall\s*\{[^}]*min-height:\s*519px/);
+    // nie kurczy się do swojej treści — ale tylko w oknie o stałym rozmiarze. W oknie swobodnym
+    // (najniżej 540 px) karta o tej wysokości nie mieści się w miejscu na ekran i lobby by się
+    // przewijało: wysokość ma tylko reguła ze znacznikiem stałego okna, a reguła karty bez
+    // znacznika własnej wysokości nie ma.
+    expect(lobbyCss).toMatch(
+      /\.app\.now\[data-fixed-window="true"\] \.pcard\.tall\s*\{[^}]*min-height:\s*519px/,
+    );
+    expect(lobbyCss.match(/\.app\.now \.pcard\.tall\s*\{([^}]*)\}/)?.[1]).not.toMatch(/min-height/);
+  });
+
+  it("w oknie o stałym rozmiarze ekran ma znacznik stałego okna, w swobodnym nie ma go", () => {
+    // Zgłoszenie 18: znacznik stałego okna na korzeniu ekranu włącza pełną wysokość karty „Ja”.
+    // Reguła pełnej wysokości wzięta z arkusza ma trafiać w kartę lobby tylko przy tym znaczniku;
+    // w oknie swobodnym karta ma wysokość swojej treści i lobby się nie przewija.
+    const lobbyCss = readFileSync("src/styles/lobby.css", "utf8");
+    const fullHeight = lobbyCss.match(
+      /\.app\.now\[[^\]]+\] \.pcard\.tall(?=\s*\{[^}]*min-height:\s*519px)/,
+    )?.[0];
+    expect(fullHeight).toBeDefined();
+
+    const shown = (fixedWindow: boolean) => (
+      <Now view={null} clientConnected problem={null} phase="Lobby" lobby={lobbyView} fixedWindow={fixedWindow} />
+    );
+    const { container, rerender } = render(shown(false));
+    const mark = () => container.querySelector(".app.now")?.getAttribute("data-fixed-window");
+    const card = () => document.querySelector(".lobby .pcard");
+
+    expect(mark()).toBe("false");
+    expect(card()?.matches(fullHeight as string)).toBe(false);
+
+    rerender(shown(true));
+    expect(mark()).toBe("true");
+    expect(card()?.matches(fullHeight as string)).toBe(true);
+
+    rerender(shown(false));
+    expect(mark()).toBe("false");
+    expect(card()?.matches(fullHeight as string)).toBe(false);
   });
 });

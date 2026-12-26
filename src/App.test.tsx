@@ -677,12 +677,23 @@ describe("App", () => {
     const { unmount } = render(<App fixedWindow />);
     await waitFor(() => expect(screen.getByRole("button", { name: "Minimalizuj" })).toBeInTheDocument());
     expect(screen.queryByRole("button", { name: "Maksymalizuj" })).toBeNull();
+    // Ten sam stan idzie na ekran „Teraz”: znacznik stałego okna włącza pełną wysokość karty lobby.
+    const fixedMark = () => document.querySelector(".app.now")?.getAttribute("data-fixed-window");
+    expect(fixedMark()).toBe("true");
 
     await act(async () => {
       onWindowSize.mock.calls[0]?.[0](null);
     });
 
     expect(screen.getByRole("button", { name: "Maksymalizuj" })).toBeInTheDocument();
+    expect(fixedMark()).toBe("false");
+
+    // Rdzeń wybrał rozmiar mieszczący się na monitorze: okno znów jest stałe.
+    await act(async () => {
+      onWindowSize.mock.calls[0]?.[0]("1344x840");
+    });
+
+    expect(fixedMark()).toBe("true");
     unmount();
   });
 });

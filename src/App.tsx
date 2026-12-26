@@ -125,6 +125,9 @@ export default function App({ fixedWindow = false }: { fixedWindow?: boolean }) 
   // Aktywna zakładka: ustawienia, gdy są otwarte; inaczej ta, którą pokazuje rdzeń.
   const tab: Tab = settingsTab && view !== "setup" ? "settings" : view === "history" ? "history" : "game";
   const screen: Screen = tab === "settings" ? "settings" : view;
+  // Okno o stałym rozmiarze nie da się maksymalizować, więc ten sam stan mówi, że okno jest stałe:
+  // ekran „Teraz” zaznacza to na swoim korzeniu (pełna wysokość kart lobby tylko w takim oknie).
+  const fixedWindowSize = !canMaximize;
 
   // Nowy mecz albo właśnie zakończony wraca do zakładki „Gra” — także z ustawień [D2] — ale tylko
   // przy włączonej opcji „Pokaż okno aplikacji po wykryciu gry”. Bez niej aplikacja nie ściąga użytkownika
@@ -264,7 +267,7 @@ export default function App({ fixedWindow = false }: { fixedWindow?: boolean }) 
       />
       <div className="dqcontent">
         {shown === "now" && (
-          <Now view={now} clientConnected={appState?.clientConnected ?? false} problem={appState?.problem ?? null} phase={appState?.phase ?? null} outside={appState?.outside ?? null} unknown={appState === null} lobby={lobby} />
+          <Now view={now} clientConnected={appState?.clientConnected ?? false} problem={appState?.problem ?? null} phase={appState?.phase ?? null} outside={appState?.outside ?? null} unknown={appState === null} lobby={lobby} fixedWindow={fixedWindowSize} />
         )}
         {shown === "postgame" &&
           (postgame ? (

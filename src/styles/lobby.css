@@ -137,14 +137,21 @@
 
 /* Wysoka karta lobby: portret, nick i plakietka pionowo, niżej dwie grupy pól („Ogółem”, „Ostatni
    mecz”) — każda z małą etykietą i polami w jednej kolumnie; te same wartości co w szerokiej karcie.
-   Pola rosną równo, więc karty rzędu są jednej wysokości. Karta „Ja” nie ma grup (nie ma danych
-   wspólnych meczów), więc sama w lobby kurczyłaby się do portretu z nickiem — dostaje wysokość
-   pełnej karty z danymi (pomiar 2026-12-26: 519 px; stała, bo wszystkie elementy karty mają
-   stałe rozmiary — przejrzyj przy zmianie anatomii karty) [zgłoszenie 18]. */
+   Pola rosną równo, więc karty rzędu są jednej wysokości. */
 .app.now .pcard.tall {
   padding: 12px 12px 10px;
-  min-height: 519px;
   text-align: center;
+}
+
+/* Karta „Ja” nie ma grup (nie ma danych wspólnych meczów), więc sama w lobby kurczyłaby się do
+   portretu z nickiem — dostaje wysokość pełnej karty z danymi (pomiar 2026-12-26: 519 px; stała,
+   bo wszystkie elementy karty mają stałe rozmiary — przejrzyj przy zmianie anatomii karty)
+   [zgłoszenie 18]. Tylko w oknie o stałym rozmiarze [zgłoszenie 15, pkt 2]: najniższe takie okno
+   (840 px) mieści kartę z linią tytułową, a okno swobodne bywa niższe (najniżej 540 px, z czego na
+   ekran zostaje 472 px) i karta o tej wysokości dawałaby pionowy pasek przewijania — tam karta ma
+   wysokość swojej treści. Znacznik na korzeniu ekranu wstawia ekran „Teraz”. */
+.app.now[data-fixed-window="true"] .pcard.tall {
+  min-height: 519px;
 }
 
 .app.now .pcard.tall .head {

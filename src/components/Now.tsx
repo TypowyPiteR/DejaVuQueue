@@ -73,6 +73,7 @@ export function Now({
   outside,
   unknown,
   lobby,
+  fixedWindow = false,
 }: {
   view: NowView | null;
   clientConnected: boolean;
@@ -89,6 +90,10 @@ export function Now({
   /** Lobby klienta wg rdzenia [spec 2026-12-25]: pokazywane w miejscu czekania, gdy klient nie ma
    *  meczu na ekranie — także w fazach przedgry meczu, dopóki nie przyjdą karty. */
   lobby?: LobbyView | null;
+  /** Okno o stałym rozmiarze [zgłoszenie 15, pkt 2]: znacznik `data-fixed-window` na korzeniu
+   *  ekranu. Tylko w takim oknie karty lobby mają pełną wysokość (karta „Ja” sama w lobby) — okno
+   *  swobodne bywa od takiej karty niższe i lobby przewijałoby się. */
+  fixedWindow?: boolean;
 }) {
   const { t } = useTranslation();
   const cards = (players: NowPlayer[], enemy: boolean) =>
@@ -111,7 +116,7 @@ export function Now({
   const failure = problem?.kind === "failure" ? problem : null;
 
   return (
-    <div className="app now">
+    <div className="app now" data-fixed-window={fixedWindow ? "true" : "false"}>
       {view && view.arena && (
         <div
           className="cols arena"
