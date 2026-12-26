@@ -35,9 +35,9 @@ describe("tłumaczenia", () => {
     ]);
     const enT = i18n.getFixedT("en");
     expect([1, 2, 5].map((count) => enT("common.matches", { count }))).toEqual([
-      "1 match",
-      "2 matches",
-      "5 matches",
+      "1 game",
+      "2 games",
+      "5 games",
     ]);
     expect(enT("ago.days", { count: 3 })).toBe("3 days ago");
   });

@@ -97,7 +97,8 @@ pub enum Effect {
     StopStats,
     StartBackfill,
     EmitState,
-    /// Nowy mecz do zapisania: okno ma go zasygnalizować tak, jak każe ustawienie wzbudzania.
+    /// Nowy mecz do zapisania: okno ma go zasygnalizować tak, jak każe ustawienie pokazywania
+    /// okna po wykryciu gry.
     GameFound,
     /// Mecz, który się nie rozpoczął (unik w wyborze postaci): jego szkielet znika z bazy.
     ForgetGame(i64),
@@ -474,7 +475,7 @@ impl Machine {
             // zostaje aż do jego dokończenia.
             effects.push(Effect::EmitState);
         } else if staying_in_history {
-            // Bez wzbudzania otwarta „Historia” zostaje: mecz tylko mignie przyciskiem okna.
+            // Bez pokazywania okna otwarta „Historia” zostaje: mecz tylko mignie przyciskiem okna.
             // „Gra” otwarta ręcznie pokazuje go jak zwykle.
             if signal_new_game {
                 effects.push(Effect::GameFound);
@@ -793,7 +794,7 @@ mod tests {
 
     #[test]
     fn a_new_game_leaves_the_history_open_unless_waking_is_on() {
-        // Wzbudzanie wyłączone: otwarta „Historia” zostaje, mecz tylko sygnalizuje przyciskiem.
+        // Pokazywanie okna wyłączone: otwarta „Historia” zostaje, mecz tylko sygnalizuje przyciskiem.
         let mut machine = in_game_waking(false);
         machine.step(Input::OpenHistory);
 
@@ -809,7 +810,7 @@ mod tests {
             [Effect::ShowView(View::Now)]
         );
 
-        // Wzbudzanie włączone: jak dotąd — nowy mecz przestawia ekran na „Teraz”.
+        // Pokazywanie okna włączone: jak dotąd — nowy mecz przestawia ekran na „Teraz”.
         let mut machine = in_game_waking(true);
         machine.step(Input::OpenHistory);
 
@@ -979,7 +980,7 @@ mod tests {
         assert_eq!(show_views(&effects), [View::Now]);
         assert!(effects.contains(&Effect::LoadSession), "{effects:?}");
         // Gra już się skończyła według fazy: sygnał „znaleziono grę” (mignięcie okna, a przy
-        // wzbudzaniu jego podniesienie) nie ma prawa paść (uwaga recenzenta).
+        // pokazywaniu okna jego podniesienie) nie ma prawa paść (uwaga recenzenta).
         assert!(!effects.contains(&Effect::GameFound), "{effects:?}");
         assert_eq!(machine.phase(), Some("EndOfGame"));
         assert_eq!(machine.view(), View::Now);

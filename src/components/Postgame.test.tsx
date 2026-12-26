@@ -212,7 +212,7 @@ describe("Postgame", () => {
 
     const editor = within(field("p2")).getByRole("textbox");
     expect(editor).toHaveFocus();
-    expect(editor).toHaveAttribute("aria-label", "Notatka do Gracz-p2#EUNE");
+    expect(editor).toHaveAttribute("aria-label", "Notatka o graczu: Gracz-p2#EUNE");
     // Ramka ustępuje edytorowi; pozostałe ramki zostają.
     expect(screen.queryByTestId("note-add-p2")).toBeNull();
     expect(box("p1")).toBeInTheDocument();

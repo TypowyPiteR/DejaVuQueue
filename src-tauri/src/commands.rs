@@ -564,7 +564,8 @@ fn settings_view(app: &AppHandle) -> AppResult<SettingsView> {
 }
 
 /// Dopasowuje działający program do zapisanej konfiguracji: język rdzenia i zasobnika,
-/// wzbudzanie okna i autostart (poza trybem demo, który nie dotyka autostartu użytkownika).
+/// pokazywanie okna po wykryciu gry i autostart (poza trybem demo, który nie dotyka autostartu
+/// użytkownika).
 fn apply_config(app: &AppHandle, cfg: &Config) -> AppResult<()> {
     crate::texts::set_lang(cfg.lang());
     tray::set_language(app);

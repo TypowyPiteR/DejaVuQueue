@@ -131,7 +131,7 @@ pub struct Supervisor<S: Source = LiveSource> {
     timing: Timing,
     websocket: bool,
     setup_done: bool,
-    /// Ustawienie „Wzbudź aplikację po wykryciu gry”: czy okno ma się pokazać i dostać fokus.
+    /// Ustawienie „Pokaż okno aplikacji po wykryciu gry”: czy okno ma się pokazać i dostać fokus.
     wake_on_game: Arc<AtomicBool>,
     input: UnboundedSender<Input>,
     receiver: UnboundedReceiver<Input>,
@@ -350,7 +350,7 @@ impl<S: Source> Supervisor<S> {
         self
     }
 
-    /// Podaje ustawienie „Wzbudź aplikację po wykryciu gry”; wspólne z poleceniem ustawień,
+    /// Podaje ustawienie „Pokaż okno aplikacji po wykryciu gry”; wspólne z poleceniem ustawień,
     /// bo da się je zmienić w trakcie działania.
     pub fn with_wake_on_game(mut self, wake: Arc<AtomicBool>) -> Self {
         self.wake_on_game = wake;
@@ -1517,7 +1517,7 @@ fn unreachable_text(error: &AppError) -> String {
 }
 
 /// Zdarzenie dla okna, gdy znajdzie się nowy mecz do zapisania: `show-window` podnosi okno
-/// i daje mu fokus (ustawienie „Wzbudź aplikację po wykryciu gry”), `game-found` tylko sygnalizuje
+/// i daje mu fokus (ustawienie „Pokaż okno aplikacji po wykryciu gry”), `game-found` tylko sygnalizuje
 /// grę, nie przejmując focusa. W trybie demo okno już jest widoczne — nic się nie dzieje.
 pub fn found_event(wake: bool, demo: bool) -> Option<&'static str> {
     match (demo, wake) {

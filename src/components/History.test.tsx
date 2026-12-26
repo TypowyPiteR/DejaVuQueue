@@ -454,7 +454,7 @@ describe("History", () => {
     fireEvent.click(row);
 
     expect(
-      await within(block).findByText("Statystyki tego meczu nie są jeszcze pobrane"),
+      await within(block).findByText("Nie pobrano jeszcze statystyk tego meczu"),
     ).toBeInTheDocument();
     expect(row).toHaveAttribute("aria-expanded", "true");
     // Bez statystyk nie ma czego czytać szczegółami.
@@ -462,7 +462,7 @@ describe("History", () => {
 
     fireEvent.click(row);
     expect(
-      within(block).queryByText("Statystyki tego meczu nie są jeszcze pobrane"),
+      within(block).queryByText("Nie pobrano jeszcze statystyk tego meczu"),
     ).toBeNull();
   });
 

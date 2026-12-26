@@ -226,7 +226,7 @@ pub fn run() {
                 .map_err(|error| error.to_string())?;
             // Język tekstów rdzenia (zasobnik, okna, komunikaty) — przed pierwszym z nich.
             texts::set_lang(cfg.lang());
-            // Ustawienie wzbudzania okna: wspólne dla ustawień i automatu stanów.
+            // Ustawienie pokazywania okna po wykryciu gry: wspólne dla ustawień i automatu stanów.
             let wake = Arc::new(AtomicBool::new(cfg.wake_on_game));
             app.manage(commands::WakeOnGame(wake.clone()));
             let db = Arc::new(db::open(&data_dir)?);

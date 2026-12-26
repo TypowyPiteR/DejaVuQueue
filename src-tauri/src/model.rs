@@ -172,7 +172,7 @@ pub struct AppState {
     pub problem: Option<Problem>,
     /// Mecz bieżącego ekranu; `None`, gdy żadnego nie ma (np. po uniku w wyborze postaci).
     pub game_id: Option<i64>,
-    /// „Wzbudź aplikację po wykryciu gry”: przy wyłączonej opcji nowy mecz nie ściąga
+    /// „Pokaż okno aplikacji po wykryciu gry”: przy wyłączonej opcji nowy mecz nie ściąga
     /// użytkownika z „Historii” ani z ustawień.
     pub wake_on_game: bool,
     /// Mecz poza zakresem [D17], który trwa u klienta (trening, mecz bez innych graczy, TFT):
@@ -225,7 +225,7 @@ pub struct SettingsView {
     pub setup_done: bool,
     /// Język interfejsu: wybrany w ustawieniach albo język systemu.
     pub language: crate::texts::Lang,
-    /// „Wzbudź aplikację po wykryciu gry”: okno samo się pokazuje i dostaje fokus.
+    /// „Pokaż okno aplikacji po wykryciu gry”: okno samo się pokazuje i dostaje fokus.
     pub wake_on_game: bool,
     /// Rozmiar okna zastosowany teraz [zgłoszenie 13]: nazwa jednego z trzech stałych rozmiarów
     /// (np. `2560x1440`); `None` — okno ma swobodny rozmiar.

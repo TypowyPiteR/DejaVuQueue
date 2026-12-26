@@ -113,7 +113,7 @@ describe("Settings", () => {
     render(<Settings onClose={onClose} />);
     await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
 
-    await userEvent.click(screen.getByRole("button", { name: "Eksportuj do pliku ZIP" }));
+    await userEvent.click(screen.getByRole("button", { name: "Zapisz kopię zapasową…" }));
 
     expect(await screen.findByText(/Kopię zapisano/)).toHaveTextContent("deja-queue-dane.zip");
   });
@@ -122,7 +122,7 @@ describe("Settings", () => {
     render(<Settings onClose={onClose} />);
     await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
 
-    await userEvent.click(screen.getByRole("button", { name: "Eksportuj do pliku ZIP" }));
+    await userEvent.click(screen.getByRole("button", { name: "Zapisz kopię zapasową…" }));
     await waitFor(() => expect(exportZip).toHaveBeenCalledTimes(1));
 
     expect(screen.queryByText(/Kopię zapisano/)).toBeNull();
@@ -134,9 +134,9 @@ describe("Settings", () => {
     render(<Settings onClose={onClose} />);
     await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
 
-    await userEvent.click(screen.getByRole("button", { name: "Importuj z pliku ZIP" }));
+    await userEvent.click(screen.getByRole("button", { name: "Przywróć dane z kopii…" }));
 
-    expect(await screen.findByText(/Wczytano 20 meczów/)).toHaveTextContent(
+    expect(await screen.findByText(/Przywrócono 20 meczów/)).toHaveTextContent(
       "Poprzednia baza: backup-20261222-161548.sqlite",
     );
   });
@@ -208,7 +208,7 @@ describe("Settings", () => {
 
   it("wzbudzanie okna jest domyślnie wyłączone, a przełącznik zapisuje zmianę", async () => {
     render(<Settings onClose={onClose} />);
-    const wake = await screen.findByRole("switch", { name: "Wzbudź aplikację po wykryciu gry" });
+    const wake = await screen.findByRole("switch", { name: "Pokaż okno aplikacji po wykryciu gry" });
     expect(wake).not.toBeChecked();
 
     await userEvent.click(wake);
@@ -222,9 +222,9 @@ describe("Settings", () => {
     render(<Settings onClose={onClose} />);
     await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
 
-    await userEvent.click(screen.getByRole("button", { name: "Importuj z pliku ZIP" }));
+    await userEvent.click(screen.getByRole("button", { name: "Przywróć dane z kopii…" }));
 
-    expect(await screen.findByRole("switch", { name: "Launch the app together with Windows" })).toBeInTheDocument();
+    expect(await screen.findByRole("switch", { name: "Start the app when Windows starts" })).toBeInTheDocument();
     expect(i18n.language).toBe("en");
     await act(async () => {
       await applyLanguage("pl");
