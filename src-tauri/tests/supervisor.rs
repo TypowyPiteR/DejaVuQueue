@@ -3072,8 +3072,9 @@ async fn an_unreadable_champ_select_is_retried_and_its_cause_is_journaled() {
     harness.task.abort();
 }
 
-/// Odpowiedzi klienta dla wyboru ARAM po lobby: jak [`aram_routes`] oraz lobby kolejki 450 —
-/// jego numer jest zapamiętywany na wybór postaci (sesja wyboru go nie niesie).
+/// Odpowiedzi klienta dla wyboru ARAM po lobby: jak [`aram_routes`] oraz lobby ARAM: Chaos —
+/// kolejka 2400, tryb `KIWI` (para jak w żywym dzienniku zgłoszenia 20) — jego numer jest
+/// zapamiętywany na wybór postaci (sesja wyboru go nie niesie).
 fn aram_routes_after_lobby() -> Vec<(String, Vec<u8>)> {
     let me = json!({
         "summonerId": ME_SUMMONER_ID,
@@ -3088,7 +3089,7 @@ fn aram_routes_after_lobby() -> Vec<(String, Vec<u8>)> {
         serde_json::to_vec(&json!({
             "members": [me],
             "localMember": me,
-            "gameConfig": {"queueId": 450, "maxLobbySize": 5, "gameMode": "KIWI"},
+            "gameConfig": {"queueId": 2400, "maxLobbySize": 5, "gameMode": "KIWI"},
         }))
         .unwrap(),
     ));
@@ -3120,9 +3121,9 @@ async fn the_journal_describes_the_champ_select_pick() {
     let text = journal_text(&journal_dir);
     assert!(
         text.contains(
-            "champ-select local=by-cell my=5 their=5 my-champions=5 their-champions=0 queue=450"
+            "champ-select local=by-cell my=5 their=5 my-champions=5 their-champions=0 queue=2400"
         ),
-        "brak w dzienniku: champ-select local=by-cell my=5 their=5 my-champions=5 their-champions=0 queue=450\n{text}"
+        "brak w dzienniku: champ-select local=by-cell my=5 their=5 my-champions=5 their-champions=0 queue=2400\n{text}"
     );
     harness.task.abort();
 }

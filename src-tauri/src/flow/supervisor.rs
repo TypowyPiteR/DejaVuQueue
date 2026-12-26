@@ -1098,9 +1098,10 @@ impl<S: Source> Supervisor<S> {
         // losowane na start), przeciwnicy bez — ich postacie klient ujawnia dopiero przy starcie
         // meczu. Klasyczny wybór tak nie wygląda, a jego skład niesie sesja gameflow.
         // [zgłoszenie 20] W ARAM: Chaos klient przydziela postacie dopiero kilkanaście sekund po
-        // starcie wyboru — gdy lobby mówi, że to ARAM (tryb `KIWI`), brak postaci u sojuszników
-        // nie odrzuca składu: karty pokazują się od razu, a postacie dochodzą z odświeżeniem.
-        let aram_lobby = live.lobby_game_mode.as_deref() == Some("KIWI");
+        // starcie wyboru — gdy lobby mówi, że to ARAM (tryby klienta: `KIWI` — ARAM: Chaos,
+        // `ARAM` — ARAM), brak postaci u sojuszników nie odrzuca składu: karty pokazują się od
+        // razu, a postacie dochodzą z odświeżeniem.
+        let aram_lobby = matches!(live.lobby_game_mode.as_deref(), Some("KIWI" | "ARAM"));
         if select.my_team.is_empty()
             || select.their_team.is_empty()
             || (!aram_lobby && select.my_team.iter().any(|player| player.champion_id == 0))
@@ -1504,10 +1505,6 @@ impl<S: Source> Supervisor<S> {
                 return;
             }
         };
-        // Kolejka i tryb zapamiętane na wybór postaci ARAM: sesja wyboru ich nie niesie
-        // [zgłoszenie 19, 20].
-        live.lobby_queue_id = Some(lobby.game_config.queue_id);
-        live.lobby_game_mode = Some(lobby.game_config.game_mode.clone());
         // Konto użytkownika jak przy sesji: niepełna odpowiedź klienta nie jest zapamiętywana.
         if live
             .account
@@ -1569,6 +1566,11 @@ impl<S: Source> Supervisor<S> {
             self.clear_lobby(live);
             return;
         }
+        // Kolejka i tryb zapamiętane na wybór postaci ARAM: sesja wyboru ich nie niesie
+        // [zgłoszenie 19, 20]. Dopiero po sprawdzeniu, że lobby ma graczy — pusta odpowiedź
+        // klienta nie może skasować znanego trybu [zgłoszenie 21, recenzja].
+        live.lobby_queue_id = Some(lobby.game_config.queue_id);
+        live.lobby_game_mode = Some(lobby.game_config.game_mode.clone());
         // Lista kolejek to duża odpowiedź: czytana raz na połączenie, także gdy się nie uda.
         if live.queue_names.is_none() {
             live.queue_names = Some(queue_names(lcu.as_ref(), &self.db).await);

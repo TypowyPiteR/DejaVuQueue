@@ -886,7 +886,7 @@ impl Demo {
             game_config: LobbyGameConfig {
                 queue_id: QUEUES[0].id,
                 max_lobby_size: 5,
-                game_mode: "KIWI".into(),
+                game_mode: "ARAM".into(),
             },
             members: list,
         };
