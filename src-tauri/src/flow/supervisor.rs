@@ -400,9 +400,15 @@ impl<S: Source> Supervisor<S> {
         drop(discarded);
         let mut live = Live::new(self.setup_done, self.wake_on_game.clone());
         // Szkielety syntetyczne ARAM [zgłoszenie 19] mają ujemne identyfikatory: zamknięcie
-        // programu w trakcie wyboru zostawia nieukończony wiersz — na starcie znika.
-        if let Ok(conn) = self.db.lock() {
-            let _ = delete_synthetic_skeletons(&conn);
+        // programu w trakcie wyboru zostawia nieukończony wiersz — na starcie znika. Błąd
+        // sprzątania (zablokowana baza, błąd SQL) trafia do dziennika z przyczyną.
+        let cleaned = self
+            .db
+            .lock()
+            .and_then(|conn| delete_synthetic_skeletons(&conn));
+        match cleaned {
+            Ok(removed) => journal::log("startup", format!("cleanup removed={removed}")),
+            Err(error) => journal::log("startup", format!("cleanup failed kind={}", error.kind())),
         }
         let mut tick = time::interval(self.timing.tick);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);

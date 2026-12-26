@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dejavu_queue_lib::db::matches::{get_match, has_match};
+use dejavu_queue_lib::db::matches::{get_match, has_match, upsert_full, upsert_skeleton};
 use dejavu_queue_lib::db::{Db, open_in_memory};
 use dejavu_queue_lib::flow::state::Input;
 use dejavu_queue_lib::flow::supervisor::{
@@ -2458,6 +2458,80 @@ async fn at_start_without_a_client_the_boot_state_is_still_sent() {
     assert_eq!(state["clientConnected"], json!(false));
     assert_eq!(state["view"], json!("now"));
     task.abort();
+}
+
+/// Mecz-szkielet bez graczy do zasiewania bazy przed startem supervisora.
+fn seeded_skeleton(game_id: i64, stats_fetched: bool) -> MatchRecord {
+    MatchRecord {
+        game_id,
+        account_puuid: ME.into(),
+        created_at_ms: 1000,
+        duration_s: stats_fetched.then_some(1500),
+        queue_id: 450,
+        queue_name: "ARAM".into(),
+        map_id: 12,
+        owner_team: 100,
+        owner_win: stats_fetched.then_some(true),
+        game_version: stats_fetched.then(|| "16.24.1".into()),
+        stats_fetched,
+        players: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn startup_cleanup_removes_only_unfinished_synthetic_skeletons() {
+    // Sprzątanie na starcie: szkielet syntetycznego wyboru ARAM (ujemny identyfikator, bez
+    // statystyk) znika, a prawdziwy nieukończony szkielet i ukończony mecz zostają.
+    let mock = MockLcu::start(base_routes()).await;
+    let harness = prepare_start(mock, true, timing(), "Lobby", |db| {
+        let conn = db.lock().unwrap();
+        upsert_skeleton(&conn, &seeded_skeleton(-42, false)).unwrap();
+        upsert_skeleton(&conn, &seeded_skeleton(5, false)).unwrap();
+        upsert_full(&conn, &seeded_skeleton(7, true)).unwrap();
+    })
+    .await;
+
+    let conn = harness.db.lock().unwrap();
+    assert!(
+        !has_match(&conn, -42).unwrap(),
+        "szkielet syntetyczny został"
+    );
+    assert!(has_match(&conn, 5).unwrap(), "prawdziwy szkielet zniknął");
+    assert!(!get_match(&conn, 5).unwrap().unwrap().stats_fetched);
+    assert!(has_match(&conn, 7).unwrap(), "ukończony mecz zniknął");
+    assert!(get_match(&conn, 7).unwrap().unwrap().stats_fetched);
+    drop(conn);
+    harness.task.abort();
+}
+
+#[tokio::test]
+async fn a_failed_startup_cleanup_is_journaled_with_its_cause() {
+    // Błąd sprzątania na starcie (tu: wyzwalacz blokujący DELETE błędem SQL) nie może ginąć
+    // po cichu — dziennik dostaje linię z przyczyną.
+    let _turn = JournalTurn::take();
+    let journal_dir = journal_dir();
+    let mock = MockLcu::start(base_routes()).await;
+    let harness = prepare_start(mock, true, timing(), "Lobby", |db| {
+        let conn = db.lock().unwrap();
+        upsert_skeleton(&conn, &seeded_skeleton(-42, false)).unwrap();
+        conn.execute_batch(
+            r#"CREATE TRIGGER block_cleanup BEFORE DELETE ON "match"
+               BEGIN SELECT RAISE(ABORT, 'cleanup blocked'); END;"#,
+        )
+        .unwrap();
+    })
+    .await;
+
+    let text = journal_text(&journal_dir);
+    assert!(
+        text.contains("startup cleanup failed kind=db"),
+        "brak wpisu o nieudanym sprzątaniu:\n{text}"
+    );
+    assert!(
+        has_match(&harness.db.lock().unwrap(), -42).unwrap(),
+        "szkielet syntetyczny zniknął mimo błędu"
+    );
+    harness.task.abort();
 }
 
 /// Ścieżka sesji wyboru postaci u klienta.
