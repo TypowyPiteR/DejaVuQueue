@@ -436,5 +436,8 @@ describe("Now", () => {
     expect(lobbyCss).toMatch(/\.app\.now \.lobby\s*\{[^}]*justify-content:\s*safe center/);
     expect(lobbyCss).toMatch(/\.app\.now \.lobby-row \.pcard\s*\{[^}]*margin-bottom:\s*0/);
     expect(lobbyCss).toMatch(/\.lobby-alert::after\s*\{[^}]*width:\s*min\(560px, calc\(100vw - 40px\)\)/);
+    // Zgłoszenie 18: karta „Ja” sama w lobby ma wysokość pełnej karty z danymi (pomiar 2026-12-26),
+    // nie kurczy się do swojej treści.
+    expect(lobbyCss).toMatch(/\.app\.now \.pcard\.tall\s*\{[^}]*min-height:\s*519px/);
   });
 });
