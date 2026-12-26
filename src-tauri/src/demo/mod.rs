@@ -927,16 +927,18 @@ pub async fn play(
         demo.set_unreachable(false);
         pause(6).await;
 
-        // Lobby przed grą [spec 2026-12-25]: użytkownik z dwoma osobami, po chwili dołącza
-        // trzecia; potem szukanie gry i sprawdzenie gotowości — lobby z rozmyciem i napisem
-        // „Czekam w kolejce”. W wyborze postaci lobby już nie ma. Błąd zapisu przychodzi po
-        // lobby, w sprawdzeniu gotowości: od zgłoszenia 12 nie zasłania lobby — widać rząd kart
-        // z rozmyciem i znacznik błędu w linii tytułowej, a znika on przy następnym udanym
-        // zapisie (tutaj — szkieletu meczu).
+        // Lobby przed grą [spec 2026-12-25, zgłoszenie 16 pkt 2]: użytkownik z dwoma osobami, po
+        // chwili dołącza trzecia, a potem czwarta — lobby pełne, pięć osób. Dalej szukanie gry
+        // i sprawdzenie gotowości — lobby z rozmyciem i napisem „Czekam w kolejce”. W wyborze
+        // postaci lobby już nie ma. Błąd zapisu przychodzi po lobby, w sprawdzeniu gotowości:
+        // od zgłoszenia 12 nie zasłania lobby — widać rząd kart z rozmyciem i znacznik błędu
+        // w linii tytułowej, a znika on przy następnym udanym zapisie (tutaj — szkieletu meczu).
         demo.set_phase("Lobby");
         demo.set_lobby(&[1, 101, 102]);
         pause(8).await;
         demo.set_lobby(&[1, 101, 102, 103]);
+        pause(6).await;
+        demo.set_lobby(&[1, 101, 102, 103, 104]);
         pause(6).await;
         demo.set_phase("Matchmaking");
         pause(8).await;
