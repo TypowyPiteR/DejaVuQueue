@@ -40,6 +40,25 @@ pub fn upsert_skeleton(conn: &Connection, rec: &MatchRecord) -> AppResult<()> {
             rec.game_version,
         ],
     )?;
+    // Skład z tego odczytu jest bieżący: gracze, których już w nim nie ma, nie zostają
+    // w szkieletcie (inaczej ponowny odczyt z innym składem sumuje stare i nowe karty).
+    // Meczu ze statystykami nie ruszamy — tam skład ustala pełny mecz [recenzja 0.2.0..0.2.3].
+    if !rec.players.is_empty() {
+        let marks = vec!["?"; rec.players.len()].join(", ");
+        let sql = format!(
+            r#"DELETE FROM match_player
+               WHERE game_id = ?1
+                 AND puuid NOT IN ({marks})
+                 AND EXISTS (SELECT 1 FROM "match" WHERE game_id = ?1 AND stats_fetched = 0)"#
+        );
+        let mut args = vec![rusqlite::types::Value::Integer(rec.game_id)];
+        args.extend(
+            rec.players
+                .iter()
+                .map(|player| rusqlite::types::Value::Text(player.puuid.clone())),
+        );
+        tx.execute(&sql, rusqlite::params_from_iter(args))?;
+    }
     for player in &rec.players {
         write_match_player(&tx, rec.game_id, player)?;
     }

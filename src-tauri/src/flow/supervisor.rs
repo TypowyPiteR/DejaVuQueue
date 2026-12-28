@@ -1147,6 +1147,20 @@ impl<S: Source> Supervisor<S> {
         let game_id = if stored != 0 && live.machine.current_game() == Some(stored) {
             stored
         } else {
+            // Poprzedni syntetyczny wybór nie jest już bieżący — jego szkielet nie może zostać
+            // i liczyć się w „ile gier temu” [recenzja 0.2.0..0.2.3].
+            if stored != 0 {
+                let deleted = self
+                    .db
+                    .lock()
+                    .and_then(|conn| delete_unfinished(&conn, stored));
+                if let Err(error) = deleted {
+                    journal::log(
+                        "session",
+                        format!("synthetic cleanup failed kind={}", error.kind()),
+                    );
+                }
+            }
             // Ujemny, z czasu startu wyboru — nie koliduje z prawdziwymi identyfikatorami.
             let millis = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

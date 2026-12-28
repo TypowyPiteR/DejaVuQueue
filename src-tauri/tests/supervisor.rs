@@ -3381,6 +3381,47 @@ async fn an_aram_pick_keeps_its_id_while_the_picks_change() {
     harness.task.abort();
 }
 
+/// Ponowny odczyt wyboru z innym składem nie sumuje starych i nowych kart: gracz, którego nie ma
+/// w bieżącym odczycie, znika ze szkieletu [recenzja 0.2.0..0.2.3].
+#[tokio::test]
+async fn an_aram_pick_refresh_does_not_sum_old_and_new_rosters() {
+    let mock = MockLcu::start(aram_routes()).await;
+    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
+        .await;
+    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
+    let first = harness.events.first("now", shows_synthetic_pick).await;
+    let id = first["gameId"].as_i64().expect("id syntetyczny");
+    assert_eq!(champions(&first, "allies"), [91, 17, 23, 51]);
+
+    // Sojusznik z komórki 4 ma w nowym odczycie inny puuid — starego nie może zostać.
+    let mut select: Value =
+        serde_json::from_slice(&aram_champ_select(42, [91, 17, 23, 51])).unwrap();
+    select["myTeam"][4]["puuid"] = json!("obf-my-4-new");
+    harness
+        .mock
+        .set(CHAMP_SELECT_PATH, serde_json::to_vec(&select).unwrap())
+        .await;
+    let refreshed = harness
+        .events
+        .first("now", |now| {
+            shows_synthetic_pick(now)
+                && now["allies"].as_array().is_some_and(|allies| {
+                    allies.len() == 4
+                        && allies
+                            .iter()
+                            .any(|player| player["puuid"] == json!("obf-my-4-new"))
+                })
+        })
+        .await;
+    assert_eq!(refreshed["gameId"].as_i64(), Some(id), "ten sam wybór");
+    assert_eq!(refreshed["allies"].as_array().unwrap().len(), 4);
+    let row = get_match(&harness.db.lock().unwrap(), id)
+        .unwrap()
+        .expect("szkielet syntetyczny");
+    assert_eq!(row.players.len(), 10, "stare i nowe składy zsumowane");
+    harness.task.abort();
+}
+
 /// Poprzedni mecz: klient w następnym wyborze postaci odpowiada jeszcze sesją gameflow tego
 /// meczu. Nie koliduje z meczami z próbek (`OLD_GAME`, `NEW_GAME`).
 const PREVIOUS: i64 = 2_000_000_000;
