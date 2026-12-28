@@ -4,12 +4,11 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api } from "../api";
 import i18n, { applyLanguage, type Lang } from "../i18n";
 import { message } from "../lib/errors";
 import { formatRestore } from "../lib/format";
-import type { SettingsView } from "../types";
+import type { SettingsView, UpdateProgress } from "../types";
 
 /** Języki interfejsu; nazwy w własnym języku, bo ich nie tłumaczymy. */
 const LANGUAGE_NAMES: Record<Lang, string> = { pl: "Polski", en: "English" };
@@ -35,6 +34,9 @@ export function Settings({
   onClose,
   updateVersion = null,
   onUpdateAvailable,
+  updateProgress = null,
+  updateFailed = null,
+  onUpdateFailureSeen,
 }: {
   /** Powrót do zakładki „Gra” (Esc, usunięcie danych). */
   onClose: () => void;
@@ -42,6 +44,12 @@ export function Settings({
   updateVersion?: string | null;
   /** Zgłasza wynik sprawdzenia, żeby pasek okna mógł oznaczyć zębatkę. */
   onUpdateAvailable?: (version: string | null) => void;
+  /** Ostatni postęp aktualizacji z App (nasłuch trwa także po wyjściu z ustawień). */
+  updateProgress?: UpdateProgress | null;
+  /** Ostatni błąd aktualizacji z App — pokazany przy otwarciu ustawień. */
+  updateFailed?: string | null;
+  /** Błąd pokazany: App może go wyczyścić. */
+  onUpdateFailureSeen?: () => void;
 }) {
   const { t } = useTranslation();
   const [settings, setSettings] = useState<SettingsView | null>(null);
@@ -64,6 +72,7 @@ export function Settings({
   // restartem aplikacji — stąd postęp i błędy przychodzą zdarzeniami.
   const check = async () => {
     setError(null);
+    onUpdateFailureSeen?.();
     setChecked(false);
     setChecking(true);
     try {
@@ -80,6 +89,7 @@ export function Settings({
 
   const install = async () => {
     setError(null);
+    onUpdateFailureSeen?.();
     setUpdating(true);
     setUpdateStatus(i18n.t("settings.connecting"));
     try {
@@ -132,40 +142,34 @@ export function Settings({
     api.getSettings().then(setSettings, (problem: unknown) => setError(message(problem)));
   }, []);
 
-  // Postęp aktualizacji: sprawdzanie, pobieranie z procentem, instalacja, ewentualny błąd.
+  // Postęp aktualizacji przychodzi z App (nasłuch trwa także po wyjściu z ustawień).
   useEffect(() => {
-    let disposed = false;
-    const unlisteners: UnlistenFn[] = [];
-    const keep = (unlisten: UnlistenFn) => {
-      if (disposed) unlisten();
-      else unlisteners.push(unlisten);
-    };
-    api.onUpdateProgress((step) => {
-      if (step.stage === "downloading") {
-        setUpdating(true);
-        setUpdateStatus(i18n.t("settings.downloading", { percent: step.detail ?? 0 }));
-      } else if (step.stage === "installing") {
-        setUpdating(true);
-        setUpdateStatus(i18n.t("settings.installing"));
-      } else {
-        setChecking(step.stage === "checking");
-      }
-    }).then(keep);
-    api.onUpdateFailed((text) => {
-      setError(text);
-      setUpdating(false);
-      setChecking(false);
-      setUpdateStatus(null);
-      // Nieudana instalacja: znaleziona wersja zostaje w rdzeniu (można spróbować ponownie),
-      // ale „Sprawdź teraz” wraca na ekran [recenzja pełna].
-      setAvailable(null);
-      onUpdateAvailable?.(null);
-    }).then(keep);
-    return () => {
-      disposed = true;
-      unlisteners.forEach((unlisten) => unlisten());
-    };
-  }, []);
+    if (!updateProgress) return;
+    if (updateProgress.stage === "downloading") {
+      setUpdating(true);
+      setUpdateStatus(i18n.t("settings.downloading", { percent: updateProgress.detail ?? 0 }));
+    } else if (updateProgress.stage === "installing") {
+      setUpdating(true);
+      setUpdateStatus(i18n.t("settings.installing"));
+    } else {
+      setChecking(updateProgress.stage === "checking");
+    }
+  }, [updateProgress]);
+
+  // Błąd aktualizacji (także ten, który przyszedł przed otwarciem ustawień).
+  useEffect(() => {
+    if (!updateFailed) return;
+    setError(updateFailed);
+    setUpdating(false);
+    setChecking(false);
+    setUpdateStatus(null);
+    // Nieudana instalacja: znaleziona wersja zostaje w rdzeniu (można spróbować ponownie),
+    // ale „Sprawdź teraz” wraca na ekran [recenzja pełna].
+    setAvailable(null);
+    onUpdateAvailable?.(null);
+    onUpdateFailureSeen?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [updateFailed]);
 
   const change = async (patch: {
     autostart?: boolean;

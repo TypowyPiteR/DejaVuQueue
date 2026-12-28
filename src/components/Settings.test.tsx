@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api";
 import i18n, { applyLanguage } from "../i18n";
-import type { SettingsView, UpdateProgress } from "../types";
+import type { SettingsView } from "../types";
 import { Settings } from "./Settings";
 
 const getSettings = vi.mocked(api.getSettings);
@@ -87,27 +87,37 @@ describe("Settings", () => {
   });
 
   it("instalacja pokazuje postęp pobierania, a błąd — komunikat", async () => {
-    let progress: ((step: UpdateProgress) => void) | null = null;
-    onUpdateProgress.mockImplementation(async (handler) => {
-      progress = handler;
-      return () => {};
-    });
-    render(<Settings onClose={onClose} updateVersion="0.1.1" />);
+    const onFailureSeen = vi.fn();
+    const { rerender } = render(
+      <Settings onClose={onClose} updateVersion="0.1.1" onUpdateFailureSeen={onFailureSeen} />,
+    );
     await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
 
     await userEvent.click(screen.getByRole("button", { name: "Pobierz i zainstaluj" }));
 
     expect(installUpdate).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(progress).not.toBeNull());
-    await act(async () => {
-      progress?.({ stage: "downloading", detail: 42 });
-    });
+    // Postęp i błąd przychodzą z App jako propsy (nasłuch trwa także po wyjściu z ustawień).
+    rerender(
+      <Settings
+        onClose={onClose}
+        updateVersion="0.1.1"
+        updateProgress={{ stage: "downloading", detail: 42 }}
+        onUpdateFailureSeen={onFailureSeen}
+      />,
+    );
     expect(screen.getByText("Pobieranie… 42%")).toBeInTheDocument();
 
-    await act(async () => {
-      onUpdateFailed.mock.calls[0][0]("podpis nie pasuje do pobranego pliku");
-    });
+    rerender(
+      <Settings
+        onClose={onClose}
+        updateVersion="0.1.1"
+        updateProgress={null}
+        updateFailed="podpis nie pasuje do pobranego pliku"
+        onUpdateFailureSeen={onFailureSeen}
+      />,
+    );
     expect(screen.getByRole("alert")).toHaveTextContent("podpis nie pasuje");
+    expect(onFailureSeen).toHaveBeenCalled();
   });
 
   it("eksport zapisuje kopię danych i pokazuje, gdzie", async () => {

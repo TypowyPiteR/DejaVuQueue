@@ -13,6 +13,8 @@ const iconListeners = new Set<() => void>();
 
 let names: ReadonlyMap<number, string> | null = null;
 let namesLoading: Promise<void> | null = null;
+// Numer generacji: odpowiedź sprzed zmiany języka nie może nadpisać nazw w nowym języku.
+let namesGeneration = 0;
 const nameListeners = new Set<() => void>();
 
 const key = (kind: AssetKind, id: number) => `${kind}/${id}`;
@@ -61,10 +63,13 @@ export function championName(id: number): string | null {
 export function loadChampionNames(): Promise<void> {
   if (names) return Promise.resolve();
   namesLoading ??= (async () => {
+    const generation = namesGeneration;
     try {
       const loaded = await api.championNames();
+      if (generation !== namesGeneration) return;
       names = loaded.size > 0 ? loaded : null;
     } catch {
+      if (generation !== namesGeneration) return;
       names = null;
     }
     if (names === null) namesLoading = null;
@@ -75,6 +80,7 @@ export function loadChampionNames(): Promise<void> {
 
 /** Czyści nazwy postaci i ładuje je od nowa (zmiana języka interfejsu). */
 export async function invalidateChampionNames(): Promise<void> {
+  namesGeneration += 1;
   names = null;
   namesLoading = null;
   await loadChampionNames();
@@ -105,4 +111,5 @@ export function resetAssetCache(): void {
   pending.clear();
   names = null;
   namesLoading = null;
+  namesGeneration += 1;
 }

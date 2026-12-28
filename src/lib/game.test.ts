@@ -96,6 +96,26 @@ describe("game", () => {
     expect(perkName(8112)).toBe("Electrocute");
   });
 
+  it("spóźniona odpowiedź w starym języku nie nadpisuje nazw po zmianie języka", async () => {
+    let resolveOld: (value: Map<number, string>) => void = () => {};
+    spellNames.mockResolvedValue(new Map());
+    perkNames.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveOld = resolve;
+        }),
+    );
+    const stale = loadGameNames();
+    perkNames.mockResolvedValueOnce(english);
+    await invalidateGameNames();
+    expect(perkName(8112)).toBe("Electrocute");
+
+    resolveOld(polish);
+    await stale;
+
+    expect(perkName(8112)).toBe("Electrocute");
+  });
+
   it("runy mają nazwy w języku interfejsu i zmieniają się razem z nim", async () => {
     // Rdzeń odpowiada nazwami w języku, który ustawiło polecenie ustawień — czyli już nowym.
     let current = polish;

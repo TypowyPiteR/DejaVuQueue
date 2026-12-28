@@ -17,6 +17,7 @@ import type {
   NowView,
   PostgameView,
   Tab,
+  UpdateProgress,
   View,
 } from "./types";
 import "./styles/base.css";
@@ -40,11 +41,27 @@ function inProgressGameId(state: AppState | null): number | null {
     : null;
 }
 
-export default function App({ fixedWindow = false }: { fixedWindow?: boolean }) {
+export default function App({
+  fixedWindow = false,
+  fixedWindowKnown = true,
+}: {
+  fixedWindow?: boolean;
+  /** `false`, gdy ustawienia nie wczytały się przy starcie — okno jest wtedy pytane od nowa. */
+  fixedWindowKnown?: boolean;
+}) {
   const [appState, setAppState] = useState<AppState | null>(null);
   // Stały rozmiar okna [zgłoszenie 15, pkt 2]: wtedy nie ma przycisku maksymalizacji. Stan startowy
   // pochodzi z ustawień wczytanych przed pierwszym ekranem, zmiany zgłasza rdzeń zdarzeniem.
   const [canMaximize, setCanMaximize] = useState(!fixedWindow);
+  // Błąd odczytu ustawień przy starcie nie może pokazać „Maksymalizuj” na zablokowanym oknie
+  // [recenzja pełna]: wtedy pytamy ustawienia jeszcze raz.
+  useEffect(() => {
+    if (fixedWindowKnown) return;
+    api
+      .getSettings()
+      .then((settings) => setCanMaximize(settings.windowSize === null))
+      .catch(() => {});
+  }, [fixedWindowKnown]);
   const [now, setNow] = useState<NowView | null>(null);
   const [postgame, setPostgame] = useState<PostgameView | null>(null);
   // Lobby klienta [spec 2026-12-25]: rdzeń wysyła jego obraz, gdy klient lobby ma, i pusty, gdy go nie ma.
@@ -54,6 +71,10 @@ export default function App({ fixedWindow = false }: { fixedWindow?: boolean }) 
   // Zakładka ustawień istnieje tylko w interfejsie; pozostałe ekrany wyznacza rdzeń.
   const [settingsTab, setSettingsTab] = useState(false);
   const [updateVersion, setUpdateVersion] = useState<string | null>(null);
+  // Postęp i błąd aktualizacji żyją w App, nie tylko w otwartych ustawieniach — po wyjściu
+  // z nich komunikat nie ginie [recenzja pełna].
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
+  const [updateFailed, setUpdateFailed] = useState<string | null>(null);
   const drafts = useRef<Map<string, string>>(new Map());
   const historyDrafts = useRef<MatchDraft[]>([]);
   const savedOnScreen = useRef<Map<string, string>>(new Map());
@@ -101,6 +122,12 @@ export default function App({ fixedWindow = false }: { fixedWindow?: boolean }) 
       .then(keep);
     // Sprawdzanie w tle znalazło nową wersję: zębatka dostaje znacznik.
     api.onUpdateAvailable(setUpdateVersion).then(keep);
+    api.onUpdateProgress(setUpdateProgress).then(keep);
+    api.onUpdateFailed((text) => {
+      setUpdateFailed(text);
+      setUpdateProgress(null);
+      setUpdateVersion(null);
+    }).then(keep);
     api.getPendingUpdate().then((version) => setUpdateVersion((current) => current ?? version));
     // Stan sprzed subskrypcji — zdarzenia mogły przyjść przed uruchomieniem interfejsu. Widok
     // „Teraz” bierze się tylko do stanu z meczem: po uniku rdzeń nie wysyła pustego widoku, choć
@@ -363,6 +390,9 @@ export default function App({ fixedWindow = false }: { fixedWindow?: boolean }) 
             <Settings onClose={leaveSettings}
             updateVersion={updateVersion}
             onUpdateAvailable={setUpdateVersion}
+            updateProgress={updateProgress}
+            updateFailed={updateFailed}
+            onUpdateFailureSeen={() => setUpdateFailed(null)}
           />
         )}
       </div>

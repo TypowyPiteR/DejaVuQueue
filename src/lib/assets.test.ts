@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api";
-import { championInitial, championName, loadChampionNames, loadIcon, resetAssetCache } from "./assets";
+import { championInitial, championName, invalidateChampionNames, loadChampionNames, loadIcon, resetAssetCache } from "./assets";
 
 const assetUrl = vi.mocked(api.assetUrl);
 const championNames = vi.mocked(api.championNames);
@@ -81,5 +81,24 @@ describe("nazwy postaci", () => {
     championNames.mockResolvedValue(new Map([[1, "Annie"]]));
     await loadChampionNames();
     expect(championInitial(1)).toBe("A");
+  });
+
+  it("spóźniona odpowiedź w starym języku nie nadpisuje nazw po zmianie języka", async () => {
+    let resolveOld: (value: Map<number, string>) => void = () => {};
+    championNames.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveOld = resolve;
+        }),
+    );
+    const stale = loadChampionNames();
+    championNames.mockResolvedValueOnce(new Map([[1, "Annie EN"]]));
+    await invalidateChampionNames();
+    expect(championName(1)).toBe("Annie EN");
+
+    resolveOld(new Map([[1, "Ania"]]));
+    await stale;
+
+    expect(championName(1)).toBe("Annie EN");
   });
 });

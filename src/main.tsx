@@ -16,7 +16,7 @@ async function start() {
   }
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <React.StrictMode>
-      <App fixedWindow={settings?.windowSize != null} />
+      <App fixedWindow={settings?.windowSize != null} fixedWindowKnown={settings !== null} />
     </React.StrictMode>,
   );
 }

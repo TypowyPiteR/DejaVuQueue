@@ -12,6 +12,8 @@ let spells: ReadonlyMap<number, string> | null = null;
 let perks: ReadonlyMap<number, string> | null = null;
 let namesLoading: Promise<void> | null = null;
 let namesVersion = 0;
+// Numer generacji: odpowiedź sprzed zmiany języka nie może nadpisać nazw w nowym języku.
+let namesGeneration = 0;
 const nameListeners = new Set<() => void>();
 
 /** Metadane przedmiotu, jeśli już pobrane. */
@@ -59,10 +61,13 @@ export function gameNamesVersion(): number {
  * następne zamontowanie spróbuje ponownie. */
 export function loadGameNames(): Promise<void> {
   namesLoading ??= (async () => {
+    const generation = namesGeneration;
     const [spellList, perkList] = await Promise.all([
       api.spellNames().catch(() => null),
       api.perkNames().catch(() => null),
     ]);
+    // Zmiana języka w trakcie odczytu: ta odpowiedź jest nieaktualna i niczego nie nadpisuje.
+    if (generation !== namesGeneration) return;
     spells = spellList && spellList.size > 0 ? spellList : null;
     perks = perkList && perkList.size > 0 ? perkList : null;
     if (spells === null || perks === null) namesLoading = null;
@@ -75,6 +80,7 @@ export function loadGameNames(): Promise<void> {
 /** Czyści zapamiętane nazwy i ładuje je od nowa: po zmianie języka (runy mają nazwy
  * w języku interfejsu) albo gdy poprzednie wczytanie nie dało nazw. */
 export async function invalidateGameNames(): Promise<void> {
+  namesGeneration += 1;
   namesLoading = null;
   spells = null;
   perks = null;
@@ -101,4 +107,5 @@ export function resetGameCache(): void {
   perks = null;
   namesLoading = null;
   namesVersion = 0;
+  namesGeneration += 1;
 }
