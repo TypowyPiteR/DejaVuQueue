@@ -1202,10 +1202,24 @@ async fn session_reads_stop_in_the_lobby() {
 
     // Unik: klient wraca do lobby i jego sesja też mówi „Lobby”.
     harness.mock.set(SESSION_PATH, lobby_session()).await;
+    let lobbies = harness
+        .events
+        .matching("app-state", &|state: &Value| {
+            state["phase"] == json!("Lobby")
+        })
+        .len();
     harness.mock.set_phase("Lobby").await;
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    // Od chwili, gdy faza Lobby dotarła do automatu, odczyty sesji mają ustać — także umówiony
+    // wcześniej odczyt z poprzedniej fazy [CI: pending_session zostawał na Lobby].
+    harness
+        .events
+        .wait("app-state", lobbies, |state| {
+            state["phase"] == json!("Lobby")
+        })
+        .await;
+    tokio::time::sleep(timing().tick * 2).await;
     let soon = harness.mock.hit_count(SESSION_PATH);
-    tokio::time::sleep(Duration::from_millis(1200)).await;
+    tokio::time::sleep(timing().tick * 20).await;
     let later = harness.mock.hit_count(SESSION_PATH);
 
     assert!(later <= soon, "odczyty sesji nie ustają: {soon} -> {later}");

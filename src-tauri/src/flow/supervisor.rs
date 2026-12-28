@@ -799,6 +799,8 @@ impl<S: Source> Supervisor<S> {
             }
             live.backfill_running = false;
             live.account_pending = false;
+            live.pending_session = false;
+            live.slow_ticks = 0;
         }
         if matches!(input, Input::BackfillDone) {
             live.backfill_running = false;
@@ -813,9 +815,13 @@ impl<S: Source> Supervisor<S> {
         }
         if matches!(input, Input::Phase(_)) {
             // Nowa faza: odczyty sesji rozpoczęte przed nią są przestarzałe, a licznik prób
-            // startuje od nowa — także seria ponowień odczytu lobby.
+            // startuje od nowa — także seria ponowień odczytu lobby. Umówiony odczyt sesji
+            // z poprzedniej fazy przepada: inaczej w Lobby odpalałby się jeszcze raz
+            // (i ponawiał) [CI: session_reads_stop_in_the_lobby].
             live.phase_epoch += 1;
             live.session_retries = 0;
+            live.pending_session = false;
+            live.slow_ticks = 0;
             Self::reset_lobby_retries(live);
         }
         if matches!(
