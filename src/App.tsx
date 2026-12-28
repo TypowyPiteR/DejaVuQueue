@@ -190,26 +190,51 @@ export default function App({ fixedWindow = false }: { fixedWindow?: boolean }) 
 
   // Niezapisany tekst w polach notatek [D20]: zapisywany, zanim ekran zniknie albo program się
   // zrestartuje. `show` dostaje odświeżony ekran „Koniec gry” (zapisane notatki w złotych polach).
-  const flushDrafts = async (show: (view: PostgameView) => void) => {
+  const flushDrafts = async (show: (view: PostgameView) => void): Promise<boolean> => {
+    let ok = true;
     const game = latestPostgame.current;
     if (game) {
       const dirty = dirtyNotes(drafts.current, savedOnScreen.current, game.gameId);
-      await Promise.all(
-        dirty.map((note) => api.saveNote(note.puuid, note.gameId, note.text).catch(() => null)),
+      const results = await Promise.all(
+        dirty.map(async (note) => {
+          try {
+            await api.saveNote(note.puuid, note.gameId, note.text);
+            return note;
+          } catch {
+            ok = false;
+            return null;
+          }
+        }),
       );
+      for (const note of results) {
+        // Zapisany tekst znika ze szkiców, chyba że użytkownik zdążył go zmienić w trakcie;
+        // nieudany zapis zostaje w szkicach do następnej próby [recenzja pełna].
+        if (note && drafts.current.get(note.puuid) === note.text) drafts.current.delete(note.puuid);
+      }
       if (dirty.length > 0) {
         const fresh = await api.getPostgame().catch(() => null);
         if (fresh) show(fresh);
       }
     }
     // To samo dla niezapisanych notatek na ekranie „Historia”.
+    const pending = historyDrafts.current.filter((note) => note.text.trim() !== "");
+    const saved = new Set<string>();
     await Promise.all(
-      historyDrafts.current
-        .filter((note) => note.text.trim() !== "")
-        .map((note) => api.saveNote(note.puuid, note.gameId, note.text).catch(() => null)),
+      pending.map(async (note) => {
+        try {
+          await api.saveNote(note.puuid, note.gameId, note.text);
+          saved.add(`${note.puuid}:${note.gameId}:${note.text}`);
+        } catch {
+          ok = false;
+        }
+      }),
     );
-    drafts.current = new Map();
-    historyDrafts.current = [];
+    historyDrafts.current = historyDrafts.current.filter((note) => {
+      if (note.text.trim() === "") return false;
+      // Zostaje nieudany zapis i tekst zmieniony w trakcie; zapisany i niezmieniony znika.
+      return !saved.has(`${note.puuid}:${note.gameId}:${note.text}`);
+    });
+    return ok;
   };
 
   // Zanim ekran zniknie, niezapisany tekst w polach notatek jest zapisywany.
@@ -238,12 +263,26 @@ export default function App({ fixedWindow = false }: { fixedWindow?: boolean }) 
     if (restarting.current) return;
     restarting.current = true;
     try {
-      await flushDrafts(() => {});
+      // Nieudany zapis szkicu nie może zniknąć razem z restartem — przycisk wraca, tekst zostaje.
+      if (!(await flushDrafts(() => {}))) {
+        restarting.current = false;
+        return;
+      }
       await api.restart();
+      // Rdzeń zgłasza nieudany start nowego procesu `Problem`-em (niżej); gdyby nie zgłosił,
+      // po 10 s przycisk i tak wraca [recenzja pełna].
+      window.setTimeout(() => {
+        restarting.current = false;
+      }, 10_000);
     } catch {
       restarting.current = false;
     }
   };
+
+  // Nieudany restart (rdzeń nie wystartował nowego procesu) odblokowuje „Restartuj”.
+  useEffect(() => {
+    if (restarting.current && appState?.problem) restarting.current = false;
+  }, [appState]);
 
   const gameId = postgame?.gameId;
   // Zapamiętane zapisane teksty dotyczą jednego meczu: w następnym ten sam gracz może chcieć

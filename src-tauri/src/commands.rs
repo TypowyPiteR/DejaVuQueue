@@ -661,7 +661,11 @@ fn relocate_in(
 fn start_import(db: &Arc<Db>) {
     let db = db.clone();
     tokio::spawn(async move {
-        let Some(creds) = find_client() else {
+        let Some(creds) = tokio::task::spawn_blocking(find_client)
+            .await
+            .ok()
+            .flatten()
+        else {
             eprintln!("Import historii: klient League nie jest uruchomiony");
             crate::journal::log("import", "no-client");
             return;

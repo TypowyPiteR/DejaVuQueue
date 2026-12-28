@@ -1,5 +1,6 @@
 {
   "core": {
+    "startupError": "Déjà Queue cannot start:\n{}",
     "tray": {
       "open": "Open",
       "history": "History",

@@ -537,6 +537,22 @@ describe("App", () => {
     expect(saveNote).toHaveBeenCalledWith("p1", 3, "Notatka przed restartem");
   });
 
+  it("gdy zapis szkicu się nie uda, „Restartuj” nie restartuje i zostawia szkic", async () => {
+    getPostgame.mockResolvedValue(postgameView);
+    getAppState.mockResolvedValue({ ...idle, view: "postgame", gameId: 3 });
+    render(<App />);
+    await userEvent.click(await screen.findByTestId("note-add-p1"));
+    await userEvent.type(screen.getByPlaceholderText("Dodaj notatkę do tego meczu"), "Szkic do zapisania");
+    saveNote.mockRejectedValueOnce("Baza jest zajęta");
+    restart.mockClear();
+
+    await userEvent.click(screen.getByRole("button", { name: "Restartuj" }));
+
+    await waitFor(() => expect(saveNote).toHaveBeenCalledWith("p1", 3, "Szkic do zapisania"));
+    expect(restart).not.toHaveBeenCalled();
+    expect(screen.getByPlaceholderText("Dodaj notatkę do tego meczu")).toHaveValue("Szkic do zapisania");
+  });
+
   it("lobby zapamiętane przez rdzeń pokazuje się od razu po starcie interfejsu", async () => {
     // Stan sprzed subskrypcji: rdzeń pamięta lobby, interfejs pyta o nie przy starcie (także po
     // przeładowaniu w budowaniu deweloperskim).

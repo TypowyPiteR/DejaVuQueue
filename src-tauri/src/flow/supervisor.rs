@@ -436,7 +436,7 @@ impl<S: Source> Supervisor<S> {
         let mut boot_state_sent = false;
 
         loop {
-            let Some(creds) = creds_source() else {
+            let Some(creds) = find_creds(&creds_source).await else {
                 if live.connected {
                     live.connected = false;
                     journal::log("client", "gone reason=process-missing");
@@ -572,7 +572,7 @@ impl<S: Source> Supervisor<S> {
                         }
                         // Klient zniknął albo zmienił poświadczenia (restart): to połączenie
                         // jest nieaktualne.
-                        if creds_source() != live.creds {
+                        if find_creds(&creds_source).await != live.creds {
                             ended = "credentials-changed";
                             break;
                         }
@@ -2015,6 +2015,18 @@ async fn wait_for_account<S: Source>(
         }
     }
     asked_account(lcu).await
+}
+
+/// Szuka poświadczeń klienta poza wątkami runtime'u: skan procesów (sysinfo z wierszami poleceń)
+/// bywa dłuższy niż jedno zadanie async i blokowałby pozostałe [recenzja pełna].
+async fn find_creds(
+    source: &Arc<dyn Fn() -> Option<Credentials> + Send + Sync>,
+) -> Option<Credentials> {
+    let source = source.clone();
+    tokio::task::spawn_blocking(move || source())
+        .await
+        .ok()
+        .flatten()
 }
 
 /// Komunikat ekranu „klient niedostępny”: przy błędzie połączenia sam szczegół techniczny,

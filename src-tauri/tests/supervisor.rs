@@ -2899,6 +2899,31 @@ async fn deleting_all_data_stops_the_stats_task_and_leaves_the_database_empty() 
     harness.task.abort();
 }
 
+/// Faza powtórki/oglądania jest zapamiętana: po zejściu z „Końca gry” tło nie czyta sesji
+/// w kółko (wcześniej faza zostawała `EndOfGame` i wolne odczyty szły dalej) [recenzja pełna].
+#[tokio::test]
+async fn a_replay_phase_stops_the_session_reads() {
+    for phase in ["Replay", "Watching"] {
+        let harness = postgame_with(Duration::from_secs(3600), Vec::new(), Vec::new()).await;
+        harness.input.send(Input::PostgameIdle).unwrap();
+        harness.events.first("app-state", left_postgame).await;
+        harness.mock.set_phase(phase).await;
+        harness
+            .events
+            .first("app-state", |state| state["phase"] == json!(phase))
+            .await;
+        tokio::time::sleep(timing().tick * 2).await;
+        let reads = harness.mock.hit_count(SESSION_PATH);
+        tokio::time::sleep(timing().tick * 20).await;
+        assert_eq!(
+            harness.mock.hit_count(SESSION_PATH),
+            reads,
+            "sesja czytana w fazie {phase}"
+        );
+        harness.task.abort();
+    }
+}
+
 /// Brak `localPlayerCellId` w odpowiedzi klienta (null) nie wskazuje sojusznika z komórki 0:
 /// lokalny gracz jest szukany po identyfikatorze przywoływacza konta [recenzja 0.2.0..0.2.3].
 #[tokio::test]

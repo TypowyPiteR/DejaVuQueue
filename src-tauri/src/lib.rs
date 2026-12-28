@@ -150,6 +150,25 @@ fn show_unattended(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     window.show()
 }
 
+/// Komunikat o błędzie startu programu. W release nie ma konsoli (`windows_subsystem`), więc bez
+/// okna użytkownik nie wiedziałby, dlaczego program zniknął [recenzja pełna].
+fn show_startup_error(message: &str) {
+    let text = crate::texts::fill(&crate::texts::text("core.startupError"), &[message]);
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+        use windows::core::HSTRING;
+        let text = HSTRING::from(text);
+        let caption = HSTRING::from("Déjà Queue");
+        // SAFETY: zwykłe wywołanie Win32 z poprawnymi, żywymi napisami szerokimi.
+        unsafe {
+            MessageBoxW(None, &text, &caption, MB_OK | MB_ICONERROR);
+        }
+    }
+    #[cfg(not(windows))]
+    eprintln!("{text}");
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Po aktualizacji: najpierw czekamy, aż stary program się zakończy (trzyma on swój plik
@@ -179,173 +198,183 @@ pub fn run() {
     }
     builder
         .setup(move |app| {
-            let handle = app.handle().clone();
+            // Błąd startu (zły config, baza, brak monitora) w release z `panic=abort` i bez
+            // konsoli kończył program po cichu — najpierw pokazujemy komunikat [recenzja pełna].
+            let result: Result<(), Box<dyn std::error::Error>> = (|| {
+                let handle = app.handle().clone();
 
-            let exe_dir = std::env::current_exe()?
-                .parent()
-                .ok_or("program nie ma katalogu")?
-                .to_path_buf();
+                let exe_dir = std::env::current_exe()?
+                    .parent()
+                    .ok_or("program nie ma katalogu")?
+                    .to_path_buf();
 
-            // Okno z konfiguracji (ma `create: false`) tworzy tu ta sama para wywołań, której Tauri
-            // używa dla okien tworzonych automatycznie — tylko tutaj, bo w trybie demo dostaje ono
-            // port debugowania do sterowania oknem przy zrzutach wydania.
-            let window = app
-                .config()
-                .app
-                .windows
-                .iter()
-                .find(|window| window.label == "main" && !window.create)
-                .ok_or("brak okna „main” z create: false w konfiguracji")?;
-            let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), window)?;
-            let configured = window.additional_browser_args.clone().unwrap_or_default();
-            let mut args = configured.clone();
-            if let Some(port) = debug_port(demo, std::env::args()) {
-                // Własny profil przeglądarki: z portem demo ma inne argumenty niż prawdziwa
-                // aplikacja, a WebView2 odmawia współdzielenia profilu przy różnych argumentach
-                // — druga z nich nie wstałby, gdyby pierwsza już działała.
-                builder = builder.data_directory(demo::data_dir(&exe_dir).join("webview"));
-                args = format!("{args} --remote-debugging-port={port}");
-            }
-            // Demo bez aktywności rysuje poza ekranem — także bez portu debugowania.
-            if unattended {
-                args = unattended_browser_args(&args);
-            }
-            if args != configured {
-                builder = builder.additional_browser_args(&args);
-            }
-            let main = builder.build()?;
+                // Okno z konfiguracji (ma `create: false`) tworzy tu ta sama para wywołań, której Tauri
+                // używa dla okien tworzonych automatycznie — tylko tutaj, bo w trybie demo dostaje ono
+                // port debugowania do sterowania oknem przy zrzutach wydania.
+                let window = app
+                    .config()
+                    .app
+                    .windows
+                    .iter()
+                    .find(|window| window.label == "main" && !window.create)
+                    .ok_or("brak okna „main” z create: false w konfiguracji")?;
+                let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), window)?;
+                let configured = window.additional_browser_args.clone().unwrap_or_default();
+                let mut args = configured.clone();
+                if let Some(port) = debug_port(demo, std::env::args()) {
+                    // Własny profil przeglądarki: z portem demo ma inne argumenty niż prawdziwa
+                    // aplikacja, a WebView2 odmawia współdzielenia profilu przy różnych argumentach
+                    // — druga z nich nie wstałby, gdyby pierwsza już działała.
+                    builder = builder.data_directory(demo::data_dir(&exe_dir).join("webview"));
+                    args = format!("{args} --remote-debugging-port={port}");
+                }
+                // Demo bez aktywności rysuje poza ekranem — także bez portu debugowania.
+                if unattended {
+                    args = unattended_browser_args(&args);
+                }
+                if args != configured {
+                    builder = builder.additional_browser_args(&args);
+                }
+                let main = builder.build()?;
 
-            let data_dir = if demo {
-                demo::data_dir(&exe_dir)
-            } else {
-                config::data_dir()?
-            };
-            if demo {
-                demo::reset(&data_dir)?;
-            }
-            // Dziennik zdarzeń [zgłoszenie 9, pkt 13]: fazy, odczyty i błędy bez nazw graczy
-            // i bez poświadczeń — żeby zgłoszenie dało się odtworzyć po fakcie.
-            journal::start(&data_dir);
-            journal::log("app", format!("demo={demo} unattended={unattended}"));
+                let data_dir = if demo {
+                    demo::data_dir(&exe_dir)
+                } else {
+                    config::data_dir()?
+                };
+                if demo {
+                    demo::reset(&data_dir)?;
+                }
+                // Dziennik zdarzeń [zgłoszenie 9, pkt 13]: fazy, odczyty i błędy bez nazw graczy
+                // i bez poświadczeń — żeby zgłoszenie dało się odtworzyć po fakcie.
+                journal::start(&data_dir);
+                journal::log("app", format!("demo={demo} unattended={unattended}"));
 
-            // Konfiguracja: czy pierwsze uruchomienie zostało już dokończone (ekran z zadania 17).
-            let cfg = config::Config::load(&data_dir)?;
-            // Rozmiar okna [zgłoszenie 15, pkt 2]: stały rozmiar jak w kliencie League, z
-            // przeskalowanym interfejsem — od razu przy starcie, także w demie (także sterowanym
-            // skryptem: użytkownik 2026-12-26 wychwycił, że sztywny rozmiar pojawiał się dopiero
-            // po zmianie ustawień; skrypt i tak może potem ruszyć oknem programowo).
-            let monitor = main.current_monitor()?.map(|monitor| *monitor.size());
-            window_size::apply(&main, window_size::from_config(&cfg, monitor))
-                .map_err(|error| error.to_string())?;
-            // Język tekstów rdzenia (zasobnik, okna, komunikaty) — przed pierwszym z nich.
-            texts::set_lang(cfg.lang());
-            // Ustawienie pokazywania okna po wykryciu gry: wspólne dla ustawień i automatu stanów.
-            let wake = Arc::new(AtomicBool::new(cfg.wake_on_game));
-            app.manage(commands::WakeOnGame(wake.clone()));
-            let db = Arc::new(db::open(&data_dir)?);
-            let latest = Arc::new(Latest::default());
-            app.manage(latest.clone());
-            app.manage(db.clone());
-            let emitter = Arc::new(AppEmitter {
-                app: handle.clone(),
-                latest,
-            });
-
-            // Aktualizacje [D7]: źródło wydań z konfiguracji, a w trybie prawdziwym — sprawdzanie
-            // przy starcie i co 6 godzin.
-            let releases = Arc::new(update_source(&handle)?);
-            app.manage(releases.clone());
-            app.manage(update::PendingUpdate::default());
-            if !demo {
-                tauri::async_runtime::spawn(update::run_checks(handle.clone(), releases));
-            }
-
-            let input = if demo {
-                demo::seed_history(&db, 7)?;
-                let scenario = Demo::launch();
-                let running = scenario.running_flag();
-                let input = start::<DemoSource>(
-                    db,
-                    emitter,
-                    Arc::new(move || {
-                        running.load(Ordering::Relaxed).then(|| Credentials {
-                            port: 0,
-                            token: "demo".into(),
-                        })
-                    }),
-                    true,
-                    true,
-                    wake.clone(),
-                );
-                // Scenariusz startuje po supervisorze: zgłasza mu błąd zapisu przez jego wejście.
-                let player = scenario.clone();
-                let script_input = input.0.clone();
-                tauri::async_runtime::spawn(async move {
-                    demo::play(player, Duration::from_secs(1), 0, 7, Some(script_input)).await;
+                // Konfiguracja: czy pierwsze uruchomienie zostało już dokończone (ekran z zadania 17).
+                let cfg = config::Config::load(&data_dir)?;
+                // Rozmiar okna [zgłoszenie 15, pkt 2]: stały rozmiar jak w kliencie League, z
+                // przeskalowanym interfejsem — od razu przy starcie, także w demie (także sterowanym
+                // skryptem: użytkownik 2026-12-26 wychwycił, że sztywny rozmiar pojawiał się dopiero
+                // po zmianie ustawień; skrypt i tak może potem ruszyć oknem programowo).
+                let monitor = main.current_monitor()?.map(|monitor| *monitor.size());
+                window_size::apply(&main, window_size::from_config(&cfg, monitor))
+                    .map_err(|error| error.to_string())?;
+                // Język tekstów rdzenia (zasobnik, okna, komunikaty) — przed pierwszym z nich.
+                texts::set_lang(cfg.lang());
+                // Ustawienie pokazywania okna po wykryciu gry: wspólne dla ustawień i automatu stanów.
+                let wake = Arc::new(AtomicBool::new(cfg.wake_on_game));
+                app.manage(commands::WakeOnGame(wake.clone()));
+                let db = Arc::new(db::open(&data_dir)?);
+                let latest = Arc::new(Latest::default());
+                app.manage(latest.clone());
+                app.manage(db.clone());
+                let emitter = Arc::new(AppEmitter {
+                    app: handle.clone(),
+                    latest,
                 });
-                // Scena startowa `--demo-scene=<nazwa>`: cykl od razu ustępuje scenie, a
-                // nieznana nazwa to tylko wpis w dzienniku — start biegnie dalej ze zwykłym
-                // cyklem.
-                if let Some(name) = demo_scene_arg(demo, std::env::args()) {
-                    let scene_input = input.0.clone();
+
+                // Aktualizacje [D7]: źródło wydań z konfiguracji, a w trybie prawdziwym — sprawdzanie
+                // przy starcie i co 6 godzin.
+                let releases = Arc::new(update_source(&handle)?);
+                app.manage(releases.clone());
+                app.manage(update::PendingUpdate::default());
+                if !demo {
+                    tauri::async_runtime::spawn(update::run_checks(handle.clone(), releases));
+                }
+
+                let input = if demo {
+                    demo::seed_history(&db, 7)?;
+                    let scenario = Demo::launch();
+                    let running = scenario.running_flag();
+                    let input = start::<DemoSource>(
+                        db,
+                        emitter,
+                        Arc::new(move || {
+                            running.load(Ordering::Relaxed).then(|| Credentials {
+                                port: 0,
+                                token: "demo".into(),
+                            })
+                        }),
+                        true,
+                        true,
+                        wake.clone(),
+                    );
+                    // Scenariusz startuje po supervisorze: zgłasza mu błąd zapisu przez jego wejście.
+                    let player = scenario.clone();
+                    let script_input = input.0.clone();
                     tauri::async_runtime::spawn(async move {
-                        match demo::run_scene(&name, Some(&scene_input)).await {
-                            Ok(()) => journal::log("demo", format!("scene={name}")),
-                            Err(error) => {
-                                journal::log("demo", format!("scene={name} kind={}", error.kind()))
-                            }
-                        }
+                        demo::play(player, Duration::from_secs(1), 0, 7, Some(script_input)).await;
                     });
+                    // Scena startowa `--demo-scene=<nazwa>`: cykl od razu ustępuje scenie, a
+                    // nieznana nazwa to tylko wpis w dzienniku — start biegnie dalej ze zwykłym
+                    // cyklem.
+                    if let Some(name) = demo_scene_arg(demo, std::env::args()) {
+                        let scene_input = input.0.clone();
+                        tauri::async_runtime::spawn(async move {
+                            match demo::run_scene(&name, Some(&scene_input)).await {
+                                Ok(()) => journal::log("demo", format!("scene={name}")),
+                                Err(error) => journal::log(
+                                    "demo",
+                                    format!("scene={name} kind={}", error.kind()),
+                                ),
+                            }
+                        });
+                    }
+                    input
+                } else {
+                    start::<LiveSource>(
+                        db,
+                        emitter,
+                        Arc::new(find_client),
+                        false,
+                        cfg.setup_done,
+                        wake,
+                    )
+                };
+                app.manage(input);
+
+                // Ikona w zasobniku [D10] — bez niej schowane okno nie miałoby jak wrócić. Demo bez
+                // aktywności zasobnika nie dostaje: jego „Pokaż” dałoby oknu fokus.
+                if !unattended {
+                    tray::create(
+                        &handle,
+                        if demo {
+                            "Déjà Queue — demo"
+                        } else {
+                            "Déjà Queue"
+                        },
+                    )?;
                 }
-                input
-            } else {
-                start::<LiveSource>(
-                    db,
-                    emitter,
-                    Arc::new(find_client),
-                    false,
-                    cfg.setup_done,
-                    wake,
-                )
-            };
-            app.manage(input);
-
-            // Ikona w zasobniku [D10] — bez niej schowane okno nie miałoby jak wrócić. Demo bez
-            // aktywności zasobnika nie dostaje: jego „Pokaż” dałoby oknu fokus.
-            if !unattended {
-                tray::create(
-                    &handle,
-                    if demo {
-                        "Déjà Queue — demo"
-                    } else {
-                        "Déjà Queue"
-                    },
-                )?;
-            }
-            if !demo {
-                let autostart = tray::PluginAutostart(handle.clone());
-                if let Err(error) = tray::sync_autostart(&cfg, &autostart) {
-                    eprintln!("Autostart: {error}");
-                    journal::log("autostart", format!("failed kind={}", error.kind()));
+                if !demo {
+                    let autostart = tray::PluginAutostart(handle.clone());
+                    if let Err(error) = tray::sync_autostart(&cfg, &autostart) {
+                        eprintln!("Autostart: {error}");
+                        journal::log("autostart", format!("failed kind={}", error.kind()));
+                    }
                 }
-            }
 
-            // Okno pokazuje się samo tylko przy włączonej opcji „Pokaż okno aplikacji po wykryciu gry”;
-            // w przeciwnym razie mecz tylko mignie przyciskiem okna na pasku zadań [D10] [D21].
-            let show = handle.clone();
-            handle.listen("show-window", move |_| tray::show_window(&show));
-            let signal = handle.clone();
-            handle.listen("game-found", move |_| tray::signal_window(&signal));
+                // Okno pokazuje się samo tylko przy włączonej opcji „Pokaż okno aplikacji po wykryciu gry”;
+                // w przeciwnym razie mecz tylko mignie przyciskiem okna na pasku zadań [D10] [D21].
+                let show = handle.clone();
+                handle.listen("show-window", move |_| tray::show_window(&show));
+                let signal = handle.clone();
+                handle.listen("game-found", move |_| tray::signal_window(&signal));
 
-            // Uruchomiona przy logowaniu Windows aplikacja czeka w zasobniku (poza pierwszym
-            // uruchomieniem, które trzeba dokończyć); w pozostałych przypadkach okno widać od razu.
-            let at_login = std::env::args().any(|argument| argument == "--autostart");
-            if unattended {
-                // Demo sterowane skryptem, gdy użytkownik gra [zgłoszenie 12]: okno poza ekranem i
-                // bez aktywności — nic nie może zgubić gry z pierwszego planu.
-                show_unattended(&main)?;
-            } else if !(at_login && cfg.setup_done) {
-                tray::show_window(&handle);
+                // Uruchomiona przy logowaniu Windows aplikacja czeka w zasobniku (poza pierwszym
+                // uruchomieniem, które trzeba dokończyć); w pozostałych przypadkach okno widać od razu.
+                let at_login = std::env::args().any(|argument| argument == "--autostart");
+                if unattended {
+                    // Demo sterowane skryptem, gdy użytkownik gra [zgłoszenie 12]: okno poza ekranem i
+                    // bez aktywności — nic nie może zgubić gry z pierwszego planu.
+                    show_unattended(&main)?;
+                } else if !(at_login && cfg.setup_done) {
+                    tray::show_window(&handle);
+                }
+                Ok(())
+            })();
+            if let Err(error) = result {
+                show_startup_error(&error.to_string());
+                return Err(error);
             }
             Ok(())
         })
