@@ -54,7 +54,9 @@ impl Collector {
 fn timing() -> Timing {
     Timing {
         tick: Duration::from_millis(40),
-        session_reload: Duration::from_millis(10),
+        // Powyżej pierwszego cyklu (9 pytań o nazwy + zapis do bazy): przy 10 ms drugi odczyt
+        // sesji potrafił wyprzedzić pierwszy `now` i podmienić postać, zanim test ją zobaczył.
+        session_reload: Duration::from_millis(25),
         stats_delays: vec![Duration::from_millis(30); 40],
         account_wait: Duration::from_millis(10),
         name_pause: Duration::ZERO,

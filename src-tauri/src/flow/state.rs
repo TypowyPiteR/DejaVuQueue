@@ -320,6 +320,22 @@ impl Machine {
             "WaitingForStats" | "EndOfGame" => {
                 let changed = self.phase.as_deref() != Some(phase.as_str());
                 self.phase = Some(phase);
+                // Syntetyczny wybór ARAM (ujemny identyfikator) nie jest rozegranym meczem: faza
+                // końca bez prawdziwej sesji nie może pokazać „Koniec gry” ani pytać o statystyki
+                // ujemnego id — szkielet znika, a sesja końca może przyjść przy zmianie fazy
+                // [recenzja 0.2.0..0.2.3].
+                if let Some(synthetic) = self.current_game.filter(|id| *id < 0) {
+                    self.current_game = None;
+                    self.game_started = false;
+                    self.stats_running = None;
+                    self.stats_done = false;
+                    let mut effects = vec![Effect::ForgetGame(synthetic)];
+                    if changed {
+                        effects.push(Effect::LoadSession);
+                    }
+                    effects.push(Effect::EmitState);
+                    return effects;
+                }
                 self.game_started = true;
                 let effects = self.show_end_of_game();
                 // Mecz nigdy nie stał się bieżący [zgłoszenie 9, pkt 13]: sesja powie, czy to
@@ -348,6 +364,13 @@ impl Machine {
                     // Unik w wyborze postaci: ten mecz się nie odbył — jego szkielet ma zniknąć z bazy.
                     let dodged = self.current_game.take().unwrap_or(0);
                     self.game_started = false;
+                    self.stats_running = None;
+                    self.stats_done = false;
+                    if self.view == View::Postgame {
+                        // Ekran „Koniec gry” nie może zostać z nieodbytym meczem.
+                        self.view = View::Now;
+                        return vec![Effect::ForgetGame(dodged), Effect::ShowView(View::Now)];
+                    }
                     return vec![Effect::ForgetGame(dodged), Effect::EmitState];
                 }
                 // Wejście do lobby albo kolejki kończy ekran „Koniec gry” [zgłoszenie 9, pkt 9;
@@ -549,8 +572,14 @@ impl Machine {
             return Vec::new();
         }
         self.view = View::Now;
-        self.current_game = None;
-        vec![Effect::ShowView(View::Now)]
+        // Syntetyczny wybór ARAM nie może zostać w bazie po zejściu z ekranu.
+        let synthetic = self.current_game.take().filter(|id| *id < 0);
+        let mut effects = Vec::new();
+        if let Some(id) = synthetic {
+            effects.push(Effect::ForgetGame(id));
+        }
+        effects.push(Effect::ShowView(View::Now));
+        effects
     }
 
     /// Ekran „Koniec gry” bieżącego meczu i uruchamianie pytań o statystyki — raz na mecz.
@@ -559,6 +588,10 @@ impl Machine {
         let Some(game_id) = self.current_game else {
             return Vec::new();
         };
+        // Syntetyczny wybór ARAM nie jest rozegranym meczem — bez ekranu i bez pytań o stats.
+        if game_id < 0 {
+            return Vec::new();
+        }
         if self.stats_running == Some(game_id) || self.stats_done {
             return Vec::new();
         }
@@ -1117,6 +1150,32 @@ mod tests {
         machine.step(Input::OpenHistory);
         assert!(machine.step(Input::PostgameIdle).is_empty());
         assert_eq!(machine.view(), View::History);
+    }
+
+    #[test]
+    fn a_synthetic_aram_pick_never_reaches_postgame() {
+        // Recenzja 0.2.0..0.2.3: ujemny identyfikator to wybór, nie mecz — faza końca bez
+        // prawdziwej sesji usuwa szkielet, zamiast pokazać „Koniec gry” i pytać o stats(-id).
+        let mut machine = Machine::new(true);
+        machine.step(Input::Phase("ChampSelect".into()));
+        machine.step(session("ChampSelect", -42));
+        assert_eq!(machine.current_game(), Some(-42));
+        machine.step(Input::Phase("GameStart".into()));
+
+        let effects = machine.step(Input::Phase("EndOfGame".into()));
+
+        assert_eq!(
+            effects,
+            [
+                Effect::ForgetGame(-42),
+                Effect::LoadSession,
+                Effect::EmitState
+            ]
+        );
+        assert_eq!(machine.view(), View::Now);
+        assert_eq!(machine.current_game(), None);
+        assert!(!effects.contains(&Effect::StartStats(-42)));
+        assert!(!show_views(&effects).contains(&View::Postgame));
     }
 
     #[test]

@@ -30,6 +30,16 @@ import "./styles/settings.css";
 /** Ekran pokazywany w danym momencie: widok z rdzenia albo zakładka ustawień. */
 type Screen = View | "settings";
 
+/** Fazy, w których mecz trwa — te same, co `commands::player_page` wyklucza z „ile gier temu”.
+ *  Wiersz Historii dostaje wtedy godzinę zamiast „N mecze temu” [recenzja 0.2.0..0.2.3]. */
+const IN_PROGRESS_PHASES = ["ChampSelect", "GameStart", "InProgress", "Reconnect"];
+
+function inProgressGameId(state: AppState | null): number | null {
+  return state?.gameId != null && IN_PROGRESS_PHASES.includes(state.phase ?? "")
+    ? state.gameId
+    : null;
+}
+
 export default function App({ fixedWindow = false }: { fixedWindow?: boolean }) {
   const [appState, setAppState] = useState<AppState | null>(null);
   // Stały rozmiar okna [zgłoszenie 15, pkt 2]: wtedy nie ma przycisku maksymalizacji. Stan startowy
@@ -290,7 +300,7 @@ export default function App({ fixedWindow = false }: { fixedWindow?: boolean }) 
           <History
             saveNote={api.saveNote}
             deleteNote={api.deleteNote}
-            currentGameId={appState?.gameId ?? null}
+            currentGameId={inProgressGameId(appState)}
             onDraftsChange={(current) => {
               historyDrafts.current = current;
             }}

@@ -799,7 +799,7 @@ pub fn player_page(
         state.as_ref().and_then(|state| {
             matches!(
                 state.phase.as_deref(),
-                Some("ChampSelect" | "GameStart" | "InProgress")
+                Some("ChampSelect" | "GameStart" | "InProgress" | "Reconnect")
             )
             .then_some(state.game_id)
             .flatten()

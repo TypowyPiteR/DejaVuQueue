@@ -247,9 +247,10 @@ pub struct LobbyGameConfig {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ChampSelectSession {
-    /// Komórka lokalnego gracza — identyfikuje go wśród `my_team`.
-    #[serde(deserialize_with = "null_is_default")]
-    pub local_player_cell_id: i64,
+    /// Komórka lokalnego gracza — identyfikuje go wśród `my_team`. `None`, gdy klient jej nie
+    /// podał albo dała `null`: `0` byłoby prawdziwą komórką sojusznika i wskazywałoby obcą osobę
+    /// [recenzja 0.2.0..0.2.3].
+    pub local_player_cell_id: Option<i64>,
     #[serde(deserialize_with = "null_is_default")]
     pub my_team: Vec<ChampSelectPlayer>,
     #[serde(deserialize_with = "null_is_default")]
@@ -285,7 +286,7 @@ mod champ_select_tests {
             {"cellId": 0, "summonerId": 1007, "championId": 0, "puuid": "obf-e"}
         ]}"#;
         let cs: ChampSelectSession = serde_json::from_str(json).unwrap();
-        assert_eq!(cs.local_player_cell_id, 3);
+        assert_eq!(cs.local_player_cell_id, Some(3));
         assert_eq!(cs.my_team.len(), 2);
         assert_eq!(cs.my_team[0].cell_id, 3);
         assert_eq!(cs.my_team[0].champion_id, 42);
@@ -304,7 +305,7 @@ mod champ_select_tests {
 
         let cs: ChampSelectSession = serde_json::from_str(json).expect("sesja z polami null");
 
-        assert_eq!(cs.local_player_cell_id, 0);
+        assert_eq!(cs.local_player_cell_id, None);
         assert_eq!(cs.my_team.len(), 2);
         let blank = &cs.my_team[0];
         assert_eq!(
@@ -326,7 +327,7 @@ mod champ_select_tests {
 
         let cs: ChampSelectSession = serde_json::from_str(json).unwrap();
 
-        assert_eq!(cs.local_player_cell_id, 0);
+        assert_eq!(cs.local_player_cell_id, None);
         assert!(cs.their_team.is_empty());
         let player = &cs.my_team[0];
         assert_eq!(

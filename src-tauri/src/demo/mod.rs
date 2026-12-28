@@ -1259,7 +1259,7 @@ fn aram_champ_select(swapped: bool) -> ChampSelectSession {
         })
         .collect();
     ChampSelectSession {
-        local_player_cell_id: 3,
+        local_player_cell_id: Some(3),
         my_team,
         their_team,
     }
@@ -2283,7 +2283,7 @@ mod scene_tests {
         let local = session
             .my_team
             .iter()
-            .find(|player| player.cell_id == session.local_player_cell_id)
+            .find(|player| Some(player.cell_id) == session.local_player_cell_id)
             .expect("lokalny gracz w myTeam");
         assert_eq!(local.summoner_id, OWNER.summoner_id);
         // Sojusznicy mają różne niezerowe postacie, przeciwnicy jeszcze bez postaci.
@@ -2308,7 +2308,7 @@ mod scene_tests {
             session
                 .my_team
                 .iter()
-                .find(|player| player.cell_id == session.local_player_cell_id)
+                .find(|player| Some(player.cell_id) == session.local_player_cell_id)
                 .map(|player| player.champion_id)
         };
         assert_ne!(local_champion(&session), local_champion(&swapped));

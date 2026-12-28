@@ -178,7 +178,13 @@ export function Settings({
 
   const changeFolder = async () => {
     setError(null);
-    const chosen = await api.chooseDataDir();
+    let chosen: string | null;
+    try {
+      chosen = await api.chooseDataDir();
+    } catch (problem) {
+      setError(message(problem));
+      return;
+    }
     if (!chosen) return;
     setMoving(true);
     try {

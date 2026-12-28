@@ -337,6 +337,16 @@ async fn the_postgame_screen_leaves_to_the_lobby_that_exists_then() {
 
     harness.mock.set_phase("Lobby").await;
     harness.events.wait("app-state", before, &left).await;
+    // Lobby czytane przed przełączeniem ekranu: jego zdarzenie jest już wysłane, gdy przychodzi
+    // stan „Teraz” — karty lobby są od pierwszej klatki [zgłoszenie 22].
+    assert!(
+        harness
+            .events
+            .matching("lobby", &|view: &Value| !view.is_null())
+            .len()
+            > lobbies,
+        "lobby wysłane po stanie ekranu"
+    );
     let lobby = harness
         .events
         .wait("lobby", lobbies, |view| {
@@ -346,6 +356,50 @@ async fn the_postgame_screen_leaves_to_the_lobby_that_exists_then() {
         })
         .await;
     assert_eq!(lobby["members"][0]["isMe"], json!(true));
+    harness.task.abort();
+}
+
+/// Niepełna odpowiedź lobby (puste `gameConfig`) nie kasuje znanego trybu ARAM [recenzja
+/// 0.2.0..0.2.3]: wybór bez przydzielonych jeszcze postaci nadal jest przyjmowany.
+#[tokio::test]
+async fn an_empty_game_config_does_not_erase_the_known_aram_mode() {
+    let mock = MockLcu::start(aram_routes_after_lobby()).await;
+    mock.set(CHAMP_SELECT_PATH, aram_champ_select(0, [0, 0, 0, 0]))
+        .await;
+    let harness = start_timing_at(mock, true, timing(), "Lobby").await;
+    harness
+        .events
+        .first("lobby", |lobby| {
+            lobby["members"]
+                .as_array()
+                .is_some_and(|members| members.len() == 1)
+        })
+        .await;
+    let me = json!({
+        "summonerId": ME_SUMMONER_ID,
+        "puuid": ME,
+        "summonerIconId": 29,
+        "isBot": false,
+        "isSpectator": false,
+    });
+    harness
+        .mock
+        .set(
+            LOBBY_PATH,
+            serde_json::to_vec(&json!({
+                "members": [me],
+                "localMember": me,
+                "gameConfig": {},
+            }))
+            .unwrap(),
+        )
+        .await;
+    // Wejście w kolejkę czyta lobby od nowa — tym razem bez pól `gameConfig`.
+    harness.mock.set_phase("Matchmaking").await;
+    wait_hits(&harness, LOBBY_PATH, 2).await;
+
+    harness.mock.set_phase("ChampSelect").await;
+    harness.events.first("now", shows_synthetic_pick).await;
     harness.task.abort();
 }
 

@@ -2853,6 +2853,121 @@ async fn an_aram_pick_shows_the_team_from_the_champ_select_session() {
     harness.task.abort();
 }
 
+/// Brak `localPlayerCellId` w odpowiedzi klienta (null) nie wskazuje sojusznika z komórki 0:
+/// lokalny gracz jest szukany po identyfikatorze przywoływacza konta [recenzja 0.2.0..0.2.3].
+#[tokio::test]
+async fn an_aram_pick_without_a_local_cell_finds_the_local_player_by_summoner_id() {
+    let mock = MockLcu::start(aram_routes()).await;
+    let mut select: Value =
+        serde_json::from_slice(&aram_champ_select(42, [91, 17, 23, 51])).unwrap();
+    select["localPlayerCellId"] = Value::Null;
+    mock.set(CHAMP_SELECT_PATH, serde_json::to_vec(&select).unwrap())
+        .await;
+    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
+
+    let now = harness.events.first("now", shows_synthetic_pick).await;
+    assert_eq!(now["me"]["puuid"], json!(ME));
+    assert_eq!(now["me"]["championId"], json!(42));
+    assert_eq!(champions(&now, "allies"), [91, 17, 23, 51]);
+    assert!(
+        now["allies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|player| player["puuid"] != json!(ME)),
+        "konto trafiło na obcego sojusznika: {now}"
+    );
+    harness.task.abort();
+}
+
+/// Sesja wyboru bez żadnej wskazówki lokalnego gracza nie składa kart: zamiast sześciu kart
+/// z „Ty” bez postaci (albo konta na obcym graczu) odczyt jest ponawiany [recenzja 0.2.0..0.2.3].
+#[tokio::test]
+async fn an_aram_pick_without_a_recognizable_local_player_shows_no_cards() {
+    let _turn = JournalTurn::take();
+    let journal_dir = journal_dir();
+    let mock = MockLcu::start(aram_routes()).await;
+    let mut select: Value =
+        serde_json::from_slice(&aram_champ_select(42, [91, 17, 23, 51])).unwrap();
+    select["localPlayerCellId"] = Value::Null;
+    // Konto (1005) nie występuje w `myTeam`: ani komórka, ani identyfikator go nie wskaże.
+    for player in select["myTeam"].as_array_mut().unwrap() {
+        if player["summonerId"] == json!(ME_SUMMONER_ID) {
+            player["summonerId"] = json!(1099);
+        }
+    }
+    mock.set(CHAMP_SELECT_PATH, serde_json::to_vec(&select).unwrap())
+        .await;
+    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
+
+    tokio::time::sleep(timing().tick * 4).await;
+
+    assert!(
+        harness
+            .events
+            .matching("now", &shows_synthetic_pick)
+            .is_empty(),
+        "karty mimo nierozpoznanego lokalnego gracza"
+    );
+    assert!(
+        harness
+            .events
+            .matching("app-state", &|state: &Value| state["gameId"]
+                .as_i64()
+                .is_some_and(|id| id < 0))
+            .is_empty()
+    );
+    let text = journal_text(&journal_dir);
+    assert!(
+        text.contains("champ-select rejected local=none"),
+        "brak wpisu o odrzuceniu: {text}"
+    );
+    assert!(
+        text.contains("session retry reason=champ-select-no-local"),
+        "brak wpisu o ponowieniu: {text}"
+    );
+    harness.task.abort();
+}
+
+/// Syntetyczny wybór ARAM, który dotarł do fazy końca bez prawdziwej sesji, nie pokazuje
+/// „Koniec gry” ani nie pyta o statystyki ujemnego id — szkielet znika [recenzja 0.2.0..0.2.3].
+#[tokio::test]
+async fn a_synthetic_aram_pick_that_reaches_the_end_of_game_leaves_no_postgame() {
+    let mock = MockLcu::start(aram_routes()).await;
+    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
+        .await;
+    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
+    let now = harness.events.first("now", shows_synthetic_pick).await;
+    let synthetic = now["gameId"].as_i64().expect("id syntetyczny");
+
+    harness.mock.set_phase("GameStart").await;
+    tokio::time::sleep(timing().tick * 2).await;
+    harness.mock.set_phase("EndOfGame").await;
+
+    let state = harness
+        .events
+        .first("app-state", |state| state["phase"] == json!("EndOfGame"))
+        .await;
+    assert_eq!(state["view"], json!("now"));
+    assert!(state["gameId"].is_null());
+    tokio::time::sleep(timing().tick * 3).await;
+    assert!(
+        harness
+            .events
+            .matching("app-state", &|state: &Value| state["view"] == "postgame")
+            .is_empty(),
+        "„Koniec gry” dla syntetycznego wyboru"
+    );
+    assert_eq!(harness.events.count("postgame"), 0);
+    assert!(!has_match(&harness.db.lock().unwrap(), synthetic).unwrap());
+    assert_eq!(
+        harness.mock.hit_count("/lol-match-history/v1/games/"),
+        0,
+        "pytania o pełny mecz ujemnego id"
+    );
+    harness.task.abort();
+}
+
 #[tokio::test]
 async fn an_aram_dodge_then_repick_gets_a_fresh_synthetic_game() {
     // Zgłoszenie 19 / recenzja: unik w wyborze ARAM i ponowny wybór — kolejny wybór pokazuje
