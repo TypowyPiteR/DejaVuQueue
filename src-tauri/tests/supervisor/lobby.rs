@@ -397,6 +397,16 @@ async fn an_empty_game_config_does_not_erase_the_known_aram_mode() {
     // Wejście w kolejkę czyta lobby od nowa — tym razem bez pól `gameConfig`.
     harness.mock.set_phase("Matchmaking").await;
     wait_hits(&harness, LOBBY_PATH, 2).await;
+    // Ekran nie traci nazwy trybu ani rozmiaru lobby z niepełnego odczytu [recenzja pełna].
+    let lobby = harness
+        .events
+        .matching("lobby", &|view: &Value| !view.is_null())
+        .pop()
+        .expect("lobby");
+    assert_eq!(
+        (lobby["queueName"].clone(), lobby["capacity"].clone()),
+        (json!("Chaos"), json!(5))
+    );
 
     harness.mock.set_phase("ChampSelect").await;
     harness.events.first("now", shows_synthetic_pick).await;

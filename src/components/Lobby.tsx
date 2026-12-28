@@ -5,7 +5,7 @@
 // rząd i otwiera się pod nim, poziomo przycięty do karty (600 px nie mieści się z boku żadnej karty),
 // a gdyby wychodził dołem poza okno — wyżej, nad dolną krawędzią.
 
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { LobbyPlayer, LobbyView, NowPlayer, Problem } from "../types";
 import { PlayerCard, hasHistory } from "./PlayerCard";
@@ -60,7 +60,10 @@ export function Lobby({
     const element = tipElement.current;
     if (!element || !tip) return;
     const place = () => {
-      element.style.top = `${tipTop(tip.cardTop, element.offsetHeight, window.innerHeight)}px`;
+      // `cardTop` jest liczony od rzędu, więc i wysokość okna liczymy od górnej krawędzi rzędu
+      // — inaczej drugi rząd lobby wychodził dołem poza okno [recenzja pełna].
+      const rowTop = row.current?.getBoundingClientRect().top ?? 0;
+      element.style.top = `${tipTop(tip.cardTop, element.offsetHeight, window.innerHeight - rowTop)}px`;
     };
     place();
     if (typeof ResizeObserver === "undefined") return;
@@ -68,6 +71,12 @@ export function Lobby({
     observer.observe(element);
     return () => observer.disconnect();
   }, [tip]);
+
+  // Dymek znika, gdy zmieni się lobby albo ekran wejdzie w kolejkę: karta mogła zostać
+  // odmontowana bez mouseleave i dymek wracałby bez najechania [recenzja pełna].
+  useEffect(() => {
+    setTip(null);
+  }, [view, searching]);
 
   const showTip = (player: NowPlayer) => (card: HTMLDivElement | null) => {
     const host = row.current;

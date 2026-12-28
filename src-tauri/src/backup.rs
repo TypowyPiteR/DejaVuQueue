@@ -42,16 +42,32 @@ pub fn export_zip(db_path: &Path, config_path: &Path, dest: &Path) -> AppResult<
     drop(source);
 
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    let mut zip = ZipWriter::new(std::fs::File::create(dest)?);
-    zip.start_file(DATABASE, options).map_err(zip_error)?;
-    copy(&mut std::fs::File::open(snapshot.path())?, &mut zip)?;
-    if config_path.exists() {
-        zip.start_file(CONFIG, options).map_err(zip_error)?;
-        copy(&mut std::fs::File::open(config_path)?, &mut zip)?;
+    // Piszemy do pliku tymczasowego obok celu i podmieniamy na końcu: błąd w trakcie nie
+    // zostawia uciętej kopii zamiast starej [recenzja pełna].
+    let dir = dest
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
+    let mut tmp = match dir {
+        Some(dir) => tempfile::NamedTempFile::new_in(dir)?,
+        None => tempfile::NamedTempFile::new()?,
+    };
+    {
+        let mut zip = ZipWriter::new(tmp.as_file_mut());
+        zip.start_file(DATABASE, options).map_err(zip_error)?;
+        copy(&mut std::fs::File::open(snapshot.path())?, &mut zip)?;
+        if config_path.exists() {
+            zip.start_file(CONFIG, options).map_err(zip_error)?;
+            copy(&mut std::fs::File::open(config_path)?, &mut zip)?;
+        }
+        zip.start_file(VERSION_FILE, options).map_err(zip_error)?;
+        zip.write_all(VERSION.as_bytes())?;
+        zip.finish().map_err(zip_error)?;
     }
-    zip.start_file(VERSION_FILE, options).map_err(zip_error)?;
-    zip.write_all(VERSION.as_bytes())?;
-    zip.finish().map_err(zip_error)?;
+    if let Err(error) = tmp.persist(dest) {
+        // Windows: podmiana pliku, który ktoś trzyma otwarty, bywa odmówiona — wtedy kopiujemy
+        // gotowy ZIP na cel (błąd w trakcie zapisu i tak nie zostawia uciętej kopii).
+        std::fs::copy(error.file.path(), dest)?;
+    }
     Ok(())
 }
 

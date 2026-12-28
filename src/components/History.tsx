@@ -89,13 +89,6 @@ export function History({
     };
   }, [searched, limit, short]);
 
-  // Pierwszy gracz listy ma od razu swoją stronę; gracz, którego nie ma już na liście
-  // (np. po wyszukaniu), ustępuje pierwszemu z listy.
-  useEffect(() => {
-    if (rows.length === 0 || rows.some((row) => row.puuid === selected)) return;
-    setSelected(rows[0].puuid);
-  }, [rows, selected]);
-
   const report = (current: MatchDraft[]) => {
     drafts.current = current;
     reportUp.current?.(current);
@@ -112,6 +105,15 @@ export function History({
     report([]);
     setSelected(puuid);
   };
+
+  // Pierwszy gracz listy ma od razu swoją stronę; gracz, którego nie ma już na liście
+  // (np. po wyszukaniu), ustępuje pierwszemu z listy — przez `select`, żeby niezapisany tekst
+  // znikającej strony został zapisany [recenzja pełna].
+  useEffect(() => {
+    if (rows.length === 0 || rows.some((row) => row.puuid === selected)) return;
+    select(rows[0].puuid);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows, selected]);
 
   const hasMore = !short && rows.length === limit;
   const emptyText = short
@@ -268,8 +270,14 @@ function PlayerPanel({
   const latestReport = useRef(report);
   latestReport.current = report;
   useEffect(() => {
-    latestReport.current([...fields].map(([gameId, text]) => ({ puuid, gameId, text })));
-  }, [fields, puuid]);
+    // Tylko naprawdę zmienione pola: otwarcie i zamknięcie notatki bez zmian nie zapisuje jej
+    // ponownie [recenzja pełna].
+    latestReport.current(
+      [...fields]
+        .filter(([gameId, text]) => text.trim() !== "" && text !== (notes.get(gameId)?.text ?? ""))
+        .map(([gameId, text]) => ({ puuid, gameId, text })),
+    );
+  }, [fields, notes, puuid]);
 
   const openField = (gameId: number, text: string) =>
     setFields((current) => new Map(current).set(gameId, text));

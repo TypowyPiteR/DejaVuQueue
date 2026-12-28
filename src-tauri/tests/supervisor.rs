@@ -2864,6 +2864,38 @@ async fn an_aram_pick_shows_the_team_from_the_champ_select_session() {
         })
         .await;
     assert!(!has_match(&harness.db.lock().unwrap(), synthetic).unwrap());
+    // Sygnał „znaleziono grę” tylko raz: wybór ARAM i jego prawdziwy mecz to jedna gra.
+    assert_eq!(harness.events.count("game-found"), 1);
+    harness.task.abort();
+}
+
+/// „Usuń wszystkie dane” w trakcie zbierania statystyk: zadanie w tle jest przerywane i nie
+/// dopisuje meczu z powrotem do pustej bazy [recenzja pełna].
+#[tokio::test]
+async fn deleting_all_data_stops_the_stats_task_and_leaves_the_database_empty() {
+    let mut routes = base_routes();
+    routes.push((FULL_MATCH_PATH.to_string(), full_match_for(NEW_GAME)));
+    let mock = MockLcu::start(routes).await;
+    let mut timing = timing();
+    timing.stats_delays = vec![Duration::from_millis(120); 10];
+    let harness = prepare_start(mock, true, timing, "Lobby", |_| {}).await;
+    reach_postgame(&harness).await;
+
+    harness.input.send(Input::SetupReset).unwrap();
+    harness
+        .events
+        .first("app-state", |state| state["view"] == json!("setup"))
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // Odczyt z żywego klienta może znów zapisać szkielet trwającej gry, ale pełny mecz ze
+    // statystykami z przerwanego zadania nie może wrócić [recenzja pełna].
+    assert!(
+        get_match(&harness.db.lock().unwrap(), NEW_GAME)
+            .unwrap()
+            .is_none_or(|record| !record.stats_fetched),
+        "zadanie statystyk dopisało pełny mecz po resecie danych"
+    );
     harness.task.abort();
 }
 

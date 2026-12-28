@@ -51,6 +51,10 @@ export function Settings({
   const [copying, setCopying] = useState(false);
   const [backupNote, setBackupNote] = useState<string | null>(null);
   const [available, setAvailable] = useState<string | null>(updateVersion);
+  // Sprawdzenie w tle może skończyć się, gdy ustawienia są już otwarte.
+  useEffect(() => {
+    setAvailable(updateVersion ?? null);
+  }, [updateVersion]);
   const [checked, setChecked] = useState(false);
   const [checking, setChecking] = useState(false);
   const [updating, setUpdating] = useState(false);
@@ -84,6 +88,7 @@ export function Settings({
     } catch (problem) {
       setError(message(problem));
       setUpdating(false);
+      setUpdateStatus(null);
     }
   };
 
@@ -151,6 +156,10 @@ export function Settings({
       setUpdating(false);
       setChecking(false);
       setUpdateStatus(null);
+      // Nieudana instalacja: znaleziona wersja zostaje w rdzeniu (można spróbować ponownie),
+      // ale „Sprawdź teraz” wraca na ekran [recenzja pełna].
+      setAvailable(null);
+      onUpdateAvailable?.(null);
     }).then(keep);
     return () => {
       disposed = true;
@@ -308,6 +317,7 @@ export function Settings({
                     name="settings-window-size"
                     value={key}
                     checked={settings?.windowSize === key}
+                    disabled={!settings}
                     onChange={() => void change({ windowSize: key })}
                   />
                   <span>{windowSizeLabel(t, key)}</span>

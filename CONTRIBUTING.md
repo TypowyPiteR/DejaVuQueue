@@ -30,7 +30,7 @@ translations, the licence and this documentation. Leave out everything else:
 
 - **Screenshots are made for you.** The README and every release page show the screens of the
   newest release: the release workflow starts the built program in the demo mode
-  (`scripts/release-shots.mjs`) and attaches four screenshots to the release, so there is nothing
+  (`scripts/release-shots.mjs`) and attaches six screenshots to the release, so there is nothing
   to update by hand. Look at your change in the demo mode (`npm run demo`) all the same, and say
   in the pull request what you looked at.
 - **Every text goes through the translation files**, `src/i18n/pl.json` and `src/i18n/en.json`, in

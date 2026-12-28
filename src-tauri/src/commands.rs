@@ -366,10 +366,16 @@ pub async fn install_update(
         .ok_or_else(|| AppError::core("core.error.checkUpdateFirst"))?;
     let source = source.inner().clone();
     tokio::spawn(async move {
-        let installed = install_checked(&app, &source, &update).await;
-        match installed {
+        match install_checked(&app, &source, &update).await {
             Ok(()) => restart(&app),
             Err(error) => {
+                // Nieudane pobranie/weryfikacja: znaleziona wersja wraca do slotu, żeby ponowne
+                // „Pobierz i zainstaluj” działało bez nowego sprawdzania [recenzja pełna].
+                if let Some(slot) = app.try_state::<PendingUpdate>()
+                    && let Ok(mut slot) = slot.lock()
+                {
+                    *slot = Some(update);
+                }
                 let _ = app.emit("update-failed", error.to_string());
             }
         }

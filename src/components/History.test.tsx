@@ -217,6 +217,21 @@ describe("History", () => {
     expect(within(detailPanel()).queryByText("KtośInny#123")).toBeNull();
   });
 
+  it("po wyszukaniu niezapisany tekst znikającej strony jest zapisywany", async () => {
+    searchPlayers.mockImplementation(async (query) => (query === "" ? rows : query === "mir" ? [rows[1]] : []));
+    playerPage.mockImplementation(async (puuid) => pageFor(puuid));
+    render(<History saveNote={saveNote} deleteNote={deleteNote} />);
+    await screen.findByRole("button", { name: /KtośInny#123/ });
+    await user.click(
+      within(await screen.findByTestId("match-9")).getByRole("button", { name: "Dodaj notatkę do tego meczu" }),
+    );
+    await user.type(within(field(9)).getByRole("textbox"), "szkic");
+
+    await user.type(screen.getByPlaceholderText("Szukaj gracza"), "mir");
+
+    await waitFor(() => expect(saveNote).toHaveBeenCalledWith("p1", 9, "szkic"));
+  });
+
   it("nieudany zapis notatki pokazuje komunikat i zostawia pole z tekstem", async () => {
     searchPlayers.mockResolvedValue(rows);
     playerPage.mockResolvedValue(pageFor("p1"));

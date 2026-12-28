@@ -802,6 +802,43 @@ impl<S: Source> Supervisor<S> {
             live.pending_session = false;
             live.slow_ticks = 0;
         }
+        if matches!(input, Input::SetupReset) {
+            // „Usuń wszystkie dane” [recenzja pełna]: zadania w tle nie mogą dopisać wierszy
+            // z powrotem, a pamięć połączenia nie może pokazać starego meczu ani lobby.
+            live.backfill_cancelled.store(true, Ordering::Relaxed);
+            if let Some(task) = live.backfill_task.take() {
+                task.abort();
+            }
+            live.backfill_running = false;
+            live.account_pending = false;
+            for task in live.stats_tasks.drain(..) {
+                task.handle.abort();
+            }
+            self.synthetic_game_id.store(0, Ordering::Relaxed);
+            live.skeletons.clear();
+            live.pending_session = false;
+            live.session_retries = 0;
+            live.slow_ticks = 0;
+            live.postgame_active_since = None;
+            live.postgame_editing = false;
+            self.clear_lobby(live);
+            live.lobby_names.clear();
+            live.lobby_queue_id = None;
+            live.lobby_game_mode = None;
+            live.lobby_retrying = false;
+            live.lobby_retries = LOBBY_RETRIES;
+            live.pending_lobby = false;
+            live.last_lobby_load = None;
+            live.names.clear();
+            live.name_misses.clear();
+            live.names_game = None;
+            // Zadanie mogło zdążyć dopisać wiersze między czyszczeniem w komendzie a przerwaniem.
+            let wiped = self.db.lock().and_then(|conn| crate::db::wipe(&conn));
+            if let Err(error) = wiped {
+                journal::log("data", format!("reset failed kind={}", error.kind()));
+            }
+            self.set_problem(live, None);
+        }
         if matches!(input, Input::BackfillDone) {
             live.backfill_running = false;
         }
@@ -1085,7 +1122,7 @@ impl<S: Source> Supervisor<S> {
     /// [`SESSION_RETRIES`] razy z rzędu, żeby pytania do klienta nigdy nie szły bez końca.
     fn retry_later(live: &mut Live<S>) {
         live.pending_session = live.session_retries < SESSION_RETRIES;
-        live.session_retries += 1;
+        live.session_retries = live.session_retries.saturating_add(1);
     }
 
     /// Czy baza ma już mecz `game_id` ze statystykami.
@@ -1505,6 +1542,12 @@ impl<S: Source> Supervisor<S> {
                 }
             }
         }
+        // Pytania o nazwy trwają do ok. 1,2 s: faza mogła się w tym czasie zmienić — wtedy
+        // odczyt jest przestarzały i nie może trafić do automatu ani zostawić szkieletu w pamięci
+        // [recenzja pełna].
+        if live.phase_epoch != epoch {
+            return;
+        }
 
         if let Some(record) = skeleton_from_session(&session, &account, &live.names) {
             if live.machine.current_game() == Some(record.game_id) {
@@ -1658,14 +1701,22 @@ impl<S: Source> Supervisor<S> {
             .and_then(|names| names.get(&lobby.game_config.queue_id))
             .cloned()
             .unwrap_or_default();
-        let queue_name = display_name(lobby.game_config.queue_id, &client_name);
-        match build_lobby(
-            &self.db,
-            &account.puuid,
-            &queue_name,
-            lobby.game_config.max_lobby_size,
-            &persons,
-        ) {
+        // Niepełny `gameConfig` nie może zgubić nazwy trybu ani rozmiaru lobby na ekranie:
+        // przy zerach zostaje to, co pokazywał poprzedni odczyt [recenzja pełna].
+        let queue_name = if lobby.game_config.queue_id != 0 {
+            display_name(lobby.game_config.queue_id, &client_name)
+        } else {
+            live.lobby
+                .as_ref()
+                .map(|view| view.queue_name.clone())
+                .unwrap_or_default()
+        };
+        let capacity = if lobby.game_config.max_lobby_size != 0 {
+            lobby.game_config.max_lobby_size
+        } else {
+            live.lobby.as_ref().map_or(0, |view| view.capacity)
+        };
+        match build_lobby(&self.db, &account.puuid, &queue_name, capacity, &persons) {
             Ok(view) => {
                 Self::reset_lobby_retries(live);
                 // Niezmieniony obraz (sprawdzanie co 30 s) nie zasila ani interfejsu, ani dziennika.

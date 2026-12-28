@@ -247,9 +247,16 @@ export default function App({ fixedWindow = false }: { fixedWindow?: boolean }) 
 
   const gameId = postgame?.gameId;
   // Zapamiętane zapisane teksty dotyczą jednego meczu: w następnym ten sam gracz może chcieć
-  // zapisać ten sam tekst jako nową notatkę.
+  // zapisać ten sam tekst jako nową notatkę. Notatki już zapisane na ekranie są znane od razu —
+  // otwarcie i zamknięcie pola bez zmian nie zapisuje ich ponownie [recenzja pełna].
   useEffect(() => {
     savedOnScreen.current.clear();
+    const game = latestPostgame.current;
+    if (gameId != null && game?.gameId === gameId) {
+      for (const player of game.players) {
+        if (player.note) savedOnScreen.current.set(player.puuid, player.note.text);
+      }
+    }
   }, [gameId]);
   const saveNote = useCallback(
     async (puuid: string, text: string): Promise<NoteRecord> => {
@@ -285,7 +292,13 @@ export default function App({ fixedWindow = false }: { fixedWindow?: boolean }) 
               key={postgame.gameId}
               view={postgame}
               saveNote={saveNote}
-              deleteNote={(puuid) => api.deleteNote(puuid, postgame.gameId)}
+              deleteNote={async (puuid) => {
+                const deleted = await api.deleteNote(puuid, postgame.gameId);
+                // Usunięta notatka nie jest już „zapisana na ekranie”: ten sam tekst wpisany
+                // ponownie ma zostać zapisany przy zmianie ekranu [recenzja pełna].
+                savedOnScreen.current.delete(puuid);
+                return deleted;
+              }}
               onDraftsChange={(current) => {
                 drafts.current = current;
               }}

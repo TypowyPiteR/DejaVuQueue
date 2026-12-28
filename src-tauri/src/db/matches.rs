@@ -23,6 +23,9 @@ pub fn upsert_skeleton(conn: &Connection, rec: &MatchRecord) -> AppResult<()> {
         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0)
         ON CONFLICT (game_id) DO UPDATE SET
             duration_s   = coalesce("match".duration_s, excluded.duration_s),
+            queue_id     = CASE WHEN excluded.queue_id = 0 THEN "match".queue_id ELSE excluded.queue_id END,
+            queue_name   = CASE WHEN excluded.queue_name = '' THEN "match".queue_name ELSE excluded.queue_name END,
+            map_id       = CASE WHEN excluded.map_id = 0 THEN "match".map_id ELSE excluded.map_id END,
             owner_win    = coalesce("match".owner_win, excluded.owner_win),
             game_version = coalesce("match".game_version, excluded.game_version),
             owner_team   = CASE WHEN "match".stats_fetched = 0 THEN excluded.owner_team ELSE "match".owner_team END
@@ -43,7 +46,9 @@ pub fn upsert_skeleton(conn: &Connection, rec: &MatchRecord) -> AppResult<()> {
     // Skład z tego odczytu jest bieżący: gracze, których już w nim nie ma, nie zostają
     // w szkieletcie (inaczej ponowny odczyt z innym składem sumuje stare i nowe karty).
     // Meczu ze statystykami nie ruszamy — tam skład ustala pełny mecz [recenzja 0.2.0..0.2.3].
-    if !rec.players.is_empty() {
+    // Odczyt z samym właścicielem to fallback niepełnej sesji (puste drużyny) — nic nie kasuje
+    // [recenzja pełna].
+    if rec.players.len() > 1 {
         let marks = vec!["?"; rec.players.len()].join(", ");
         let sql = format!(
             r#"DELETE FROM match_player
@@ -279,7 +284,11 @@ fn write_match_player(tx: &Transaction, game_id: i64, player: &MatchPlayerRecord
         ON CONFLICT (game_id, puuid) DO UPDATE SET
             team      = excluded.team,
             is_owner  = excluded.is_owner,
-            champion_id = CASE WHEN match_player.kills IS NULL THEN excluded.champion_id ELSE match_player.champion_id END,
+            champion_id = CASE
+                WHEN match_player.kills IS NOT NULL THEN match_player.champion_id
+                WHEN excluded.champion_id = 0 THEN match_player.champion_id
+                ELSE excluded.champion_id
+            END,
             kills     = coalesce(match_player.kills, excluded.kills),
             deaths    = coalesce(match_player.deaths, excluded.deaths),
             assists   = coalesce(match_player.assists, excluded.assists),
@@ -457,6 +466,66 @@ mod tests {
         let saved = get_match(&conn, 1).unwrap().expect("szkielet");
         assert_eq!(saved.players.len(), 10);
         assert!(saved.players.iter().all(|player| player.champion_id == 99));
+    }
+
+    #[test]
+    fn skeleton_refresh_trims_players_missing_from_the_new_roster() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        upsert_skeleton(&conn, &record(1, 1000, None, &five_vs_five_skeleton())).unwrap();
+
+        let trimmed: Vec<_> = five_vs_five_skeleton()
+            .into_iter()
+            .filter(|(puuid, ..)| *puuid != "p1")
+            .collect();
+        upsert_skeleton(&conn, &record(1, 1000, None, &trimmed)).unwrap();
+
+        let saved = get_match(&conn, 1).unwrap().expect("szkielet");
+        assert_eq!(saved.players.len(), 9);
+        assert!(saved.players.iter().all(|player| player.puuid != "p1"));
+    }
+
+    #[test]
+    fn skeleton_with_only_the_owner_keeps_the_roster_and_champions() {
+        // Odczyt z samym właścicielem to fallback niepełnej sesji (puste drużyny): nie kasuje
+        // graczy ani nie zeruje znanych postaci [recenzja pełna].
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        let with_champions: Vec<_> = five_vs_five()
+            .into_iter()
+            .map(|(puuid, team, is_owner, champion, _)| (puuid, team, is_owner, champion, None))
+            .collect();
+        upsert_skeleton(&conn, &record(1, 1000, None, &with_champions)).unwrap();
+
+        let owner_only = [(OWNER, 100, true, 0, None)];
+        upsert_skeleton(&conn, &record(1, 1000, None, &owner_only)).unwrap();
+
+        let saved = get_match(&conn, 1).unwrap().expect("szkielet");
+        assert_eq!(saved.players.len(), 10);
+        let owner = saved.players.iter().find(|player| player.is_owner).unwrap();
+        assert_eq!(owner.champion_id, 1);
+    }
+
+    #[test]
+    fn skeleton_upsert_fills_queue_fields_from_a_later_read() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        let mut first = record(1, 1000, None, &five_vs_five_skeleton());
+        first.queue_id = 0;
+        first.queue_name = String::new();
+        first.map_id = 0;
+        upsert_skeleton(&conn, &first).unwrap();
+        let mut later = record(1, 1000, None, &five_vs_five_skeleton());
+        later.queue_id = 2400;
+        later.queue_name = "Chaos".into();
+        later.map_id = 12;
+        upsert_skeleton(&conn, &later).unwrap();
+
+        let saved = get_match(&conn, 1).unwrap().expect("szkielet");
+        assert_eq!(
+            (saved.queue_id, saved.queue_name.as_str(), saved.map_id),
+            (2400, "Chaos", 12)
+        );
     }
 
     #[test]

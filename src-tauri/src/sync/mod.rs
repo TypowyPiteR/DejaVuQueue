@@ -259,7 +259,14 @@ async fn import_pages<S: Source>(
         if known_page || requested >= limit {
             break;
         }
-        beg = page.index_end.unwrap_or(beg + page.games.len() as u32 - 1) + 1;
+        let last = page.index_end.unwrap_or_else(|| {
+            beg.saturating_add(page.games.len() as u32)
+                .saturating_sub(1)
+        });
+        if last == u32::MAX {
+            break;
+        }
+        beg = last + 1;
         tokio::time::sleep(pause).await;
     }
     Ok(report)

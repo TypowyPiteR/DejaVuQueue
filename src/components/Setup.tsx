@@ -39,9 +39,19 @@ export function Setup({
     };
   }, []);
 
+  const [choosing, setChoosing] = useState(false);
   const choose = async () => {
-    const chosen = await api.chooseDataDir();
-    if (chosen) setDir(chosen);
+    if (choosing) return;
+    setError(null);
+    setChoosing(true);
+    try {
+      const chosen = await api.chooseDataDir();
+      if (chosen) setDir(chosen);
+    } catch (problem) {
+      setError(message(problem));
+    } finally {
+      setChoosing(false);
+    }
   };
 
   const save = async () => {
@@ -66,7 +76,7 @@ export function Setup({
           <h2>{t("setup.dataFolder")}</h2>
           <div className="dir">
             <code dir="ltr">{dir ?? "…"}</code>
-            <button type="button" className="btn" onClick={() => void choose()}>
+            <button type="button" className="btn" disabled={busy || choosing} onClick={() => void choose()}>
               {t("setup.chooseFolder")}
             </button>
           </div>

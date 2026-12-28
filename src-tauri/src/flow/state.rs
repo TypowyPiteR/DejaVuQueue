@@ -3,7 +3,7 @@
 
 use super::lobby::is_lobby_phase;
 use crate::lcu::raw::GameflowSession;
-use crate::matches::{Outside, is_recorded_game, outside_of};
+use crate::matches::{Outside, is_arena, is_recorded_game, outside_of};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,12 +22,13 @@ const IN_GAME_PHASES: [&str; 5] = [
 pub const ROSTER_RELOAD_CAP: u8 = 30;
 
 /// Czy obie drużyny mają już któregoś gracza — po końcu wyboru postaci klient bywa ujawnia
-/// przeciwników z opóźnieniem.
+/// przeciwników z opóźnieniem. W Arenie wszyscy są na pierwszej liście, druga jest pusta
+/// z założenia — bez wyjątku każdy mecz Areny przeładowywałby sesję 30 razy [recenzja pełna].
 fn roster_known(session: &GameflowSession) -> bool {
     let game = &session.game_data;
     let someone =
         |team: &[crate::lcu::raw::TeamPlayer]| team.iter().any(|player| !player.puuid.is_empty());
-    someone(&game.team_one) && someone(&game.team_two)
+    someone(&game.team_one) && (is_arena(session) || someone(&game.team_two))
 }
 
 /// Czy w tej fazie sesja opisuje mecz, który naprawdę trwa lub się odbył.
@@ -279,8 +280,16 @@ impl Machine {
             // „Usuń wszystkie dane”: aplikacja wraca do ekranu pierwszego uruchomienia.
             Input::SetupReset => {
                 self.view = View::Setup;
-                // Baza jest pusta: żaden mecz nie jest już bieżący.
+                // Baza jest pusta i nowy początek: żaden mecz nie jest bieżący ani zapamiętany —
+                // inaczej gra trwająca w chwili resetu nigdy nie wróciłaby na karty [recenzja].
                 self.current_game = None;
+                self.last_game = None;
+                self.game_started = false;
+                self.roster_reloads = 0;
+                self.stats_running = None;
+                self.stats_done = false;
+                self.outside = None;
+                self.announced = None;
                 vec![Effect::EmitState]
             }
         }
@@ -296,8 +305,18 @@ impl Machine {
 
     fn on_phase(&mut self, phase: String) -> Vec<Effect> {
         match phase.as_str() {
-            // Powtórka i oglądanie nie zmieniają ekranu i niczego nie zapisują.
-            "Replay" | "Watching" => Vec::new(),
+            // Powtórka i oglądanie nie zmieniają ekranu i niczego nie zapisują, ale faza jest
+            // zapamiętana: bez tego automat trzymałby poprzednią (np. InProgress/EndOfGame) i w
+            // tle czytał sesję w kółko, a licznik prób rósłby bez końca [recenzja pełna].
+            "Replay" | "Watching" => {
+                let changed = self.phase.as_deref() != Some(phase.as_str());
+                self.phase = Some(phase);
+                if changed {
+                    vec![Effect::EmitState]
+                } else {
+                    Vec::new()
+                }
+            }
 
             "ChampSelect" => {
                 let changed = self.phase.as_deref() != Some(phase.as_str());
@@ -470,6 +489,9 @@ impl Machine {
             return effects;
         }
 
+        // Prawdziwy mecz zastępujący syntetyczny wybór ARAM to wciąż ten sam mecz dla gracza:
+        // sygnał „znaleziono grę” poszedł już przy wyborze, drugi raz wybudziłby okno [recenzja].
+        let replaced_synthetic = self.current_game.is_some_and(|id| id < 0);
         self.last_game = Some(game_id);
         self.current_game = Some(game_id);
         self.roster_reloads = 0;
@@ -502,7 +524,8 @@ impl Machine {
         // skończyła, nie ma czego sygnalizować. Sesja „ChampSelect” to natomiast zawsze nowa
         // gra, która wyprzedziła zmianę fazy — sygnał jak zwykle.
         let lagging_end = !caught_up && session.phase != "ChampSelect";
-        let signal_new_game = self.announced != Some(game_id) && !lagging_end;
+        let signal_new_game =
+            self.announced != Some(game_id) && !lagging_end && !replaced_synthetic;
         self.announced = Some(game_id);
         let staying_in_history =
             self.view == View::History && !self.wake_on_game.load(Ordering::Relaxed);
@@ -1153,6 +1176,22 @@ mod tests {
     }
 
     #[test]
+    fn a_synthetic_pick_signals_the_real_game_only_once() {
+        // Sygnał „znaleziono grę” idzie przy wyborze ARAM; prawdziwy mecz, który go zastępuje,
+        // nie wybudza okna drugi raz [recenzja pełna].
+        let mut machine = Machine::new(true);
+        machine.step(Input::Phase("ChampSelect".into()));
+        let pick = machine.step(session("ChampSelect", -42));
+        assert!(pick.contains(&Effect::GameFound), "{pick:?}");
+
+        machine.step(Input::Phase("GameStart".into()));
+        let started = machine.step(session("GameStart", 7));
+
+        assert!(!started.contains(&Effect::GameFound), "{started:?}");
+        assert_eq!(machine.current_game(), Some(7));
+    }
+
+    #[test]
     fn a_synthetic_aram_pick_never_reaches_postgame() {
         // Recenzja 0.2.0..0.2.3: ujemny identyfikator to wybór, nie mecz — faza końca bez
         // prawdziwej sesji usuwa szkielet, zamiast pokazać „Koniec gry” i pytać o stats(-id).
@@ -1260,7 +1299,17 @@ mod tests {
     fn replay_and_watching_phases_change_nothing() {
         let mut machine = in_game();
 
-        assert!(machine.step(Input::Phase("Replay".into())).is_empty());
+        // Faza jest zapamiętana (żeby tło nie czytało sesji w kółko), ekran i mecz bez zmian.
+        assert_eq!(
+            machine.step(Input::Phase("Replay".into())),
+            [Effect::EmitState]
+        );
+        assert_eq!(machine.phase(), Some("Replay"));
+        assert_eq!(
+            machine.step(Input::Phase("Watching".into())),
+            [Effect::EmitState]
+        );
+        assert_eq!(machine.phase(), Some("Watching"));
         assert!(machine.step(Input::Phase("Watching".into())).is_empty());
 
         assert_eq!(machine.view(), View::Now);
@@ -1657,6 +1706,22 @@ mod tests {
 
         assert_eq!(effects, vec![Effect::EmitState]);
         assert_eq!(machine.view(), View::Setup);
+    }
+
+    #[test]
+    fn setup_reset_forgets_the_current_game_everywhere() {
+        // Po „Usuń wszystkie dane” ta sama gra jest nowym meczem: karty wracają, szkielet zapisuje
+        // się od nowa (wcześniej `last_game` blokował ją na zawsze) [recenzja pełna].
+        let mut machine = in_game();
+        machine.step(Input::SetupReset);
+        assert_eq!(machine.last_game(), None);
+        assert_eq!(machine.current_game(), None);
+
+        machine.step(Input::SetupCompleted);
+        let effects = machine.step(session("InProgress", 1));
+
+        assert!(effects.contains(&Effect::SaveSkeleton(1)), "{effects:?}");
+        assert!(effects.contains(&Effect::GameFound), "{effects:?}");
     }
 
     #[test]
