@@ -747,6 +747,14 @@ impl<S: Source> Supervisor<S> {
 
     /// Podaje wejście automatu i wykonuje jego efekty po kolei.
     async fn apply(&self, live: &mut Live<S>, input: Input) {
+        // Spóźnione komunikaty zadań sprzed „Usuń wszystkie dane” nie mogą ustawić błędu ani
+        // wznowić uzupełniania braków na ekranie pierwszego uruchomienia [recenzja].
+        if matches!(input, Input::StatsFailed(_) | Input::Problem(_))
+            && live.machine.view() == View::Setup
+            && live.machine.current_game().is_none()
+        {
+            return;
+        }
         // Zgłoszenie z zadania w tle: błąd działania trafia tylko do stanu, nie do automatu.
         if let Input::Problem(text) = &input {
             self.set_problem(live, Some(Problem::failure(text.clone())));
@@ -808,17 +816,27 @@ impl<S: Source> Supervisor<S> {
             live.backfill_cancelled.store(true, Ordering::Relaxed);
             if let Some(task) = live.backfill_task.take() {
                 task.abort();
+                // Czekamy na koniec zadania: dopiero potem wipe gwarantuje pustą bazę.
+                let _ = task.await;
             }
             live.backfill_running = false;
             live.account_pending = false;
             for task in live.stats_tasks.drain(..) {
                 task.handle.abort();
+                let _ = task.handle.await;
             }
             self.synthetic_game_id.store(0, Ordering::Relaxed);
             live.skeletons.clear();
             live.pending_session = false;
             live.session_retries = 0;
             live.slow_ticks = 0;
+            live.lobby_ticks = 0;
+            live.last_session_load = None;
+            // Nowy epok: odczyt sesji sprzed resetu (w locie) jest przestarzały i nie wróci na
+            // karty; faza końca uznana za odczytaną, więc tło nie czyta starej sesji ponownie
+            // [recenzja przedwydaniowa].
+            live.phase_epoch += 1;
+            live.session_epoch = Some(live.phase_epoch);
             live.postgame_active_since = None;
             live.postgame_editing = false;
             self.clear_lobby(live);

@@ -41,6 +41,12 @@ function inProgressGameId(state: AppState | null): number | null {
     : null;
 }
 
+/** Tożsamość problemu z rdzenia: nowy Problem odblokowuje „Restartuj”, stary przy pierwszym
+ *  zdarzeniu stanu — nie [recenzja przedwydaniowa]. */
+function problemKey(problem: AppState["problem"]): string | null {
+  return problem ? `${problem.kind}:${problem.text}` : null;
+}
+
 export default function App({
   fixedWindow = false,
   fixedWindowKnown = true,
@@ -121,12 +127,16 @@ export default function App({
       })
       .then(keep);
     // Sprawdzanie w tle znalazło nową wersję: zębatka dostaje znacznik.
-    api.onUpdateAvailable(setUpdateVersion).then(keep);
+    api
+      .onUpdateAvailable((version) => {
+        setUpdateVersion(version);
+        setUpdateFailed(null);
+      })
+      .then(keep);
     api.onUpdateProgress(setUpdateProgress).then(keep);
     api.onUpdateFailed((text) => {
       setUpdateFailed(text);
       setUpdateProgress(null);
-      setUpdateVersion(null);
     }).then(keep);
     api.getPendingUpdate().then((version) => setUpdateVersion((current) => current ?? version));
     // Stan sprzed subskrypcji — zdarzenia mogły przyjść przed uruchomieniem interfejsu. Widok
@@ -233,11 +243,15 @@ export default function App({
           }
         }),
       );
+      // Nowa mapa: `drafts.current` bywa referencją stanu Postgame — mutowanie jej w miejscu
+      // opróżniało otwarte pole po odświeżeniu widoku [recenzja przedwydaniowa].
+      const nextDrafts = new Map(drafts.current);
       for (const note of results) {
         // Zapisany tekst znika ze szkiców, chyba że użytkownik zdążył go zmienić w trakcie;
         // nieudany zapis zostaje w szkicach do następnej próby [recenzja pełna].
-        if (note && drafts.current.get(note.puuid) === note.text) drafts.current.delete(note.puuid);
+        if (note && nextDrafts.get(note.puuid) === note.text) nextDrafts.delete(note.puuid);
       }
+      drafts.current = nextDrafts;
       if (dirty.length > 0) {
         const fresh = await api.getPostgame().catch(() => null);
         if (fresh) show(fresh);
@@ -286,9 +300,11 @@ export default function App({
   // kończy (w budowaniu deweloperskim interfejs przeładowuje się od nowa); gdy polecenie się nie
   // udało, przycisk znów działa.
   const restarting = useRef(false);
+  const restartProblem = useRef<string | null>(null);
   const restart = async () => {
     if (restarting.current) return;
     restarting.current = true;
+    restartProblem.current = problemKey(appState?.problem ?? null);
     try {
       // Nieudany zapis szkicu nie może zniknąć razem z restartem — przycisk wraca, tekst zostaje.
       if (!(await flushDrafts(() => {}))) {
@@ -306,9 +322,12 @@ export default function App({
     }
   };
 
-  // Nieudany restart (rdzeń nie wystartował nowego procesu) odblokowuje „Restartuj”.
+  // Nieudany restart (rdzeń nie wystartował nowego procesu) odblokowuje „Restartuj” — ale tylko
+  // nowy Problem, nie stary sprzed kliknięcia ani powtórzone zdarzenie stanu.
   useEffect(() => {
-    if (restarting.current && appState?.problem) restarting.current = false;
+    if (restarting.current && problemKey(appState?.problem ?? null) !== restartProblem.current) {
+      restarting.current = false;
+    }
   }, [appState]);
 
   const gameId = postgame?.gameId;
@@ -317,6 +336,7 @@ export default function App({
   // otwarcie i zamknięcie pola bez zmian nie zapisuje ich ponownie [recenzja pełna].
   useEffect(() => {
     savedOnScreen.current.clear();
+    drafts.current = new Map();
     const game = latestPostgame.current;
     if (gameId != null && game?.gameId === gameId) {
       for (const player of game.players) {
@@ -368,6 +388,7 @@ export default function App({
               onDraftsChange={(current) => {
                 drafts.current = current;
               }}
+              initialDrafts={drafts.current}
               onActivity={postgameActivity}
               // Stan „pole otwarte” nie przechodzi przez dławienie: nie wolno go zgubić.
               onEditingChange={(open) => void api.postgameEditing(open)}

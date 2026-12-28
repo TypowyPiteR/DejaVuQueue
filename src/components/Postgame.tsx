@@ -24,12 +24,15 @@ export function Postgame({
   onDraftsChange,
   onActivity,
   onEditingChange,
+  initialDrafts,
 }: {
   view: PostgameView;
   saveNote: (puuid: string, text: string) => Promise<NoteRecord>;
   deleteNote: (puuid: string) => Promise<boolean>;
   /** Zgłasza bieżące teksty w polach — nadrzędny widok zapisuje je, zanim ekran zniknie [D20]. */
   onDraftsChange?: (drafts: Drafts) => void;
+  /** Szkice, które zostały w App (np. nieudany zapis przed powrotem z Ustawień). */
+  initialDrafts?: ReadonlyMap<string, string>;
   /** Akcja przy polu notatki (otwarcie, wpis, zamknięcie) — rdzeń od nowa liczy czas bezczynności
    *  tego ekranu [zgłoszenie 9, pkt 8]. */
   onActivity?: () => void;
@@ -43,7 +46,7 @@ export function Postgame({
   const [notes, setNotes] = useState<Map<string, NoteRecord>>(
     () => new Map(players.filter((player) => player.note).map((player) => [player.puuid, player.note as NoteRecord])),
   );
-  const [drafts, setDrafts] = useState<Drafts>(new Map());
+  const [drafts, setDrafts] = useState<Drafts>(() => new Map(initialDrafts));
   // Pola w trybie edycji istniejącej notatki (złote).
   const [editing, setEditing] = useState<ReadonlySet<string>>(new Set());
   const inputs = useRef(new Map<string, HTMLInputElement>());

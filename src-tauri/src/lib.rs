@@ -264,6 +264,7 @@ pub fn run() {
                 // Ustawienie pokazywania okna po wykryciu gry: wspólne dla ustawień i automatu stanów.
                 let wake = Arc::new(AtomicBool::new(cfg.wake_on_game));
                 app.manage(commands::WakeOnGame(wake.clone()));
+                app.manage(commands::ImportState::default());
                 let db = Arc::new(db::open(&data_dir)?);
                 let latest = Arc::new(Latest::default());
                 app.manage(latest.clone());

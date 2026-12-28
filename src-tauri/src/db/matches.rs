@@ -46,9 +46,15 @@ pub fn upsert_skeleton(conn: &Connection, rec: &MatchRecord) -> AppResult<()> {
     // Skład z tego odczytu jest bieżący: gracze, których już w nim nie ma, nie zostają
     // w szkieletcie (inaczej ponowny odczyt z innym składem sumuje stare i nowe karty).
     // Meczu ze statystykami nie ruszamy — tam skład ustala pełny mecz [recenzja 0.2.0..0.2.3].
-    // Odczyt z samym właścicielem to fallback niepełnej sesji (puste drużyny) — nic nie kasuje
-    // [recenzja pełna].
-    if rec.players.len() > 1 {
+    // Odczyt z samym właścicielem to fallback niepełnej sesji (puste drużyny), a odczyt z jedną
+    // drużyną bywa sesją, w której klient jeszcze nie ujawnił przeciwników — nic nie kasuje
+    // [recenzja pełna, przedwydaniowa].
+    let complete = rec.players.len() > 1
+        && rec
+            .players
+            .iter()
+            .any(|player| player.team != rec.players[0].team);
+    if complete {
         let marks = vec!["?"; rec.players.len()].join(", ");
         let sql = format!(
             r#"DELETE FROM match_player
@@ -504,6 +510,31 @@ mod tests {
         assert_eq!(saved.players.len(), 10);
         let owner = saved.players.iter().find(|player| player.is_owner).unwrap();
         assert_eq!(owner.champion_id, 1);
+    }
+
+    #[test]
+    fn skeleton_with_one_team_does_not_trim_the_hidden_enemies() {
+        // Sesja w fazie ładowania bywa bez listy przeciwników: nie może wyczyścić ich z szkieletu.
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        upsert_skeleton(&conn, &record(1, 1000, None, &five_vs_five_skeleton())).unwrap();
+
+        let allies: Vec<_> = five_vs_five_skeleton()
+            .into_iter()
+            .filter(|(_, team, ..)| *team == 100)
+            .collect();
+        upsert_skeleton(&conn, &record(1, 1000, None, &allies)).unwrap();
+
+        let saved = get_match(&conn, 1).unwrap().expect("szkielet");
+        assert_eq!(saved.players.len(), 10);
+        assert_eq!(
+            saved
+                .players
+                .iter()
+                .filter(|player| player.team == 200)
+                .count(),
+            5
+        );
     }
 
     #[test]

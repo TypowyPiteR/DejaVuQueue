@@ -2888,13 +2888,13 @@ async fn deleting_all_data_stops_the_stats_task_and_leaves_the_database_empty() 
         .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
 
-    // Odczyt z żywego klienta może znów zapisać szkielet trwającej gry, ale pełny mecz ze
-    // statystykami z przerwanego zadania nie może wrócić [recenzja pełna].
+    // Po resecie baza zostaje pusta: ani pełny mecz z przerwanego zadania, ani szkielet starej
+    // sesji nie wracają [recenzja przedwydaniowa].
     assert!(
         get_match(&harness.db.lock().unwrap(), NEW_GAME)
             .unwrap()
-            .is_none_or(|record| !record.stats_fetched),
-        "zadanie statystyk dopisało pełny mecz po resecie danych"
+            .is_none(),
+        "dane wróciły do bazy po resecie"
     );
     harness.task.abort();
 }

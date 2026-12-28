@@ -46,6 +46,22 @@ pub struct Latest {
 /// Kanał do automatu stanów — tędy przyciski interfejsu podają mu wejścia.
 pub struct ToMachine(pub UnboundedSender<Input>);
 
+/// Import historii z pierwszego uruchomienia [D14]: uchwyt zadania w tle — „Usuń wszystkie dane”
+/// przerywa je i czeka na koniec, żeby nie dopisało meczów po czyszczeniu [recenzja].
+#[derive(Default)]
+pub struct ImportState {
+    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+/// Zatrzymuje import i czeka, aż zadanie naprawdę się skończy.
+async fn stop_import(state: &ImportState) {
+    let task = state.task.lock().ok().and_then(|mut slot| slot.take());
+    if let Some(task) = task {
+        task.abort();
+        let _ = task.await;
+    }
+}
+
 /// Czy przy znalezieniu gry okno ma się pokazać i dostać fokus (ustawienie „Pokaż okno aplikacji
 /// po wykryciu gry”); wspólne dla polecenia ustawień i automatu, bo zmienia się w trakcie.
 pub struct WakeOnGame(pub Arc<AtomicBool>);
@@ -210,6 +226,7 @@ pub fn open_data_dir(app: AppHandle) -> AppResult<()> {
 pub async fn complete_setup(
     db: State<'_, Arc<Db>>,
     to_machine: State<'_, ToMachine>,
+    import: State<'_, ImportState>,
     data_dir: Option<String>,
 ) -> AppResult<()> {
     if let Some(dir) = data_dir.filter(|dir| !dir.is_empty()) {
@@ -226,18 +243,21 @@ pub async fn complete_setup(
     cfg.save(&dir)?;
     let _ = to_machine.0.send(Input::SetupCompleted);
     if !crate::demo::enabled() {
-        start_import(&db);
+        start_import(&db, &import);
     }
     Ok(())
 }
 
 /// „Usuń wszystkie dane”: czyści bazę, ikony i ustawienia; aplikacja wraca do pierwszego uruchomienia.
 #[tauri::command]
-pub fn delete_all_data(
+pub async fn delete_all_data(
     app: AppHandle,
     db: State<'_, Arc<Db>>,
     to_machine: State<'_, ToMachine>,
+    import: State<'_, ImportState>,
 ) -> AppResult<()> {
+    // Import pierwszego uruchomienia nie może dopisać meczów po czyszczeniu.
+    stop_import(&import).await;
     let dir = config::active_data_dir()?;
     {
         let conn = db.lock()?;
@@ -658,9 +678,12 @@ fn relocate_in(
 
 /// Import najnowszych meczów przy pierwszym uruchomieniu, w tle. Błąd trafia tylko do wyjścia
 /// błędów: historię dopełnia uzupełnianie braków przy pierwszym połączeniu z klientem.
-fn start_import(db: &Arc<Db>) {
+fn start_import(db: &Arc<Db>, state: &ImportState) {
+    if let Some(previous) = state.task.lock().ok().and_then(|mut slot| slot.take()) {
+        previous.abort();
+    }
     let db = db.clone();
-    tokio::spawn(async move {
+    let handle = tokio::spawn(async move {
         let Some(creds) = tokio::task::spawn_blocking(find_client)
             .await
             .ok()
@@ -694,6 +717,9 @@ fn start_import(db: &Arc<Db>) {
             }
         }
     });
+    if let Ok(mut slot) = state.task.lock() {
+        *slot = Some(handle);
+    }
 }
 
 #[tauri::command]
@@ -1109,5 +1135,31 @@ mod settings_tests {
         assert_eq!(parse_window_size("2688x1680").unwrap(), Some(SIZES[2]));
         let error = parse_window_size("1920x1080").unwrap_err();
         assert_eq!(error.to_string(), "nieznany rozmiar okna: 1920x1080");
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[tokio::test]
+    async fn stop_import_aborts_and_waits_for_the_task() {
+        let state = ImportState::default();
+        let wrote = Arc::new(AtomicBool::new(false));
+        let flag = wrote.clone();
+        let handle = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            flag.store(true, Ordering::Relaxed);
+        });
+        *state.task.lock().unwrap() = Some(handle);
+
+        stop_import(&state).await;
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+
+        assert!(
+            !wrote.load(Ordering::Relaxed),
+            "zadanie importu dobiegło po zatrzymaniu"
+        );
     }
 }

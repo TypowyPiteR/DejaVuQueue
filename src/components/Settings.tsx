@@ -163,10 +163,8 @@ export function Settings({
     setUpdating(false);
     setChecking(false);
     setUpdateStatus(null);
-    // Nieudana instalacja: znaleziona wersja zostaje w rdzeniu (można spróbować ponownie),
-    // ale „Sprawdź teraz” wraca na ekran [recenzja pełna].
-    setAvailable(null);
-    onUpdateAvailable?.(null);
+    // Znaleziona wersja zostaje: rdzeń oddał ją do ponowienia, więc „Pobierz i zainstaluj”
+    // działa od razu [recenzja przedwydaniowa].
     onUpdateFailureSeen?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [updateFailed]);
