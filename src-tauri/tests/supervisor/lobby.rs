@@ -311,17 +311,22 @@ async fn the_lobby_is_read_slowly_without_a_socket() {
     harness.task.abort();
 }
 
-/// Po „Koniec gry” ekran wraca do lobby, które klient ma w tym czasie (faza `Lobby` nie kończy
-/// „Koniec gry” — to robi dopiero czas bezczynności).
+/// Po „Koniec gry” powrót klienta do lobby kończy ten ekran od razu [zgłoszenie 22]: „Teraz”
+/// pokazuje lobby, które klient ma w tej fazie — bez czekania na czas bezczynności.
 #[tokio::test]
 async fn the_postgame_screen_leaves_to_the_lobby_that_exists_then() {
     let routes = vec![(LOBBY_PATH.to_string(), lobby_body(&[1006]))];
-    let harness = postgame_with(Duration::from_millis(600), Vec::new(), routes).await;
+    // Czas bezczynności praktycznie nie upływa: wyjście z „Koniec gry” może dać tylko faza Lobby.
+    let harness = postgame_with(Duration::from_secs(3600), Vec::new(), routes).await;
     let left = |state: &Value| {
         state["view"] == "now" && state["gameId"].is_null() && state["phase"] == "Lobby"
     };
     // Stan sprzed gry też był „Teraz” w fazie `Lobby`: liczy się tylko to, co przyjdzie później.
     let before = harness.events.matching("app-state", &left).len();
+    let lobbies = harness
+        .events
+        .matching("lobby", &|view: &Value| !view.is_null())
+        .len();
     assert!(
         !harness
             .events
@@ -331,17 +336,16 @@ async fn the_postgame_screen_leaves_to_the_lobby_that_exists_then() {
     );
 
     harness.mock.set_phase("Lobby").await;
-    harness.events.first("lobby", |view| !view.is_null()).await;
-    // Wejście do lobby nie kończy „Koniec gry”: przez czas krótszy niż zegar ekran zostaje.
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert_eq!(
-        harness.events.matching("app-state", &left).len(),
-        before,
-        "wejście do lobby zakończyło „Koniec gry”"
-    );
-
-    // Po czasie bezczynności ekran wraca do „Teraz” z lobby, które klient ma w tej fazie.
     harness.events.wait("app-state", before, &left).await;
+    let lobby = harness
+        .events
+        .wait("lobby", lobbies, |view| {
+            view["members"]
+                .as_array()
+                .is_some_and(|members| members.len() == 2)
+        })
+        .await;
+    assert_eq!(lobby["members"][0]["isMe"], json!(true));
     harness.task.abort();
 }
 

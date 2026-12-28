@@ -1,6 +1,7 @@
 //! Automat stanów gry: czysta logika przejść między ekranami, bez wejścia/wyjścia.
 //! Supervisor (zadanie 9) podaje wejścia i wykonuje efekty.
 
+use super::lobby::is_lobby_phase;
 use crate::lcu::raw::GameflowSession;
 use crate::matches::{Outside, is_recorded_game, outside_of};
 use serde::{Deserialize, Serialize};
@@ -331,7 +332,7 @@ impl Machine {
 
             // Lobby, Matchmaking, ReadyCheck, None — spoczynek [D19].
             _ => {
-                let queued = matches!(phase.as_str(), "Matchmaking" | "ReadyCheck");
+                let lobby_or_queue = is_lobby_phase(&phase);
                 let changed = self.phase.as_deref() != Some(phase.as_str());
                 self.phase = Some(phase);
                 // Gra poza zakresem się skończyła: jej napis znika ze stanu.
@@ -349,10 +350,11 @@ impl Machine {
                     self.game_started = false;
                     return vec![Effect::ForgetGame(dodged), Effect::EmitState];
                 }
-                // Wejście do kolejki kończy ekran „Koniec gry” [zgłoszenie 9, pkt 9]: użytkownik gra
-                // dalej, a zakończony mecz przestaje być bieżący — nie może pokazać się na „Teraz”
-                // jak trwający. Zapytania o jego statystyki biegną dalej w tle.
-                if queued {
+                // Wejście do lobby albo kolejki kończy ekran „Koniec gry” [zgłoszenie 9, pkt 9;
+                // zgłoszenie 22]: użytkownik gra dalej, a zakończony mecz przestaje być bieżący —
+                // nie może pokazać się na „Teraz” jak trwający. Zapytania o jego statystyki biegną
+                // dalej w tle.
+                if lobby_or_queue {
                     let left = self.leave_postgame();
                     if !left.is_empty() {
                         return left;
@@ -1081,10 +1083,10 @@ mod tests {
     }
 
     #[test]
-    fn postgame_stays_until_next_game_or_history() {
+    fn postgame_stays_in_end_of_game_until_history() {
         let mut machine = finished_game();
 
-        assert!(show_views(&machine.step(Input::Phase("Lobby".into()))).is_empty());
+        assert!(machine.step(Input::Phase("EndOfGame".into())).is_empty());
         assert_eq!(machine.view(), View::Postgame);
         assert_eq!(
             machine.step(Input::OpenHistory),
@@ -1118,10 +1120,16 @@ mod tests {
     }
 
     #[test]
-    fn entering_the_queue_ends_the_postgame_screen() {
-        // Zgłoszenie 9, pkt 9: użytkownik wszedł do kolejki — „Koniec gry” znika, a zakończony
-        // mecz przestaje być bieżący (nie może pokazać się na „Teraz” jak trwający).
-        for phase in ["Matchmaking", "ReadyCheck"] {
+    fn entering_the_lobby_or_queue_ends_the_postgame_screen() {
+        // Zgłoszenie 9, pkt 9; zgłoszenie 22: użytkownik wrócił do lobby albo wszedł do kolejki —
+        // „Koniec gry” znika od razu, a zakończony mecz przestaje być bieżący (nie może pokazać
+        // się na „Teraz” jak trwający).
+        for phase in [
+            "Lobby",
+            "Matchmaking",
+            "ReadyCheck",
+            "CheckedIntoTournament",
+        ] {
             let mut machine = finished_game();
 
             assert_eq!(

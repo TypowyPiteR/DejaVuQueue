@@ -1423,9 +1423,9 @@ pub async fn play(
         }
         demo.publish_full_match(&plan);
 
-        // „Koniec gry” zostaje do wejścia użytkownika do kolejki [D20, zgłoszenie 9, pkt 9]: wtedy
-        // znika. Po meczu klient najpierw wraca do lobby z drugą osobą (ekran „Koniec gry” zostaje,
-        // bo lobby go nie kończy), a potem szuka gry.
+        // „Koniec gry” zostaje do powrotu do lobby albo wejścia do kolejki [D20, zgłoszenie 9,
+        // pkt 9; zgłoszenie 22]: po meczu klient najpierw wraca do lobby z drugą osobą (to kończy
+        // „Koniec gry” od razu — ekran lobby), a potem szuka gry (nakładka kolejki).
         if tick(&demo, &mut hold, base, 16).await {
             continue 'cycle;
         }

@@ -831,13 +831,22 @@ impl<S: Source> Supervisor<S> {
         };
         let client_gone = matches!(input, Input::ClientGone);
         let language_changed = matches!(input, Input::LanguageChanged);
+        // Powrót do lobby z „Koniec gry” [zgłoszenie 22]: lobby czytane, zanim ekran wróci do
+        // „Teraz”, żeby karty lobby były od pierwszej klatki — bez mignięcia „Czekam w kolejce”.
+        let leaving_postgame_to_lobby =
+            lobby_phase == Some(true) && live.machine.view() == View::Postgame;
+        if leaving_postgame_to_lobby {
+            self.load_lobby(live).await;
+        }
         for effect in live.machine.step(input) {
             self.perform(live, effect).await;
         }
         if let Some(in_lobby) = lobby_phase {
             // Faza przedgry meczu (`ChampSelect`, `GameStart`) nie czyści danych lobby.
             if in_lobby {
-                self.load_lobby(live).await;
+                if !leaving_postgame_to_lobby {
+                    self.load_lobby(live).await;
+                }
             } else if !live.machine.phase().is_some_and(lobby_stays) {
                 self.clear_lobby(live);
             }
