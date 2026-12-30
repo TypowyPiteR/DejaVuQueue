@@ -756,6 +756,47 @@ impl<S: Source> Supervisor<S> {
                                 open_failed = Throttle::default();
                                 open_backoff = self.timing.reconnect.initial;
                                 open_retry_at = None;
+                                // Po powrocie strumienia faza jest pytana od razu — jedno żądanie
+                                // na ponowne otwarcie gniazda: bez gniazda zmianę fazy łapało
+                                // tylko tyknięcie, a z gniazdem siatką jest `phase_check` (do
+                                // 30 s), więc bez tego odczytu interfejs czekałby na nią. Odczyt
+                                // liczy się jako sprawdzenie fazy, żeby siatka nie dublowała
+                                // żądania (przy gnieździe ruchliwym — do `phase_check`).
+                                live.last_phase_check = Some(Instant::now());
+                                match source.phase().await {
+                                    Ok(phase) => {
+                                        if live.machine.phase() != Some(phase.as_str()) {
+                                            journal::log(
+                                                "phase",
+                                                format!("{phase} source=connect"),
+                                            );
+                                            self.apply(&mut live, Input::Phase(phase)).await;
+                                        }
+                                        // Jak przy połączeniu: stan fazy gry wysyła supervisor,
+                                        // zmianę fazy spoczynku — sam automat.
+                                        if live.machine.phase().is_some_and(is_in_game_phase) {
+                                            self.emit_state(&live);
+                                        }
+                                    }
+                                    Err(error) if client_gone(&error) => {
+                                        // Klient zniknął albo odrzuca poświadczenia: koniec tego
+                                        // połączenia, tak jak przy odczycie z siatki niżej.
+                                        ended = "request-failed";
+                                        break;
+                                    }
+                                    Err(error) => {
+                                        // Inny błąd odczytu (np. odpowiedź klienta w nieoczekiwanym
+                                        // kształcie): połączenie i strumień zostają, a dziennik
+                                        // mówi o nieudanym odczycie raz na dwanaście prób — jak
+                                        // siatka `phase_check` niżej.
+                                        if live.phase_check_failed.tick() {
+                                            journal::log(
+                                                "phase-check",
+                                                format!("failed kind={}", error.kind()),
+                                            );
+                                        }
+                                    }
+                                }
                             }
                             Some(Err(error)) => {
                                 if open_failed.tick() {

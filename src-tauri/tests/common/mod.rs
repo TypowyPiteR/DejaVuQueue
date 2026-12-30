@@ -120,6 +120,8 @@ pub fn timing() -> Timing {
             initial: Duration::from_millis(5),
             max: Duration::from_millis(20),
             max_failures: 2,
+            // Krótszy limit niż produkcyjne 5 s, ale z zapasem dla wolnego runnera CI.
+            handshake_timeout: Duration::from_millis(500),
         },
         // Okresowe sprawdzanie fazy przy ruchliwym gnieździe: w testach nigdy (sprawdza go
         // osobny test z krótkim odstępem).
@@ -217,6 +219,9 @@ pub fn solo_lobby(game_config: Value) -> Vec<u8> {
 /// i 1011–1015 mają trasy z nazwami w `name_routes`), a także bot, widz i człowiek bez `puuid`
 /// (nie bot ani widz) — wszyscy mają być pomijani. Odpowiedź zawiera pola-poświadczenia jak
 /// prawdziwa: nie mogą trafić do payloadu.
+///
+/// Kolejka i tryb to para z żywego klienta dla ARAM: Chaos (zgłoszenie 20): `queueId` 2400
+/// i `gameMode` „KIWI” na mapie 12 (jak w `tests/fixtures/queues.json` i `session.json`).
 pub fn lobby_body(others: &[u64]) -> Vec<u8> {
     let leader = |summoner_id: u64, puuid: &str, leader: bool| {
         let mut member = lobby_member(summoner_id, puuid);
@@ -240,7 +245,7 @@ pub fn lobby_body(others: &[u64]) -> Vec<u8> {
     }));
     members.push(lobby_member(1098, ""));
     lobby_with(
-        json!({ "queueId": 450, "maxLobbySize": 5, "gameMode": "KIWI", "mapId": 12 }),
+        json!({ "queueId": 2400, "maxLobbySize": 5, "gameMode": "KIWI", "mapId": 12 }),
         members,
     )
 }

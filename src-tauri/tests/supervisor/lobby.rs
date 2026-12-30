@@ -19,7 +19,7 @@ async fn lobby_name_lookups_are_spaced_and_bounded() {
     routes.retain(|(path, _)| !path.starts_with("/lol-summoner/v1/summoners/"));
     routes.push((
         QUEUES_PATH.to_string(),
-        br#"[{"id":450,"description":"ARAM","mapId":12}]"#.to_vec(),
+        br#"[{"id":2400,"description":"ARAM: Chaos","mapId":12}]"#.to_vec(),
     ));
     let mock = MockLcu::start(routes).await;
     let members = [1006, 1007, 1008, 1009];
@@ -66,7 +66,7 @@ async fn the_lobby_is_shown_with_its_members() {
     let mut routes = base_routes();
     routes.push((
         QUEUES_PATH.to_string(),
-        br#"[{"id":450,"description":"ARAM","mapId":12}]"#.to_vec(),
+        br#"[{"id":2400,"description":"ARAM: Chaos","mapId":12}]"#.to_vec(),
     ));
     let mock = MockLcu::start(routes).await;
     mock.set(LOBBY_PATH, lobby_body(&[1006, 1014])).await;
@@ -88,9 +88,10 @@ async fn the_lobby_is_shown_with_its_members() {
         })
         .await;
 
+    // Para 2400 + KIWI (ARAM: Chaos) z fixture; krótka nazwa kolejki 2400 to „Chaos”.
     assert_eq!(
         (lobby["queueName"].as_str(), lobby["capacity"].as_i64()),
-        (Some("ARAM"), Some(5))
+        (Some("Chaos"), Some(5))
     );
     let members = lobby["members"].as_array().unwrap();
     assert_eq!(
@@ -520,7 +521,7 @@ async fn a_new_match_does_not_abandon_the_lobby_name_lookup() {
     routes.retain(|(path, _)| path != SLOW);
     routes.push((
         QUEUES_PATH.to_string(),
-        br#"[{"id":450,"description":"ARAM","mapId":12}]"#.to_vec(),
+        br#"[{"id":2400,"description":"ARAM: Chaos","mapId":12}]"#.to_vec(),
     ));
     let mock = MockLcu::start(routes).await;
     mock.set(LOBBY_PATH, lobby_body(&[1006])).await;
@@ -614,11 +615,21 @@ async fn the_lobby_is_read_now_and_then_even_with_a_busy_socket() {
 }
 
 /// Nieudane pytanie o listę kolejek nie jest powtarzane przy każdym odczycie lobby (to duża
-/// odpowiedź); nazwa kolejki jest do tego czasu pusta.
+/// odpowiedź); nazwa kolejki jest do tego czasu pusta. Lobby ma nieznaną kolejkę — dla znanej
+/// (np. 2400) program podałby krótką nazwę z tłumaczeń także bez listy kolejek.
 #[tokio::test]
 async fn a_failed_queue_list_is_not_asked_for_at_every_lobby_read() {
     let mock = MockLcu::start(base_routes()).await;
-    mock.set(LOBBY_PATH, lobby_body(&[1006])).await;
+    mock.set(
+        LOBBY_PATH,
+        solo_lobby(json!({
+            "queueId": 999,
+            "maxLobbySize": 5,
+            "gameMode": "ARAM",
+            "mapId": 12,
+        })),
+    )
+    .await;
     let harness = start_timing_at(mock, true, timing(), "Lobby").await;
     // Kilka odczytów w wolnym tempie. Uzupełnianie historii przy połączeniu pyta o listę kolejek
     // na własną rękę — dlatego punkt odniesienia bierze się po chwili spokoju.
@@ -649,7 +660,7 @@ async fn an_empty_lobby_is_no_lobby() {
         LOBBY_PATH,
         serde_json::to_vec(&json!({
             "members": [],
-            "gameConfig": { "queueId": 450, "maxLobbySize": 5 }
+            "gameConfig": { "queueId": 2400, "maxLobbySize": 5, "gameMode": "KIWI", "mapId": 12 }
         }))
         .unwrap(),
     )
@@ -803,10 +814,12 @@ async fn a_database_error_while_building_the_lobby_ends_the_retry_series() {
 }
 
 /// Lista kolejek klienta jest niedostępna: nazwa kolejki bierze się z opisu kolejki w sesji gry
-/// (tu kolejka 450 „ARAM”), a sesja jest o to pytana najwyżej raz na połączenie.
+/// (tu nieznana w programie kolejka 450 „ARAM” — spójnie w lobby i w sesji), a sesja jest o to
+/// pytana najwyżej raz na połączenie.
 #[tokio::test]
 async fn a_missing_queue_list_falls_back_to_the_session_queue_description() {
     let mut session: Value = serde_json::from_slice(&fixture("session.json")).unwrap();
+    session["gameData"]["gameMode"] = json!("ARAM");
     session["gameData"]["queue"]["id"] = json!(450);
     session["gameData"]["queue"]["description"] = json!("ARAM");
     let mut routes = base_routes();
@@ -815,7 +828,16 @@ async fn a_missing_queue_list_falls_back_to_the_session_queue_description() {
         serde_json::to_vec(&session).unwrap(),
     ));
     let mock = MockLcu::start(routes).await;
-    mock.set(LOBBY_PATH, lobby_body(&[1006])).await;
+    mock.set(
+        LOBBY_PATH,
+        solo_lobby(json!({
+            "queueId": 450,
+            "maxLobbySize": 5,
+            "gameMode": "ARAM",
+            "mapId": 12,
+        })),
+    )
+    .await;
     let harness = start_timing_at(mock, true, timing(), "Lobby").await;
 
     let lobby = harness.events.first("lobby", |view| !view.is_null()).await;

@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{MockLcu, free_port};
 use dejavu_queue_lib::error::{AppError, LcuError};
@@ -124,6 +124,7 @@ async fn a_cancelled_next_does_not_use_up_reconnect_attempts() {
         initial: Duration::from_millis(120),
         max: Duration::from_millis(200),
         max_failures: 2,
+        handshake_timeout: Duration::from_millis(500),
     };
     let mut stream = EventStream::connect_with_policy(&creds(&mock), policy)
         .await
@@ -171,6 +172,7 @@ async fn vanished_client_ends_the_stream() {
             initial: Duration::from_millis(20),
             max: Duration::from_millis(50),
             max_failures: 1,
+            handshake_timeout: Duration::from_millis(500),
         },
     )
     .await
@@ -180,4 +182,102 @@ async fn vanished_client_ends_the_stream() {
     mock.stop().await;
 
     assert_eq!(stream.next().await, None);
+}
+
+/// Zamrożony klient: przyjmuje połączenie i trzyma je otwarte, ale nic nie odpowiada.
+fn frozen_listener(listener: tokio::net::TcpListener) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            held.push(socket);
+        }
+    })
+}
+
+async fn bind_after_stop(port: u16) -> tokio::net::TcpListener {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+            Ok(listener) => return listener,
+            Err(_) if Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(error) => panic!("port {port}: {error}"),
+        }
+    }
+}
+
+fn short_policy(max_failures: u32) -> ReconnectPolicy {
+    ReconnectPolicy {
+        initial: Duration::from_millis(50),
+        max: Duration::from_millis(100),
+        max_failures,
+        handshake_timeout: Duration::from_millis(100),
+    }
+}
+
+/// Zamrożony klient (port przyjmuje połączenie, ale nic nie odpowiada — handshake TLS czeka):
+/// otwarcie strumienia kończy się błędem transportu po `handshake_timeout` z polityki (tu 100 ms),
+/// a nie po stałych 5 s.
+#[tokio::test]
+async fn a_frozen_client_times_out_the_first_handshake_after_the_policy_timeout() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("nasłuch");
+    let port = listener.local_addr().expect("adres").port();
+    let hold = frozen_listener(listener);
+    let creds = Credentials {
+        port,
+        token: "mock-token".into(),
+    };
+
+    let started = Instant::now();
+    let error = EventStream::connect_with_policy(&creds, short_policy(2))
+        .await
+        .err()
+        .expect("zamrożony klient nie może otworzyć strumienia");
+    let elapsed = started.elapsed();
+    hold.abort();
+
+    assert!(
+        matches!(error, AppError::Lcu(LcuError::Transport(_))),
+        "błąd nie jest błędem transportu: {error:?}"
+    );
+    assert!(
+        elapsed >= Duration::from_millis(50),
+        "handshake zakończył się zbyt szybko ({elapsed:?}) — to nie jest oczekiwanie na limit polityki"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "handshake trwał {elapsed:?} — limit polityki (100 ms) nie został użyty, a stałe 5 s"
+    );
+}
+
+#[tokio::test]
+async fn a_reconnect_uses_the_policy_handshake_timeout() {
+    let port = free_port().await;
+    let mock = MockLcu::start_on(port, vec![]).await;
+    let mut stream = EventStream::connect_with_policy(&creds(&mock), short_policy(1))
+        .await
+        .expect("połączenie");
+    mock.wait_for_socket().await;
+
+    // Klient znika; na jego porcie zostaje zamrożony serwer: TCP przyjęty, TLS milczy.
+    mock.stop().await;
+    let listener = bind_after_stop(port).await;
+    let hold = frozen_listener(listener);
+
+    let started = Instant::now();
+    let event = stream.next().await;
+    let elapsed = started.elapsed();
+    hold.abort();
+
+    assert_eq!(
+        event, None,
+        "po wyczerpaniu prób strumień ma się skończyć bez zdarzenia"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "ponowne połączenie trwało {elapsed:?} — limit polityki (100 ms) nie został użyty"
+    );
 }

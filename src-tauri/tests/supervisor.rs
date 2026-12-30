@@ -193,6 +193,11 @@ fn production_timing_and_reconnect_defaults_follow_the_design() {
         "ponawianie gniazda: 1 s → 30 s"
     );
     assert_eq!(reconnect.max_failures, 5);
+    assert_eq!(
+        reconnect.handshake_timeout,
+        Duration::from_secs(5),
+        "limit otwarcia gniazda: 5 s"
+    );
 }
 
 async fn start(websocket: bool) -> Harness {
@@ -1447,6 +1452,7 @@ async fn a_server_that_accepts_and_drops_cannot_keep_the_stream_reconnecting_for
         initial: Duration::from_millis(5),
         max: Duration::from_millis(20),
         max_failures: 2,
+        handshake_timeout: Duration::from_millis(500),
     };
     let mut stream = EventStream::connect_with_policy(&creds, policy)
         .await
@@ -3581,6 +3587,62 @@ async fn a_lost_event_stream_keeps_the_connection_and_returns_to_events() {
     wait_journal(&journal_dir, "stream connected").await;
     harness.mock.set_phase("CheckedIntoTournament").await;
     wait_journal(&journal_dir, "phase CheckedIntoTournament source=event").await;
+    harness.task.abort();
+}
+
+/// Po powrocie gniazda zdarzeń supervisor od razu pyta klienta o fazę — bez zdarzenia
+/// WebSocket i bez czekania na tyknięcie ani `phase_check` (w produkcji do 30 s). Tyknięcie
+/// ustawiamy na minutę, więc jedynym sposobem, by nowa faza dotarła do interfejsu, jest odczyt
+/// przy ponownym otwarciu strumienia w tle.
+#[tokio::test]
+async fn a_reconnected_event_stream_reads_the_phase_at_once() {
+    let _turn = JournalTurn::take();
+    let journal_dir = journal_dir();
+    let mut slow = timing();
+    slow.tick = Duration::from_secs(60);
+    let harness = start_timing(MockLcu::start(base_routes()).await, true, slow).await;
+    wait_journal(&journal_dir, "client connected stream=events").await;
+
+    // Gniazdo znika wraz ze strumieniem: zostaje odpytywanie, ale następne tyknięcie dopiero
+    // za minutę (a `phase_check` w testach to 3600 s).
+    harness.mock.set_websocket_refused(true);
+    harness.mock.drop_sockets().await;
+    wait_journal(&journal_dir, "stream ended").await;
+
+    // Faza zmienia się po cichu — bez zdarzenia w gnieździe (gniazda nie ma).
+    harness.mock.set_phase_quiet("ChampSelect").await;
+    let seen = || {
+        harness
+            .events
+            .matching("app-state", &|state| state["phase"] == json!("ChampSelect"))
+            .len()
+    };
+    let before = seen();
+
+    // Gniazdo wraca: nowy strumień otwiera zadanie w tle, a supervisor od razu pyta o fazę.
+    harness.mock.set_websocket_refused(false);
+    wait_journal(&journal_dir, "stream connected").await;
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while seen() == before {
+        assert!(
+            Instant::now() < deadline,
+            "po powrocie gniazda faza nie została odczytana od razu (czeka na tyknięcie): {:?}",
+            harness
+                .events
+                .timeline()
+                .into_iter()
+                .filter(|(name, _)| name == "app-state")
+                .map(|(_, state)| state["phase"].clone())
+                .collect::<Vec<_>>()
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let text = journal_text(&journal_dir);
+    assert!(
+        text.contains("phase ChampSelect source=connect"),
+        "brak wpisu o odczycie fazy po powrocie strumienia:\n{text}"
+    );
     harness.task.abort();
 }
 

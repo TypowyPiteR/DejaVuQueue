@@ -56,6 +56,8 @@ pub struct ReconnectPolicy {
     pub initial: Duration,
     pub max: Duration,
     pub max_failures: u32,
+    /// Limit handshake'u TLS przy otwarciu gniazda — pierwsze połączenie i każde ponowne.
+    pub handshake_timeout: Duration,
 }
 
 impl Default for ReconnectPolicy {
@@ -64,6 +66,7 @@ impl Default for ReconnectPolicy {
             initial: Duration::from_secs(1),
             max: Duration::from_secs(30),
             max_failures: 5,
+            handshake_timeout: HANDSHAKE_TIMEOUT,
         }
     }
 }
@@ -132,7 +135,7 @@ impl EventStream {
         creds: &Credentials,
         policy: ReconnectPolicy,
     ) -> AppResult<Self> {
-        let socket = open(creds).await?;
+        let socket = open(creds, policy.handshake_timeout).await?;
         Ok(Self {
             creds: creds.clone(),
             policy,
@@ -220,7 +223,10 @@ impl EventStream {
         sleep_until(deadline).await;
         if self.attempt.is_none() {
             let creds = self.creds.clone();
-            self.attempt = Some(Box::pin(async move { open(&creds).await }));
+            let handshake_timeout = self.policy.handshake_timeout;
+            self.attempt = Some(Box::pin(
+                async move { open(&creds, handshake_timeout).await },
+            ));
         }
         let result = self
             .attempt
@@ -238,7 +244,7 @@ impl EventStream {
     }
 }
 
-async fn open(creds: &Credentials) -> AppResult<Socket> {
+async fn open(creds: &Credentials, handshake_timeout: Duration) -> AppResult<Socket> {
     let mut request = format!("wss://127.0.0.1:{}/", creds.port)
         .into_client_request()
         .map_err(protocol)?;
@@ -252,7 +258,7 @@ async fn open(creds: &Credentials) -> AppResult<Socket> {
     );
 
     let connected = timeout(
-        HANDSHAKE_TIMEOUT,
+        handshake_timeout,
         connect_async_tls_with_config(
             request,
             None,
