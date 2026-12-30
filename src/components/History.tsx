@@ -34,6 +34,7 @@ export function History({
   deleteNote,
   onDraftsChange,
   currentGameId,
+  refreshKey,
 }: {
   saveNote: SaveNote;
   deleteNote: DeleteNote;
@@ -42,6 +43,10 @@ export function History({
   /** Mecz trwający (wybór, start, gra): jego wiersz ma godzinę, nie „poprzedni mecz”
    *  [zgłoszenie 21, recenzja]. */
   currentGameId?: number | null;
+  /** Zmienia się z nowym stanem aplikacji: lista graczy i strona wybranego gracza są wtedy
+   *  wczytywane od nowa (statystyki meczu policzone w tle przy otwartej „Historii”)
+   *  [zadanie #47]. Bez tego propu ekran działa jak dotąd. */
+  refreshKey?: unknown;
 }) {
   const [query, setQuery] = useState("");
   const [searched, setSearched] = useState("");
@@ -81,7 +86,7 @@ export function History({
     return () => {
       alive = false;
     };
-  }, [searched, limit, short]);
+  }, [searched, limit, short, refreshKey]);
 
   const report = (current: MatchDraft[]) => {
     drafts.current = current;
@@ -179,6 +184,7 @@ export function History({
             deleteNote={deleteNote}
             report={report}
             currentGameId={currentGameId}
+            refreshKey={refreshKey}
             switchError={selectError}
             onSwitchErrorCleared={() => setSelectError(null)}
           />
@@ -195,6 +201,7 @@ function PlayerPanel({
   deleteNote,
   report,
   currentGameId,
+  refreshKey,
   switchError,
   onSwitchErrorCleared,
 }: {
@@ -203,6 +210,8 @@ function PlayerPanel({
   deleteNote: DeleteNote;
   report: (drafts: MatchDraft[]) => void;
   currentGameId?: number | null;
+  /** Sygnał nowego stanu aplikacji — ponawia wczytanie strony tego gracza [zadanie #47]. */
+  refreshKey?: unknown;
   /** Komunikat nieudanego zapisu szkicu przy zmianie gracza. */
   switchError?: string | null;
   onSwitchErrorCleared?: () => void;
@@ -229,7 +238,7 @@ function PlayerPanel({
     );
     setNotesCount(page.summary.notesCount);
   };
-  const page = usePlayerPage(puuid, loaded);
+  const page = usePlayerPage(puuid, loaded, refreshKey);
 
   const latestReport = useRef(report);
   latestReport.current = report;

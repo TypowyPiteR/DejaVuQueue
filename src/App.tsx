@@ -151,7 +151,9 @@ export default function App({
     // Ekranu pierwszego uruchomienia nie da się opuścić paskiem okna.
     if (view === "setup") return;
     // Historię zamykają „Gra” i „Ustawienia” tylko wtedy, gdy była otwarta — zamknięcie jej
-    // w innym widoku kończy ekran „Koniec gry”, bo rdzeń wraca wtedy do „Teraz”.
+    // w innym widoku kończy ekran „Koniec gry”: rdzeń pokazuje wtedy oczekujący „Koniec gry”
+    // (mecz zakończony przy otwartej Historii bez wzbudzania) albo wraca do „Teraz”
+    // [zadanie #47].
     if (picked === "history") void api.openHistory();
     else if (view === "history") void api.closeHistory();
     if (picked === "game" && tab === "settings") leaveSettings();
@@ -291,6 +293,9 @@ export default function App({
             saveNote={api.saveNote}
             deleteNote={api.deleteNote}
             currentGameId={appState?.inProgressGameId ?? null}
+            // Każde zdarzenie stanu daje nowy obiekt `appState` — Historia odświeża po nim
+            // listę i stronę gracza (statystyki meczu policzone w tle) [zadanie #47].
+            refreshKey={appState}
             onDraftsChange={(current) => {
               historyDrafts.current = current;
             }}

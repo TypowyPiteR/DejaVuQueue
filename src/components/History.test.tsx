@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api";
@@ -601,5 +601,82 @@ describe("History", () => {
     await waitFor(() => expect(saveNote).toHaveBeenCalledWith("p1", 9, "Szkoda gabinetu"));
     await waitFor(() => expect(onDraftsChange).toHaveBeenLastCalledWith([]));
     await waitFor(() => expect(within(detailPanel()).getByText("Mirel#WR")).toBeInTheDocument());
+  });
+
+  it("nowy stan aplikacji odświeża listę graczy i stronę wybranego gracza [zadanie #47]", async () => {
+    searchPlayers.mockResolvedValue(rows);
+    playerPage.mockResolvedValue(pageFor("p1"));
+    const { rerender } = render(
+      <History saveNote={saveNote} deleteNote={deleteNote} refreshKey={{ event: 1 }} />,
+    );
+
+    const first = await screen.findByRole("button", { name: /KtośInny#123/ });
+    expect(within(first).getByText("4 mecze")).toBeInTheDocument();
+    await within(detailPanel()).findByText("KtośInny#123");
+    expect(searchPlayers).toHaveBeenCalledTimes(1);
+    expect(playerPage).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("match-12")).toBeNull();
+
+    // Rdzeń wysłał nowy stan aplikacji (np. statystyki meczu policzone w tle): nowy obiekt
+    // `refreshKey` ponawia zarówno listę graczy, jak i stronę wybranego gracza.
+    const updated = pageFor("p1", [
+      { line: line(12), note: null, myChampionId: 1 },
+      ...defaultMatches,
+    ]);
+    searchPlayers.mockResolvedValue([{ ...rows[0], matches: 5 }, rows[1]]);
+    playerPage.mockResolvedValue({ ...updated, summary: { ...updated.summary, matches: 5 } });
+    rerender(<History saveNote={saveNote} deleteNote={deleteNote} refreshKey={{ event: 2 }} />);
+
+    await waitFor(() => expect(searchPlayers).toHaveBeenCalledTimes(2));
+    expect(playerPage).toHaveBeenCalledTimes(2);
+    expect(playerPage).toHaveBeenLastCalledWith("p1");
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("button", { name: /KtośInny#123/ })).getByText("5 meczów"),
+      ).toBeInTheDocument(),
+    );
+    expect(await screen.findByTestId("match-12")).toBeInTheDocument();
+    expect(detailPanel().querySelector('[data-tip="Liczba wspólnych meczów"]')).toHaveTextContent(
+      "5 meczów",
+    );
+  });
+
+  it("odświeżenie tego samego gracza zostawia widoczną stronę i otwarty szkic notatki [zadanie #47]", async () => {
+    searchPlayers.mockResolvedValue(rows);
+    let finish!: (page: PlayerPage) => void;
+    playerPage
+      .mockResolvedValueOnce(pageFor("p1"))
+      .mockImplementationOnce(
+        () =>
+          new Promise<PlayerPage>((resolve) => {
+            finish = resolve;
+          }),
+      );
+    const { rerender } = render(
+      <History saveNote={saveNote} deleteNote={deleteNote} refreshKey={{ event: 1 }} />,
+    );
+
+    await within(await screen.findByTestId("match-9")).findByRole("button", {
+      name: "Dodaj notatkę do tego meczu",
+    });
+    await user.click(within(field(9)).getByRole("button", { name: "Dodaj notatkę do tego meczu" }));
+    await user.type(within(field(9)).getByRole("textbox"), "szkic");
+    expect(screen.getByText("📝 2 notatki")).toBeInTheDocument();
+
+    // Nowy stan aplikacji w tle, zanim przyszła odpowiedź strony gracza.
+    rerender(<History saveNote={saveNote} deleteNote={deleteNote} refreshKey={{ event: 2 }} />);
+    await waitFor(() => expect(playerPage).toHaveBeenCalledTimes(2));
+
+    // Strona tego samego gracza nie znika: bez „Wczytywanie…” i z otwartym szkicem notatki.
+    expect(within(detailPanel()).getByText("KtośInny#123")).toBeInTheDocument();
+    expect(within(detailPanel()).queryByText("Wczytywanie…")).toBeNull();
+    expect(within(field(9)).getByRole("textbox")).toHaveValue("szkic");
+
+    // Odpowiedź przychodzi: licznik notatek się aktualizuje, a szkic w polu zostaje.
+    const updated = pageFor("p1");
+    await act(async () => finish({ ...updated, summary: { ...updated.summary, notesCount: 3 } }));
+
+    await waitFor(() => expect(screen.getByText("📝 3 notatki")).toBeInTheDocument());
+    expect(within(field(9)).getByRole("textbox")).toHaveValue("szkic");
   });
 });

@@ -208,6 +208,11 @@ pub struct Machine {
     /// Ekran „Koniec gry” należny meczowi, którego koniec przyszedł w trakcie pierwszego
     /// uruchomienia: pokazujemy go po `SetupCompleted`, nie w tle.
     postgame_pending: bool,
+    /// Ekran „Koniec gry” należny meczowi, którego koniec przyszedł przy otwartej „Historii”
+    /// z wyłączonym „Pokaż okno aplikacji po wykryciu gry”: pokazujemy go po zamknięciu
+    /// „Historii” (`CloseHistory`), a statystyki liczą się w tle. Osobno od `postgame_pending`
+    /// (tamten dotyczy ekranu pierwszego uruchomienia).
+    postgame_after_history: bool,
     stats_running: Option<i64>,
     stats_done: bool,
     /// Mecz w fazie gry poza zakresem [D17] (trening, mecz bez innych graczy, TFT): ekran „Teraz”
@@ -234,6 +239,7 @@ impl Machine {
             pick_reloads: 0,
             roster_reloads: 0,
             postgame_pending: false,
+            postgame_after_history: false,
             stats_running: None,
             stats_done: false,
             wake_on_game: Arc::new(AtomicBool::new(true)),
@@ -287,7 +293,9 @@ impl Machine {
             Input::Connected => {
                 self.connected = true;
                 let mut effects = vec![Effect::StartBackfill, Effect::EmitState];
-                if self.view == View::Postgame
+                let showing_postgame = self.view == View::Postgame
+                    || (self.view == View::History && self.postgame_after_history);
+                if showing_postgame
                     && !self.stats_done
                     && let Some(game_id) = self.current_game
                 {
@@ -357,10 +365,23 @@ impl Machine {
                 if ended {
                     self.current_game = None;
                     self.postgame_pending = false;
+                    self.postgame_after_history = false;
                 }
                 effects
             }
-            Input::CloseHistory if self.view != View::Setup => self.show(View::Now),
+            Input::CloseHistory if self.view != View::Setup => {
+                // Koniec gry, który przyszedł przy otwartej „Historii” z wyłączonym wzbudzaniem:
+                // ekran „Koniec gry” czekał i pokazuje się teraz, bez pytań o statystyki drugi raz.
+                let pending = self.view == View::History
+                    && self.postgame_after_history
+                    && self.current_game.is_some();
+                self.postgame_after_history = false;
+                if pending {
+                    self.show(View::Postgame)
+                } else {
+                    self.show(View::Now)
+                }
+            }
             Input::OpenHistory | Input::CloseHistory => Vec::new(),
             Input::LanguageChanged => vec![Effect::EmitState],
             // Pierwsze uruchomienie dokończone [D14]. Gdy już było dokończone, nic się nie zmienia.
@@ -370,6 +391,7 @@ impl Machine {
                 if self.view == View::Setup {
                     let pending = self.postgame_pending && self.current_game.is_some();
                     self.postgame_pending = false;
+                    self.postgame_after_history = false;
                     if pending {
                         self.view = View::Postgame;
                         vec![Effect::ShowView(View::Postgame)]
@@ -392,6 +414,7 @@ impl Machine {
                 self.pick_reloads = 0;
                 self.roster_reloads = 0;
                 self.postgame_pending = false;
+                self.postgame_after_history = false;
                 self.stats_running = None;
                 self.stats_done = false;
                 self.outside = None;
@@ -416,6 +439,7 @@ impl Machine {
         self.pick_reloads = 0;
         self.roster_reloads = 0;
         self.postgame_pending = false;
+        self.postgame_after_history = false;
         self.stats_running = None;
         self.stats_done = false;
         self.outside = None;
@@ -424,6 +448,22 @@ impl Machine {
             self.view = View::Now;
         }
         vec![Effect::EmitState]
+    }
+
+    /// Zamyka pamięć poprzedniego meczu: karty, „ostatnio widziany”, statystyki i oczekujący
+    /// „Koniec gry” (ekranu pierwszego uruchomienia albo „Historii”). Nowa gra, która nie jest tym
+    /// meczem (także gra poza zakresem [D17]), nie może zostawić po nim stanu — inaczej „Teraz”
+    /// pokazywałoby skończony mecz jak trwający [#47].
+    fn clear_previous_game(&mut self) {
+        self.current_game = None;
+        self.last_game = None;
+        self.game_started = false;
+        self.pick_reloads = 0;
+        self.roster_reloads = 0;
+        self.postgame_pending = false;
+        self.postgame_after_history = false;
+        self.stats_running = None;
+        self.stats_done = false;
     }
 
     /// Zapamiętuje fazę i mówi, czy się zmieniła.
@@ -455,6 +495,7 @@ impl Machine {
                     self.current_game = None;
                     self.game_started = false;
                     self.postgame_pending = false;
+                    self.postgame_after_history = false;
                     // Zamknięty mecz nie jest już „ostatnio widzianym” — gdyby ta sama gra wróciła
                     // jako faza gry (np. fałszywy spoczynek w trakcie meczu), ma znów wejść na ekran
                     // [W-9, recenzja]. Drugi sygnał „znaleziono grę” blokuje `announced`.
@@ -472,13 +513,21 @@ impl Machine {
 
             PHASE_CHAMP_SELECT => {
                 let changed = self.remember_phase(&phase);
+                let mut effects = Vec::new();
+                // Faza nowej gry zdejmuje oczekujący „Koniec gry” starej (otwarta „Historia”,
+                // wyłączone wzbudzanie) od razu, choćby sesja nowej gry nadchodziła z opóźnieniem
+                // (w ARAM: Chaos kilkanaście sekund) — inaczej zamknięcie „Historii” w tym oknie
+                // pokazałoby „Koniec gry” starego meczu [#47].
+                if self.postgame_after_history {
+                    self.clear_previous_game();
+                    effects.push(Effect::EmitState);
+                }
                 // Bez bieżącego meczu powtórzone zdarzenie fazy nadal czyta sesję: nieudany
                 // odczyt wyboru nie może zostać bez odpowiedzi [W-3].
                 if changed || self.current_game.is_none() {
-                    vec![Effect::LoadSession]
-                } else {
-                    Vec::new()
+                    effects.push(Effect::LoadSession);
                 }
+                effects
             }
 
             // „Teraz” bez zmian; sesję czytamy od nowa — także dla znanego meczu, bo klient może
@@ -488,12 +537,18 @@ impl Machine {
             // zdarzenia nie może kasować zaplanowanego odczytu [W-3].
             PHASE_GAME_START | PHASE_IN_PROGRESS | PHASE_RECONNECT => {
                 let changed = self.remember_phase(&phase);
+                let mut effects = Vec::new();
+                // Jak w wyborze postaci: faza nowej gry zdejmuje oczekujący „Koniec gry”
+                // poprzedniej, zanim przyjdzie sesja nowej [#47].
+                if self.postgame_after_history {
+                    self.clear_previous_game();
+                    effects.push(Effect::EmitState);
+                }
                 self.game_started = true;
                 if changed {
-                    vec![Effect::LoadSession]
-                } else {
-                    Vec::new()
+                    effects.push(Effect::LoadSession);
                 }
+                effects
             }
 
             PHASE_WAITING_FOR_STATS | PHASE_PRE_END_OF_GAME | PHASE_END_OF_GAME => {
@@ -558,6 +613,7 @@ impl Machine {
                     self.current_game = None;
                     self.game_started = false;
                     self.postgame_pending = false;
+                    self.postgame_after_history = false;
                     // Jak przy `Replay`/`Watching`: zamknięty mecz nie jest „ostatnio widziany”,
                     // żeby ta sama gra wracająca jako faza gry znów pokazała karty [W-9, recenzja].
                     self.last_game = None;
@@ -576,6 +632,7 @@ impl Machine {
                         // Kolejka przerwała czekanie na dokończenie pierwszego uruchomienia:
                         // „Koniec gry” starego meczu nie wyskoczy już po nim.
                         self.postgame_pending = false;
+                        self.postgame_after_history = false;
                     }
                     let left = self.leave_postgame();
                     if !left.is_empty() {
@@ -603,24 +660,38 @@ impl Machine {
         }
         // Mecz poza zakresem [D17] — trening, mecz bez innych graczy, TFT: nic z niego nie jest
         // zapisywane, ale ekran „Teraz” mówi o nim zamiast czekać na grę [zgłoszenie 9, pkt 2];
-        // kończy też „Koniec gry”, jak każdy nowy mecz.
+        // kończy też „Koniec gry” i pamięć poprzedniego meczu, jak każdy nowy mecz.
         if let Some(outside) = outside_of(&session) {
             let mut effects = Vec::new();
             let game_id = session.game_data.game_id;
             if self.current_game == Some(game_id) {
                 // Szkielet tego meczu z pierwszego odczytu (puste listy graczy): mecz jest poza
                 // zakresem, więc szkielet ma zniknąć i przestać być bieżącym meczem.
-                self.current_game = None;
                 effects.push(Effect::ForgetGame(game_id));
             }
-            if self.view == View::Postgame {
+            // Gra poza zakresem to nowy mecz: oczekujący „Koniec gry” poprzedniej gry przepada,
+            // a jej stan (karty, „ostatnio widziany”, statystyki) schodzi od razu — inaczej po
+            // zamknięciu „Historii” „Teraz” pokazywałoby skończony mecz jak trwający [#47].
+            let postgame = self.view == View::Postgame;
+            let had_game = postgame
+                || self.current_game.is_some()
+                || self.postgame_pending
+                || self.postgame_after_history
+                || self.stats_running.is_some()
+                || self.stats_done;
+            if postgame {
                 self.view = View::Now;
-                self.current_game = None;
                 effects.push(Effect::ShowView(View::Now));
+            }
+            self.clear_previous_game();
+            if had_game && !postgame {
+                effects.push(Effect::EmitState);
             }
             if self.outside != Some(outside) {
                 self.outside = Some(outside);
-                effects.push(Effect::EmitState);
+                if !effects.contains(&Effect::EmitState) {
+                    effects.push(Effect::EmitState);
+                }
             }
             return effects;
         }
@@ -683,6 +754,7 @@ impl Machine {
         self.pick_reloads = 0;
         self.roster_reloads = 0;
         self.postgame_pending = false;
+        self.postgame_after_history = false;
         self.stats_running = None;
         self.stats_done = false;
         self.outside = None;
@@ -701,7 +773,9 @@ impl Machine {
         if is_end_phase(&session.phase) {
             // Koniec meczu, którego program nie widział od początku [zgłoszenie 9, pkt 13]: ekran
             // „Koniec gry” jak po meczu śledzonym od startu, tylko bez sygnału „znaleziono grę” —
-            // gra już się skończyła. Także z otwartej „Historii”, jak każdy koniec meczu [D20].
+            // gra już się skończyła. Z otwartej „Historii” przy włączonym wzbudzaniu zastępuje
+            // ją jak każdy koniec meczu [D20]; bez wzbudzania „Historia” zostaje, a „Koniec gry”
+            // czeka na jej zamknięcie (`show_end_of_game`).
             effects.extend(self.show_end_of_game());
             return effects;
         }
@@ -761,6 +835,7 @@ impl Machine {
         self.last_game = None;
         self.game_started = false;
         self.postgame_pending = false;
+        self.postgame_after_history = false;
         self.stats_running = None;
         self.stats_done = false;
         self.pick_reloads = 0;
@@ -786,6 +861,7 @@ impl Machine {
         }
         self.view = View::Now;
         self.postgame_pending = false;
+        self.postgame_after_history = false;
         // Syntetyczny wybór ARAM nie może zostać w bazie po zejściu z ekranu.
         let synthetic = self.current_game.take().filter(|id| *id < 0);
         let mut effects = Vec::new();
@@ -817,8 +893,17 @@ impl Machine {
         // gry” pokaże się po dokończeniu pierwszego uruchomienia (`SetupCompleted`).
         if self.view == View::Setup {
             self.postgame_pending = true;
+            self.postgame_after_history = false;
             return vec![Effect::StartStats(game_id)];
         }
+        // Otwarta „Historia” przy wyłączonym „Pokaż okno aplikacji po wykryciu gry” zostaje:
+        // statystyki liczą się w tle, a „Koniec gry” pokaże się po zamknięciu „Historii”
+        // (`CloseHistory`). Przy włączonym wzbudzaniu ekran zmienia się jak dotąd.
+        if self.view == View::History && !self.wake_on_game.load(Ordering::Relaxed) {
+            self.postgame_after_history = true;
+            return vec![Effect::StartStats(game_id)];
+        }
+        self.postgame_after_history = false;
         self.view = View::Postgame;
         vec![
             Effect::ShowView(View::Postgame),
@@ -1100,6 +1185,274 @@ mod tests {
     }
 
     #[test]
+    fn without_waking_the_end_of_game_waits_in_history_until_it_is_closed() {
+        // Wyłączone „Pokaż okno aplikacji po wykryciu gry”: otwarta „Historia” zostaje, statystyki
+        // liczą się w tle, a „Koniec gry” pokazuje się dopiero po zamknięciu „Historii”.
+        let mut machine = in_game_waking(false);
+        machine.step(Input::OpenHistory);
+
+        let effects = machine.step(Input::Phase("EndOfGame".into()));
+
+        assert_eq!(effects, [Effect::StartStats(1)]);
+        assert_eq!(machine.view(), View::History);
+        assert_eq!(machine.current_game(), Some(1));
+        // Powtórzona faza końca nie zmienia ekranu ani nie uruchamia pytań drugi raz.
+        assert!(machine.step(Input::Phase("EndOfGame".into())).is_empty());
+        assert_eq!(machine.view(), View::History);
+
+        // Zamknięcie Historii pokazuje „Koniec gry” bez drugiego uruchomienia statystyk.
+        let effects = machine.step(Input::CloseHistory);
+        assert_eq!(effects, [Effect::ShowView(View::Postgame)]);
+        assert_eq!(machine.view(), View::Postgame);
+
+        // Ponowne otwarcie Historii z „Koniec gry” zamyka mecz jak zwykle.
+        assert_eq!(
+            machine.step(Input::OpenHistory),
+            [Effect::ShowView(View::History)]
+        );
+        assert_eq!(machine.current_game(), None);
+        assert_eq!(
+            machine.step(Input::CloseHistory),
+            [Effect::ShowView(View::Now)]
+        );
+    }
+
+    #[test]
+    fn an_ended_game_found_in_history_without_waking_waits_for_history_to_close() {
+        // Koniec meczu przyjęty dopiero z sesji (faza końca bez meczu bieżącego), przy otwartej
+        // „Historii” i wyłączonym wzbudzaniu.
+        let mut machine = Machine::new(true);
+        machine.wake_on_game = Arc::new(AtomicBool::new(false));
+        machine.step(Input::OpenHistory);
+        assert_eq!(
+            machine.step(Input::Phase("EndOfGame".into())),
+            [Effect::LoadSession]
+        );
+
+        let effects = machine.step(session("EndOfGame", 7));
+
+        assert_eq!(effects, [Effect::SaveSkeleton(7), Effect::StartStats(7)]);
+        assert!(!show_views(&effects).contains(&View::Postgame));
+        assert_eq!(machine.view(), View::History);
+        assert_eq!(machine.current_game(), Some(7));
+        assert_eq!(
+            machine.step(Input::CloseHistory),
+            [Effect::ShowView(View::Postgame)]
+        );
+        assert_eq!(machine.view(), View::Postgame);
+    }
+
+    #[test]
+    fn with_waking_on_the_end_of_game_still_replaces_history() {
+        let mut machine = in_game_waking(true);
+        machine.step(Input::OpenHistory);
+
+        let effects = machine.step(Input::Phase("EndOfGame".into()));
+
+        assert_eq!(
+            effects,
+            [Effect::ShowView(View::Postgame), Effect::StartStats(1)]
+        );
+        assert_eq!(machine.view(), View::Postgame);
+    }
+
+    #[test]
+    fn stats_done_and_failed_while_history_waits_keep_the_deferred_postgame() {
+        // Sukces statystyk w tle nie zmienia ekranu i nie odbiera „Koniec gry” po zamknięciu Historii.
+        let mut machine = in_game_waking(false);
+        machine.step(Input::OpenHistory);
+        assert_eq!(
+            machine.step(Input::Phase("EndOfGame".into())),
+            [Effect::StartStats(1)]
+        );
+
+        assert_eq!(machine.step(Input::FullMatchSaved(1)), [Effect::EmitState]);
+        assert_eq!(machine.view(), View::History);
+        assert_eq!(
+            machine.step(Input::CloseHistory),
+            [Effect::ShowView(View::Postgame)]
+        );
+        assert_eq!(machine.view(), View::Postgame);
+
+        // Nieudane statystyki: uzupełnianie braków w tle, ekran nadal czeka na zamknięcie Historii.
+        let mut machine = in_game_waking(false);
+        machine.step(Input::OpenHistory);
+        assert_eq!(
+            machine.step(Input::Phase("EndOfGame".into())),
+            [Effect::StartStats(1)]
+        );
+
+        assert_eq!(
+            machine.step(Input::StatsFailed(1)),
+            [Effect::StartBackfill, Effect::EmitState]
+        );
+        assert_eq!(machine.view(), View::History);
+        assert_eq!(
+            machine.step(Input::CloseHistory),
+            [Effect::ShowView(View::Postgame)]
+        );
+        assert_eq!(machine.view(), View::Postgame);
+    }
+
+    #[test]
+    fn a_new_game_or_lost_client_drops_the_deferred_postgame_in_history() {
+        // Nowy mecz w otwartej Historii zamyka stary „Koniec gry”: po zamknięciu Historii widać „Gra”.
+        let mut machine = in_game_waking(false);
+        machine.step(Input::OpenHistory);
+        assert_eq!(
+            machine.step(Input::Phase("EndOfGame".into())),
+            [Effect::StartStats(1)]
+        );
+
+        let effects = machine.step(session("ChampSelect", 2));
+
+        assert!(effects.contains(&Effect::GameFound), "{effects:?}");
+        assert!(!effects.contains(&Effect::ShowView(View::Postgame)));
+        assert_eq!(machine.view(), View::History);
+        assert_eq!(
+            machine.step(Input::CloseHistory),
+            [Effect::ShowView(View::Now)]
+        );
+        assert_eq!(machine.view(), View::Now);
+
+        // Zniknięcie klienta czyści oczekujący „Koniec gry”.
+        let mut machine = in_game_waking(false);
+        machine.step(Input::OpenHistory);
+        assert_eq!(
+            machine.step(Input::Phase("EndOfGame".into())),
+            [Effect::StartStats(1)]
+        );
+        machine.step(Input::ClientGone);
+        let effects = machine.step(Input::ClientAbsent);
+        assert!(show_views(&effects).is_empty(), "{effects:?}");
+        assert_eq!(machine.view(), View::History);
+        assert_eq!(
+            machine.step(Input::CloseHistory),
+            [Effect::ShowView(View::Now)]
+        );
+
+        // Reset danych czyści oczekujący „Koniec gry” i wraca na pierwsze uruchomienie.
+        let mut machine = in_game_waking(false);
+        machine.step(Input::OpenHistory);
+        assert_eq!(
+            machine.step(Input::Phase("EndOfGame".into())),
+            [Effect::StartStats(1)]
+        );
+        machine.step(Input::SetupReset);
+        assert_eq!(machine.view(), View::Setup);
+        assert_eq!(machine.step(Input::SetupCompleted), [Effect::EmitState]);
+        assert_eq!(machine.view(), View::Now);
+    }
+
+    #[test]
+    fn an_outside_game_in_history_drops_the_deferred_postgame_and_the_old_game() {
+        // #47 MED-2: koniec gry przy otwartej „Historii” (wzbudzanie wyłączone) zostawia
+        // oczekujący „Koniec gry”, a potem przychodzi sesja gry poza zakresem: poprzedni mecz nie
+        // może zostać bieżący, bo po zamknięciu „Historii” „Teraz” pokazywałoby jego karty jak
+        // trwające, a `inProgressGameId` byłby zły.
+        let mut machine = in_game_waking(false);
+        machine.step(Input::OpenHistory);
+        assert_eq!(
+            machine.step(Input::Phase("EndOfGame".into())),
+            [Effect::StartStats(1)]
+        );
+        assert!(machine.postgame_after_history);
+
+        let effects = machine.step(game(
+            "InProgress",
+            "PRACTICETOOL",
+            4000,
+            11,
+            vec![member("ja")],
+        ));
+
+        assert!(effects.contains(&Effect::EmitState), "{effects:?}");
+        assert!(!effects.contains(&Effect::ShowView(View::Postgame)));
+        assert_eq!(machine.view(), View::History);
+        assert!(!machine.postgame_after_history);
+        assert_eq!(machine.current_game(), None);
+        assert_eq!(machine.last_game(), None);
+        assert_eq!(machine.outside(), Some(Outside::Training));
+        // „Koniec gry” starego meczu nie wraca po zamknięciu Historii — „Teraz” jest w spoczynku.
+        assert_eq!(
+            machine.step(Input::CloseHistory),
+            [Effect::ShowView(View::Now)]
+        );
+        assert_eq!(machine.view(), View::Now);
+        assert_eq!(machine.current_game(), None);
+    }
+
+    #[test]
+    fn an_outside_game_with_the_current_id_forgets_its_skeleton_and_drops_the_deferred_postgame() {
+        // #47 MED-2: gra poza zakresem z tym samym identyfikatorem co zakończony mecz w Historii
+        // (np. odczyt ujawnił TFT) — szkielet tego meczu znika z bazy, a stan poprzedniego meczu
+        // też jest kasowany.
+        let mut machine = in_game_waking(false);
+        machine.step(Input::OpenHistory);
+        assert_eq!(
+            machine.step(Input::Phase("EndOfGame".into())),
+            [Effect::StartStats(1)]
+        );
+
+        let Input::Session(mut tft) = session("InProgress", 1) else {
+            unreachable!()
+        };
+        tft.game_data.queue.map_id = crate::matches::TFT_MAP_ID;
+        let effects = machine.step(Input::Session(tft));
+
+        assert!(effects.contains(&Effect::ForgetGame(1)), "{effects:?}");
+        assert!(effects.contains(&Effect::EmitState), "{effects:?}");
+        assert!(!effects.contains(&Effect::ShowView(View::Postgame)));
+        assert_eq!(machine.view(), View::History);
+        assert!(!machine.postgame_after_history);
+        assert_eq!(machine.current_game(), None);
+        assert_eq!(machine.last_game(), None);
+        assert_eq!(machine.outside(), Some(Outside::Tft));
+        assert!(machine.step(Input::FullMatchSaved(1)).is_empty());
+        assert_eq!(
+            machine.step(Input::CloseHistory),
+            [Effect::ShowView(View::Now)]
+        );
+        assert_eq!(machine.view(), View::Now);
+    }
+
+    #[test]
+    fn a_new_game_phase_in_history_drops_the_deferred_postgame_before_its_session() {
+        // #47 MED-3: po końcu gry w otwartej „Historii” (wzbudzanie wyłączone) sama faza nowej gry
+        // — bez sesji, która w ARAM: Chaos potrafi przyjść kilkanaście sekund później — musi
+        // zdjąć oczekujący „Koniec gry” starego meczu. Inaczej zamknięcie „Historii” w tym oknie
+        // pokazałoby „Koniec gry” starego meczu, a sesja nowej gry zrobiłaby skok na „Teraz”.
+        for phase in ["ChampSelect", "GameStart", "InProgress", "Reconnect"] {
+            let mut machine = in_game_waking(false);
+            machine.step(Input::OpenHistory);
+            assert_eq!(
+                machine.step(Input::Phase("EndOfGame".into())),
+                [Effect::StartStats(1)]
+            );
+            assert!(machine.postgame_after_history, "{phase}");
+
+            let effects = machine.step(Input::Phase(phase.into()));
+
+            assert_eq!(
+                effects,
+                [Effect::EmitState, Effect::LoadSession],
+                "{phase}: {effects:?}"
+            );
+            assert!(!effects.contains(&Effect::ShowView(View::Postgame)));
+            assert_eq!(machine.view(), View::History, "{phase}");
+            assert!(!machine.postgame_after_history, "{phase}");
+            assert_eq!(machine.current_game(), None, "{phase}");
+            assert_eq!(machine.last_game(), None, "{phase}");
+            assert_eq!(
+                machine.step(Input::CloseHistory),
+                [Effect::ShowView(View::Now)],
+                "{phase}"
+            );
+            assert_eq!(machine.view(), View::Now, "{phase}");
+        }
+    }
+
+    #[test]
     fn without_waking_a_new_game_still_takes_over_other_screens() {
         // Chroniona jest tylko „Historia”: z „Teraz” i z „Koniec gry” nowy mecz pokazuje się jak dotąd.
         let mut machine = in_game_waking(false);
@@ -1217,7 +1570,9 @@ mod tests {
 
     #[test]
     fn an_ended_game_shows_the_postgame_screen_also_from_history() {
-        // Jak koniec meczu widzianego od początku [D20]: „Koniec gry” zastępuje otwartą „Historię”.
+        // Jak koniec meczu widzianego od początku [D20]: przy włączonym wzbudzaniu (domyślnym
+        // w `Machine::new`) „Koniec gry” zastępuje otwartą „Historię”. Przy wyłączonym wzbudzaniu
+        // „Historia” zostaje do zamknięcia (osobny test).
         let mut machine = Machine::new(true);
         machine.step(Input::OpenHistory);
         machine.step(Input::Phase("EndOfGame".into()));

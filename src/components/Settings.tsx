@@ -219,7 +219,8 @@ export function Settings({
     onClose();
   };
 
-  // Esc wraca do zakładki „Gra” niezależnie od tego, gdzie jest fokus.
+  // Esc zamyka ustawienia (wraca do zakładki pod nimi: „Gra” — Historia jest zamykana
+  // przy otwieraniu Ustawień) niezależnie od tego, gdzie jest fokus.
   const latestClose = useRef(close);
   latestClose.current = close;
   useEffect(() => {
