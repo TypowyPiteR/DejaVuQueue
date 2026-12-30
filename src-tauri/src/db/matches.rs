@@ -8,44 +8,44 @@ use crate::model::{MatchPlayerRecord, MatchRecord};
 const MATCH_COLUMNS: &str = "game_id, account_puuid, created_at_ms, duration_s, queue_id, queue_name, \
      map_id, owner_team, owner_win, game_version, stats_fetched";
 
-/// Zapisuje szkielet meczu (i konto oraz graczy, których jeszcze nie ma); idempotentny
-/// i nie nadpisuje pól, które już są wypełnione. Drużyny i postacie bierze z nowszej sesji.
-pub fn upsert_skeleton(conn: &Connection, rec: &MatchRecord) -> AppResult<()> {
-    let tx = conn.unchecked_transaction()?;
-    upsert_account(&tx, rec)?;
-    for player in &rec.players {
-        upsert_player(&tx, player, rec.created_at_ms)?;
-    }
-    tx.execute(
-        r#"
-        INSERT INTO "match" (game_id, account_puuid, created_at_ms, duration_s, queue_id, queue_name,
-                             map_id, owner_team, owner_win, game_version, stats_fetched)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0)
-        ON CONFLICT (game_id) DO UPDATE SET
+/// Wiersz meczu wstawiony przy konflikcie: szkielet uzupełnia tylko puste pola i nigdy nie
+/// dotyka meczu, który ma już statystyki (`WHERE "match".stats_fetched = 0`).
+const SKELETON_CONFLICT: &str = r#"
             duration_s   = coalesce("match".duration_s, excluded.duration_s),
             queue_id     = CASE WHEN excluded.queue_id = 0 THEN "match".queue_id ELSE excluded.queue_id END,
             queue_name   = CASE WHEN excluded.queue_name = '' THEN "match".queue_name ELSE excluded.queue_name END,
             map_id       = CASE WHEN excluded.map_id = 0 THEN "match".map_id ELSE excluded.map_id END,
             owner_win    = coalesce("match".owner_win, excluded.owner_win),
             game_version = coalesce("match".game_version, excluded.game_version),
-            owner_team   = CASE WHEN "match".stats_fetched = 0 THEN excluded.owner_team ELSE "match".owner_team END
-        "#,
-        params![
-            rec.game_id,
-            rec.account_puuid,
-            rec.created_at_ms,
-            rec.duration_s,
-            rec.queue_id,
-            rec.queue_name,
-            rec.map_id,
-            rec.owner_team,
-            rec.owner_win,
-            rec.game_version,
-        ],
-    )?;
+            owner_team   = excluded.owner_team
+        WHERE "match".stats_fetched = 0"#;
+
+/// Wiersz meczu wstawiony przy konflikcie: pełny mecz ma ostateczne dane i ustawia
+/// `stats_fetched = 1`.
+const FULL_CONFLICT: &str = r#"
+            created_at_ms = excluded.created_at_ms,
+            duration_s    = excluded.duration_s,
+            queue_id      = excluded.queue_id,
+            queue_name    = CASE WHEN excluded.queue_name = '' THEN "match".queue_name ELSE excluded.queue_name END,
+            map_id        = CASE WHEN excluded.map_id = 0 THEN "match".map_id ELSE excluded.map_id END,
+            owner_team    = excluded.owner_team,
+            owner_win     = excluded.owner_win,
+            game_version  = excluded.game_version,
+            stats_fetched = 1"#;
+
+/// Zapisuje szkielet meczu (i konto oraz graczy, których jeszcze nie ma); idempotentny
+/// i nie nadpisuje pól, które już są wypełnione. Drużyny i postacie bierze z nowszej sesji.
+/// Meczu ze statystykami nie dotyka wcale [design §18].
+pub fn upsert_skeleton(conn: &Connection, rec: &MatchRecord) -> AppResult<()> {
+    // Szkielet nigdy nie dotyka meczu, który ma już statystyki: nie nadpisuje pól, nie
+    // przestawia drużyn i nie dopisuje graczy [design §18; baza-spec-4].
+    if has_stats(conn, rec.game_id)? {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    upsert_match(&tx, rec, false, SKELETON_CONFLICT)?;
     // Skład z tego odczytu jest bieżący: gracze, których już w nim nie ma, nie zostają
     // w szkieletcie (inaczej ponowny odczyt z innym składem sumuje stare i nowe karty).
-    // Meczu ze statystykami nie ruszamy — tam skład ustala pełny mecz [recenzja 0.2.0..0.2.3].
     // Odczyt z samym właścicielem to fallback niepełnej sesji (puste drużyny), a odczyt z jedną
     // drużyną bywa sesją, w której klient jeszcze nie ujawnił przeciwników — nic nie kasuje
     // [recenzja pełna, przedwydaniowa].
@@ -81,26 +81,35 @@ pub fn upsert_skeleton(conn: &Connection, rec: &MatchRecord) -> AppResult<()> {
 /// i usuwa występy graczy, którzy ostatecznie nie zagrali w tym meczu.
 pub fn upsert_full(conn: &Connection, rec: &MatchRecord) -> AppResult<()> {
     let tx = conn.unchecked_transaction()?;
-    upsert_account(&tx, rec)?;
+    upsert_match(&tx, rec, true, FULL_CONFLICT)?;
+    tx.execute("DELETE FROM match_player WHERE game_id = ?1", [rec.game_id])?;
     for player in &rec.players {
-        upsert_player(&tx, player, rec.created_at_ms)?;
+        write_match_player(&tx, rec.game_id, player)?;
     }
-    tx.execute(
+    tx.commit()?;
+    Ok(())
+}
+
+/// Wspólny zapis meczu: konto, gracze i wiersz `"match"` z podanym zachowaniem przy konflikcie.
+fn upsert_match(
+    tx: &Transaction,
+    rec: &MatchRecord,
+    stats_fetched: bool,
+    conflict: &str,
+) -> AppResult<()> {
+    upsert_account(tx, rec)?;
+    for player in &rec.players {
+        upsert_player(tx, player, rec.created_at_ms)?;
+    }
+    let sql = format!(
         r#"
-        INSERT INTO "match" (game_id, account_puuid, created_at_ms, duration_s, queue_id, queue_name,
-                             map_id, owner_team, owner_win, game_version, stats_fetched)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1)
-        ON CONFLICT (game_id) DO UPDATE SET
-            created_at_ms = excluded.created_at_ms,
-            duration_s    = excluded.duration_s,
-            queue_id      = excluded.queue_id,
-            queue_name    = CASE WHEN excluded.queue_name = '' THEN "match".queue_name ELSE excluded.queue_name END,
-            map_id        = CASE WHEN excluded.map_id = 0 THEN "match".map_id ELSE excluded.map_id END,
-            owner_team    = excluded.owner_team,
-            owner_win     = excluded.owner_win,
-            game_version  = excluded.game_version,
-            stats_fetched = 1
-        "#,
+        INSERT INTO "match" ({MATCH_COLUMNS})
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+        ON CONFLICT (game_id) DO UPDATE SET {conflict}
+        "#
+    );
+    tx.execute(
+        &sql,
         params![
             rec.game_id,
             rec.account_puuid,
@@ -112,14 +121,22 @@ pub fn upsert_full(conn: &Connection, rec: &MatchRecord) -> AppResult<()> {
             rec.owner_team,
             rec.owner_win,
             rec.game_version,
+            if stats_fetched { 1 } else { 0 },
         ],
     )?;
-    tx.execute("DELETE FROM match_player WHERE game_id = ?1", [rec.game_id])?;
-    for player in &rec.players {
-        write_match_player(&tx, rec.game_id, player)?;
-    }
-    tx.commit()?;
     Ok(())
+}
+
+/// Czy zapisany mecz ma już statystyki.
+fn has_stats(conn: &Connection, game_id: i64) -> AppResult<bool> {
+    let stats: Option<i64> = conn
+        .query_row(
+            r#"SELECT stats_fetched FROM "match" WHERE game_id = ?1"#,
+            [game_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(stats == Some(1))
 }
 
 pub fn has_match(conn: &Connection, game_id: i64) -> AppResult<bool> {
@@ -146,11 +163,18 @@ pub fn delete_unfinished(conn: &Connection, game_id: i64) -> AppResult<bool> {
     Ok(deleted > 0)
 }
 
-/// Szkielety syntetyczne ARAM [zgłoszenie 19] mają ujemne identyfikatory: zamknięcie programu
-/// w trakcie wyboru zostawia nieukończony wiersz — sprzątane na starcie programu.
+/// Usuwa porzucone szkielety bez statystyk — sprzątane na starcie programu [zgłoszenie 19]:
+/// syntetyczne mecze ARAM (ujemne identyfikatory) oraz szkielet z prawdziwym identyfikatorem,
+/// którego gra nie doszła do skutku (unik w wyborze postaci, zamknięcie programu w trakcie
+/// wyboru), a którego uzupełnianie braków nigdy nie dokończy ani nie usunie [baza-spec-5].
+///
+/// Szkielet z notatką zostaje: mecz się odbył, a notatka z niego musi doczekać uzupełnienia
+/// statystyk („notatka z tego meczu jest widoczna od początku”).
 pub fn delete_synthetic_skeletons(conn: &Connection) -> AppResult<usize> {
     let deleted = conn.execute(
-        r#"DELETE FROM "match" WHERE game_id < 0 AND stats_fetched = 0"#,
+        r#"DELETE FROM "match"
+           WHERE stats_fetched = 0
+             AND NOT EXISTS (SELECT 1 FROM note WHERE note.game_id = "match".game_id)"#,
         [],
     )?;
     Ok(deleted)
@@ -204,7 +228,9 @@ pub fn get_match(conn: &Connection, game_id: i64) -> AppResult<Option<MatchRecor
     )?;
     record.players = stmt
         .query_map([game_id], |row| {
-            let perks: [Option<i64>; 6] = [
+            // Tryb bez run zapisuje NULL-e — wtedy run po prostu nie ma (żadna kolumna nie jest
+            // wypełniona) [baza-standards-4].
+            let slots: [Option<i64>; 6] = [
                 row.get(12)?,
                 row.get(13)?,
                 row.get(14)?,
@@ -212,7 +238,10 @@ pub fn get_match(conn: &Connection, game_id: i64) -> AppResult<Option<MatchRecor
                 row.get(16)?,
                 row.get(17)?,
             ];
-            let perks = perks.map(|slot| slot.unwrap_or(0));
+            let perks = slots
+                .iter()
+                .any(Option::is_some)
+                .then(|| slots.map(|slot| slot.unwrap_or(0)));
             Ok(MatchPlayerRecord {
                 puuid: row.get(0)?,
                 game_name: row.get(1)?,
@@ -226,7 +255,7 @@ pub fn get_match(conn: &Connection, game_id: i64) -> AppResult<Option<MatchRecor
                 win: row.get(9)?,
                 spell1_id: row.get(10)?,
                 spell2_id: row.get(11)?,
-                perks: row.get::<_, Option<i64>>(12)?.map(|_| perks),
+                perks,
                 perk_primary_style: row.get(18)?,
                 perk_sub_style: row.get(19)?,
                 stats_json: row.get(20)?,
@@ -279,8 +308,14 @@ fn upsert_player(tx: &Transaction, player: &MatchPlayerRecord, at_ms: i64) -> Ap
 }
 
 /// Występ gracza; statystyki już zapisane nie są nadpisywane (szkielet po pełnym meczu).
+/// Drużyny i właściciela nie cofa szkielet zapisany po pełnym meczu Areny (drużyny 1..8).
 fn write_match_player(tx: &Transaction, game_id: i64, player: &MatchPlayerRecord) -> AppResult<()> {
-    let perks = player.perks.unwrap_or([0; 6]);
+    // Brak run (albo same zera — tryb bez run) to NULL w kolumnach run, nie sześć zer
+    // [baza-standards-4].
+    let perks = player
+        .perks
+        .filter(|perks| perks.iter().any(|perk| *perk != 0));
+    let slot = |index: usize| perks.map(|perks| perks[index]);
     tx.execute(
         r#"
         INSERT INTO match_player (game_id, puuid, team, is_owner, champion_id, kills, deaths, assists,
@@ -288,8 +323,10 @@ fn write_match_player(tx: &Transaction, game_id: i64, player: &MatchPlayerRecord
                                   perk_primary_style, perk_sub_style, stats_json)
         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
         ON CONFLICT (game_id, puuid) DO UPDATE SET
-            team      = excluded.team,
-            is_owner  = excluded.is_owner,
+            team      = CASE WHEN EXISTS (SELECT 1 FROM "match" WHERE game_id = ?1 AND stats_fetched = 1)
+                             THEN match_player.team ELSE excluded.team END,
+            is_owner  = CASE WHEN EXISTS (SELECT 1 FROM "match" WHERE game_id = ?1 AND stats_fetched = 1)
+                             THEN match_player.is_owner ELSE excluded.is_owner END,
             champion_id = CASE
                 WHEN match_player.kills IS NOT NULL THEN match_player.champion_id
                 WHEN excluded.champion_id = 0 THEN match_player.champion_id
@@ -323,12 +360,12 @@ fn write_match_player(tx: &Transaction, game_id: i64, player: &MatchPlayerRecord
             player.win,
             player.spell1_id,
             player.spell2_id,
-            perks[0],
-            perks[1],
-            perks[2],
-            perks[3],
-            perks[4],
-            perks[5],
+            slot(0),
+            slot(1),
+            slot(2),
+            slot(3),
+            slot(4),
+            slot(5),
             player.perk_primary_style,
             player.perk_sub_style,
             player.stats_json,
@@ -359,16 +396,29 @@ mod tests {
     }
 
     #[test]
-    fn delete_synthetic_skeletons_removes_only_negative_unfinished_matches() {
+    fn delete_synthetic_skeletons_removes_only_unfinished_matches_without_notes() {
+        // Sprzątane są syntetyczne szkielety ARAM (ujemne identyfikatory) i szkielety meczu
+        // z prawdziwym identyfikatorem, którego gra nie doszła do skutku — także bez notatki.
+        // Szkielet z notatką i mecz ze statystykami zostają [baza-spec-5].
         let db = open_in_memory().unwrap();
         let conn = db.lock().unwrap();
 
         upsert_skeleton(&conn, &record(-42, 1000, None, &five_vs_five_skeleton())).unwrap();
+        upsert_skeleton(&conn, &record(1, 1000, None, &five_vs_five_skeleton())).unwrap();
+        upsert_skeleton(&conn, &record(3, 1000, None, &five_vs_five_skeleton())).unwrap();
         upsert_full(&conn, &record(2, 1000, Some(true), &five_vs_five())).unwrap();
+        conn.execute(
+            "INSERT INTO note (puuid, game_id, text, created_at_ms, updated_at_ms)
+             VALUES ('p1', 3, 'gra agresywnie', 1, 1)",
+            [],
+        )
+        .unwrap();
 
-        assert_eq!(delete_synthetic_skeletons(&conn).unwrap(), 1);
+        assert_eq!(delete_synthetic_skeletons(&conn).unwrap(), 2);
         assert!(!has_match(&conn, -42).unwrap());
+        assert!(!has_match(&conn, 1).unwrap());
         assert!(has_match(&conn, 2).unwrap());
+        assert!(has_match(&conn, 3).unwrap());
         assert_eq!(delete_synthetic_skeletons(&conn).unwrap(), 0);
     }
 
@@ -400,7 +450,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             (1..=10).map(Some).collect::<Vec<_>>()
         );
-        assert_eq!(saved.players[0].perks, Some([0; 6]));
+        // Testowe mecze mają same zera w runach — brak run czytany jako `None`, nie `Some([0; 6])`.
+        assert_eq!(saved.players[0].perks, None);
 
         let rows: i64 = conn
             .query_row(r#"SELECT count(*) FROM "match""#, [], |row| row.get(0))
@@ -408,6 +459,50 @@ mod tests {
         assert_eq!(rows, 1);
         assert!(!has_match(&conn, 2).unwrap());
         assert!(get_match(&conn, 2).unwrap().is_none());
+    }
+
+    #[test]
+    fn zero_perks_are_stored_as_absent_and_real_perks_survive() {
+        // Tryb bez run (same zera) nie udaje run: kolumny perk0..perk5 są NULL, a odczyt daje
+        // `None`. Prawdziwe runy zapisują się i czytają bez zmian [baza-standards-4].
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        let mut rec = record(1, 1000, Some(true), &five_vs_five());
+        rec.players[0].perks = Some([8112, 8126, 8139, 8105, 8299, 8304]);
+        rec.players[1].perks = Some([0; 6]);
+        rec.players[2].perks = None;
+        upsert_full(&conn, &rec).unwrap();
+
+        let saved = get_match(&conn, 1).unwrap().expect("pełny mecz");
+        let perks = |puuid: &str| -> Option<[i64; 6]> {
+            saved
+                .players
+                .iter()
+                .find(|player| player.puuid == puuid)
+                .expect(puuid)
+                .perks
+        };
+        assert_eq!(perks(OWNER), Some([8112, 8126, 8139, 8105, 8299, 8304]));
+        assert_eq!(perks("p1"), None);
+        assert_eq!(perks("p2"), None);
+        let stored: [Option<i64>; 6] = conn
+            .query_row(
+                "SELECT perk0, perk1, perk2, perk3, perk4, perk5 FROM match_player
+                 WHERE game_id = 1 AND puuid = 'p1'",
+                [],
+                |row| {
+                    Ok([
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ])
+                },
+            )
+            .unwrap();
+        assert_eq!(stored, [None; 6]);
     }
 
     #[test]
@@ -455,6 +550,50 @@ mod tests {
         upsert_skeleton(&conn, &record(1, 1000, None, &five_vs_five_skeleton())).unwrap();
 
         assert_eq!(get_match(&conn, 1).unwrap(), full);
+    }
+
+    #[test]
+    fn skeleton_upsert_never_touches_a_full_arena_match() {
+        // Pełny mecz Areny ma drużyny 1..8, a szkielet z sesji — tylko 100/200 i połowę lobby;
+        // szkielet z innymi polami i dodatkowym graczem nie może niczego w nim zmienić
+        // [design §18; baza-spec-4; baza-standards-3].
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        let arena = [
+            spec(OWNER, 2, true, 1),
+            spec("partner", 2, false, 2),
+            spec("w1", 1, false, 3),
+            spec("e1", 5, false, 6),
+        ];
+        let mut arena_rec = record(1, 1000, Some(true), &arena);
+        arena_rec.owner_team = 2;
+        upsert_full(&conn, &arena_rec).unwrap();
+        let full = get_match(&conn, 1).unwrap();
+
+        let mut skeleton = record(
+            1,
+            1000,
+            None,
+            &[
+                spec(OWNER, 100, true, 0),
+                spec("partner", 200, false, 0),
+                spec("dodany", 200, false, 0),
+            ],
+        );
+        skeleton.queue_id = 1700;
+        skeleton.queue_name = "Arena".into();
+        skeleton.map_id = 30;
+        upsert_skeleton(&conn, &skeleton).unwrap();
+
+        assert_eq!(get_match(&conn, 1).unwrap(), full);
+        let players: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM match_player WHERE game_id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(players, 4, "szkielet nie dopisuje graczy do pełnego meczu");
     }
 
     #[test]

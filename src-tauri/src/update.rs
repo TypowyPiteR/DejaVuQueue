@@ -153,7 +153,8 @@ fn http() -> AppResult<reqwest::Client> {
         .build()?)
 }
 
-async fn get_bytes(url: &str, headers: &[(String, String)]) -> AppResult<Vec<u8>> {
+/// Wysyła żądanie GET z podanymi nagłówkami; odpowiedź spoza 2xx to błąd ze statusem.
+async fn send(url: &str, headers: &[(String, String)]) -> AppResult<reqwest::Response> {
     let mut request = http()?.get(url);
     for (name, value) in headers {
         request = request.header(name.as_str(), value.as_str());
@@ -166,7 +167,11 @@ async fn get_bytes(url: &str, headers: &[(String, String)]) -> AppResult<Vec<u8>
             &[&status.to_string()],
         ));
     }
-    Ok(response.bytes().await?.to_vec())
+    Ok(response)
+}
+
+async fn get_bytes(url: &str, headers: &[(String, String)]) -> AppResult<Vec<u8>> {
+    Ok(send(url, headers).await?.bytes().await?.to_vec())
 }
 
 /// Czy jest nowsza wersja niż `current`; błąd połączenia lub manifestu to `Err`.
@@ -184,18 +189,7 @@ pub async fn download(
     update: &Update,
     progress: &(dyn Fn(u32) + Send + Sync),
 ) -> AppResult<Vec<u8>> {
-    let mut request = http()?.get(&update.url);
-    for (name, value) in update_headers() {
-        request = request.header(name.as_str(), value.as_str());
-    }
-    let mut response = request.send().await?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(AppError::core_args(
-            "core.error.serverStatus",
-            &[&status.to_string()],
-        ));
-    }
+    let mut response = send(&update.url, &update_headers()).await?;
     let total = response.content_length().filter(|total| *total > 0);
     let mut bytes = Vec::new();
     loop {
@@ -386,6 +380,35 @@ mod tests {
         let outcome = check(&source, "0.1.0").await;
 
         assert!(outcome.is_err());
+    }
+
+    #[tokio::test]
+    async fn non_success_status_is_reported_with_the_server_code() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = [0_u8; 1024];
+            let _ = socket.read(&mut buffer).await;
+            socket
+                .write_all(
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        });
+        let url = format!("http://127.0.0.1:{port}/latest.json");
+
+        let error = get_bytes(&url, &update_headers()).await.unwrap_err();
+        // Serwer odpowiada raz; czekanie z limitem, żeby błąd połączenia nie zawiesił testu.
+        let _ = tokio::time::timeout(Duration::from_secs(5), server).await;
+
+        assert!(
+            error.user_message(crate::texts::Lang::Pl).contains("503"),
+            "{error}"
+        );
     }
 
     #[test]

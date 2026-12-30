@@ -127,7 +127,7 @@ fn stamp(ms: i64) -> String {
 }
 
 /// Data gregoriańska (rok, miesiąc, dzień) dla dnia `days` od 1970-01-01 (algorytm Hinnanta).
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
+pub(crate) fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let day_of_era = z - era * 146_097;
@@ -149,7 +149,8 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     )
 }
 
-fn now_ms() -> i64 {
+/// Bieżący czas w milisekundach od epoki (0, gdy zegar jest przed nią).
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64)
@@ -520,6 +521,12 @@ mod tests {
         assert!(
             !in_first.contains("dejavu-queue.sqlite") && !in_second.contains("dejavu-queue.sqlite")
         );
+    }
+
+    #[test]
+    fn now_ms_is_a_current_epoch_timestamp_in_milliseconds() {
+        let now = now_ms();
+        assert!(now > 1_600_000_000_000, "{now}");
     }
 
     #[test]

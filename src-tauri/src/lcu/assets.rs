@@ -165,11 +165,7 @@ impl AssetCache {
             return Some(path);
         }
         if kind == AssetKind::Profile {
-            let png = self
-                .data_dir
-                .join("ikony")
-                .join(kind.folder())
-                .join(format!("{id}.png"));
+            let png = path.with_extension("png");
             return png.is_file().then_some(png);
         }
         None
@@ -186,13 +182,16 @@ impl AssetCache {
         if let Some(path) = self.cached(kind, id) {
             return Ok(path);
         }
+        // Lista przedmiotów, zaklęć lub run jest w pamięci podręcznej bazy; klient jest już
+        // połączony, więc fabryka oddaje ten sam klient.
+        let factory: ClientFactory<'_> = &|| -> AppResult<LcuClient> { Ok(lcu.clone()) };
         let remote = match kind {
             AssetKind::Champion => format!("/lol-game-data/assets/v1/champion-icons/{id}.png"),
             // Ikony przywoływaczy klient podaje tylko jako JPEG (sprawdzone na żywym kliencie 2026-12-25).
             AssetKind::Profile => format!("/lol-game-data/assets/v1/profile-icons/{id}.jpg"),
-            AssetKind::Item => icon_of::<ItemMeta>(db, lcu, "items", ITEMS_URL, id).await?,
-            AssetKind::Spell => icon_of::<SpellMeta>(db, lcu, "spells", SPELLS_URL, id).await?,
-            AssetKind::Perk => icon_of::<PerkMeta>(db, lcu, "perks", PERKS_URL, id).await?,
+            AssetKind::Item => icon_of::<ItemMeta>(db, factory, "items", ITEMS_URL, id).await?,
+            AssetKind::Spell => icon_of::<SpellMeta>(db, factory, "spells", SPELLS_URL, id).await?,
+            AssetKind::Perk => icon_of::<PerkMeta>(db, factory, "perks", PERKS_URL, id).await?,
         };
         let bytes = lcu.get_bytes(&remote).await?;
         let path = self.path(kind, id);
@@ -201,35 +200,38 @@ impl AssetCache {
     }
 }
 
+/// Lista z pamięcią podręczną w bazie (ważna tydzień): świeża nie woła klienta, przeterminowana
+/// jest odświeżana, a gdy klient nie odpowiada — zostaje stara. Klient jest tworzony dopiero przy
+/// odświeżaniu, więc świeży wpis nie dotyka klienta.
+async fn cached_list<T>(
+    db: &Db,
+    client: ClientFactory<'_>,
+    key: &str,
+    url: &str,
+) -> AppResult<Vec<T>>
+where
+    T: DeserializeOwned + Serialize,
+{
+    game_data_async(db, key, WEEK_MS, async { client()?.get_json(url).await }).await
+}
+
 /// Nazwa i cena przedmiotu z listy w pamięci podręcznej (co tydzień odświeżanej).
 pub async fn item_meta(db: &Db, id: i64, client: ClientFactory<'_>) -> AppResult<Option<ItemMeta>> {
-    let items: Vec<ItemMeta> = game_data_async(db, "items", WEEK_MS, async {
-        client()?.get_json(ITEMS_URL).await
-    })
-    .await?;
+    let items = items(db, client).await?;
     Ok(items.into_iter().find(|item| item.id == id))
 }
 
 /// Pełne listy z pamięcią podręczną (dla ekranów, które potrzebują wielu rzeczy naraz).
 pub async fn items(db: &Db, client: ClientFactory<'_>) -> AppResult<Vec<ItemMeta>> {
-    game_data_async(db, "items", WEEK_MS, async {
-        client()?.get_json(ITEMS_URL).await
-    })
-    .await
+    cached_list(db, client, "items", ITEMS_URL).await
 }
 
 pub async fn summoner_spells(db: &Db, client: ClientFactory<'_>) -> AppResult<Vec<SpellMeta>> {
-    game_data_async(db, "spells", WEEK_MS, async {
-        client()?.get_json(SPELLS_URL).await
-    })
-    .await
+    cached_list(db, client, "spells", SPELLS_URL).await
 }
 
 pub async fn perks(db: &Db, client: ClientFactory<'_>) -> AppResult<Vec<PerkMeta>> {
-    game_data_async(db, "perks", WEEK_MS, async {
-        client()?.get_json(PERKS_URL).await
-    })
-    .await
+    cached_list(db, client, "perks", PERKS_URL).await
 }
 
 /// Identyfikatory postaci z ich nazwami.
@@ -237,32 +239,40 @@ pub async fn champion_names(
     db: &Db,
     client: ClientFactory<'_>,
 ) -> AppResult<BTreeMap<i64, String>> {
-    let list: Vec<ChampionSummary> = game_data_async(db, "champions", WEEK_MS, async {
-        client()?.get_json(CHAMPIONS_URL).await
-    })
-    .await?;
+    let list: Vec<ChampionSummary> = cached_list(db, client, "champions", CHAMPIONS_URL).await?;
     Ok(list
         .into_iter()
         .map(|champion| (champion.id, champion.name))
         .collect())
 }
 
-/// Lista z pamięcią podręczną w bazie: świeża nie woła klienta, przeterminowana jest odświeżana,
-/// a gdy klient nie odpowiada — zostaje stara.
-async fn lookup<T>(db: &Db, lcu: &LcuClient, key: &str, url: &str, id: i64) -> AppResult<Option<T>>
+/// Rzecz z listy o danym identyfikatorze; lista jest wspólna z [`cached_list`].
+async fn lookup<T>(
+    db: &Db,
+    client: ClientFactory<'_>,
+    key: &str,
+    url: &str,
+    id: i64,
+) -> AppResult<Option<T>>
 where
     T: DeserializeOwned + Serialize + WithIcon,
 {
-    let list: Vec<T> = game_data_async(db, key, WEEK_MS, async { lcu.get_json(url).await }).await?;
+    let list: Vec<T> = cached_list(db, client, key, url).await?;
     Ok(list.into_iter().find(|entry| entry.id() == id))
 }
 
 /// Ścieżka ikony rzeczy na kliencie (bez adresu); brak rzeczy na liście to `NotFound`.
-async fn icon_of<T>(db: &Db, lcu: &LcuClient, key: &str, url: &str, id: i64) -> AppResult<String>
+async fn icon_of<T>(
+    db: &Db,
+    client: ClientFactory<'_>,
+    key: &str,
+    url: &str,
+    id: i64,
+) -> AppResult<String>
 where
     T: DeserializeOwned + Serialize + WithIcon,
 {
-    let entry = lookup::<T>(db, lcu, key, url, id).await?;
+    let entry = lookup::<T>(db, client, key, url, id).await?;
     entry
         .map(|entry| client_path(entry.icon_path()))
         .ok_or_else(|| LcuError::NotFound.into())
@@ -340,6 +350,38 @@ mod tests {
             cache.path(profile, 29),
             dir.path().join("ikony").join("profile").join("29.jpg")
         );
+    }
+
+    #[test]
+    fn cached_finds_the_file_written_by_ensure() {
+        // `cached` i `path` składają ten sam adres ikony — plik zapisany przez `ensure` jest
+        // znajdowany przy następnym odczycie [lcu-standards-1].
+        let dir = tempfile::TempDir::new().unwrap();
+        let cache = AssetCache::new(dir.path());
+        for kind in [
+            AssetKind::Champion,
+            AssetKind::Item,
+            AssetKind::Spell,
+            AssetKind::Perk,
+        ] {
+            let path = cache.path(kind, 7);
+            assert_eq!(path.extension().and_then(|ext| ext.to_str()), Some("png"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"x").unwrap();
+            assert_eq!(cache.cached(kind, 7), Some(path));
+        }
+        let profile = AssetKind::Profile;
+        let jpg = cache.path(profile, 9);
+        std::fs::create_dir_all(jpg.parent().unwrap()).unwrap();
+        std::fs::write(&jpg, b"x").unwrap();
+        assert_eq!(cache.cached(profile, 9), Some(jpg));
+        let png = cache.path(profile, 10).with_extension("png");
+        std::fs::write(&png, b"x").unwrap();
+        assert_eq!(cache.cached(profile, 10), Some(png));
+        // Pozostałe rodzaje nie szukają `.png` pod plikiem `.jpg`.
+        let item_jpg = cache.path(AssetKind::Item, 11).with_extension("jpg");
+        std::fs::write(&item_jpg, b"x").unwrap();
+        assert_eq!(cache.cached(AssetKind::Item, 11), None);
     }
 
     #[test]

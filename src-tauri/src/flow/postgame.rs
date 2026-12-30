@@ -6,6 +6,30 @@ use crate::db::summary::summary_excluding;
 use crate::error::AppResult;
 use crate::model::{MatchPlayerRecord, MatchRecord, PostgamePlayer, PostgameView};
 
+/// Gracz „Koniec gry” bez statystyk i notatek (pola uzupełniane przez wywołującego).
+fn blank_player(
+    puuid: String,
+    game_name: String,
+    tag_line: String,
+    champion_id: i64,
+    is_ally: bool,
+) -> PostgamePlayer {
+    PostgamePlayer {
+        puuid,
+        game_name,
+        tag_line,
+        champion_id,
+        is_ally,
+        kills: None,
+        deaths: None,
+        assists: None,
+        win: None,
+        matches_after: 0,
+        note: None,
+        older_notes_count: 0,
+    }
+}
+
 /// Buduje dane ekranu z zapisanego meczu (szkieletu albo pełnego meczu).
 pub fn build_postgame(db: &Db, rec: &MatchRecord) -> AppResult<PostgameView> {
     let conn = db.lock()?;
@@ -17,20 +41,21 @@ pub fn build_postgame(db: &Db, rec: &MatchRecord) -> AppResult<PostgameView> {
             0
         };
         let is_ally = rec.is_ally(player);
-        Ok(PostgamePlayer {
-            puuid: player.puuid.clone(),
-            game_name: player.game_name.clone().unwrap_or_default(),
-            tag_line: player.tag_line.clone().unwrap_or_default(),
-            champion_id: player.champion_id,
+        let mut card = blank_player(
+            player.puuid.clone(),
+            player.game_name.clone().unwrap_or_default(),
+            player.tag_line.clone().unwrap_or_default(),
+            player.champion_id,
             is_ally,
-            kills: player.kills,
-            deaths: player.deaths,
-            assists: player.assists,
-            win: result_of(rec, player, is_ally),
-            matches_after: earlier + u32::from(rec.stats_fetched),
-            note: note_for(&conn, &player.puuid, rec.game_id)?,
-            older_notes_count: older_notes_count(&conn, &player.puuid, rec.game_id)?,
-        })
+        );
+        card.kills = player.kills;
+        card.deaths = player.deaths;
+        card.assists = player.assists;
+        card.win = result_of(rec, player, is_ally);
+        card.matches_after = earlier + u32::from(rec.stats_fetched);
+        card.note = note_for(&conn, &player.puuid, rec.game_id)?;
+        card.older_notes_count = older_notes_count(&conn, &player.puuid, rec.game_id)?;
+        Ok(card)
     };
 
     let others = rec
@@ -41,34 +66,27 @@ pub fn build_postgame(db: &Db, rec: &MatchRecord) -> AppResult<PostgameView> {
         .collect::<AppResult<Vec<_>>>()?;
     let owner = rec.players.iter().find(|player| player.is_owner);
     let me = match owner {
-        Some(owner) => PostgamePlayer {
-            puuid: owner.puuid.clone(),
-            game_name: owner.game_name.clone().unwrap_or_default(),
-            tag_line: owner.tag_line.clone().unwrap_or_default(),
-            champion_id: owner.champion_id,
-            is_ally: true,
-            kills: owner.kills,
-            deaths: owner.deaths,
-            assists: owner.assists,
-            win: result_of(rec, owner, true),
-            matches_after: 0,
-            note: None,
-            older_notes_count: 0,
-        },
-        None => PostgamePlayer {
-            puuid: rec.account_puuid.clone(),
-            game_name: String::new(),
-            tag_line: String::new(),
-            champion_id: 0,
-            is_ally: true,
-            kills: None,
-            deaths: None,
-            assists: None,
-            win: None,
-            matches_after: 0,
-            note: None,
-            older_notes_count: 0,
-        },
+        Some(owner) => {
+            let mut card = blank_player(
+                owner.puuid.clone(),
+                owner.game_name.clone().unwrap_or_default(),
+                owner.tag_line.clone().unwrap_or_default(),
+                owner.champion_id,
+                true,
+            );
+            card.kills = owner.kills;
+            card.deaths = owner.deaths;
+            card.assists = owner.assists;
+            card.win = result_of(rec, owner, true);
+            card
+        }
+        None => blank_player(
+            rec.account_puuid.clone(),
+            String::new(),
+            String::new(),
+            0,
+            true,
+        ),
     };
 
     // Sojusznicy pierwsi, przeciwnicy po nich.

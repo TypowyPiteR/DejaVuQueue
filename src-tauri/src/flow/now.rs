@@ -4,12 +4,46 @@ use crate::db::Db;
 use crate::db::players::shared_matches;
 use crate::db::summary::{latest_note, summary_excluding};
 use crate::error::AppResult;
-use crate::model::{MatchPlayerRecord, MatchRecord, NowPlayer, NowView};
+use crate::model::{
+    MatchLine, MatchPlayerRecord, MatchRecord, NowPlayer, NowView, PlayerHistory, Summary,
+};
+
+/// Ile ostatnich wspólnych meczów pokazuje dymek karty.
+pub(crate) const RECENT_MATCHES: u32 = 8;
+
+/// Historia gracza względem konta: podsumowanie wspólnych meczów (tylko gdy jakieś są),
+/// ostatnie wspólne mecze na dymek karty i ostatnia notatka. `exclude_game` wyklucza bieżący
+/// mecz (ekran „Teraz”); `None` liczy całą historię (lobby).
+pub(crate) fn player_history(
+    conn: &rusqlite::Connection,
+    owner_puuid: &str,
+    puuid: &str,
+    exclude_game: Option<i64>,
+) -> AppResult<(Option<Summary>, Vec<MatchLine>, Option<String>)> {
+    let summary = summary_excluding(conn, owner_puuid, puuid, exclude_game)?;
+    Ok((
+        (summary.matches > 0).then_some(summary),
+        // `0` nie jest identyfikatorem żadnego meczu, więc nic nie jest wykluczone.
+        shared_matches(
+            conn,
+            owner_puuid,
+            puuid,
+            exclude_game.unwrap_or(0),
+            RECENT_MATCHES,
+        )?,
+        latest_note(conn, owner_puuid, puuid, exclude_game)?,
+    ))
+}
+
+/// Czy zapisany mecz jest Areną: wspólna kolejka Areny (`matches::is_arena_queue`) albo nazwa
+/// trybu „Arena” (klient podaje tryb `CHERRY`; rekord nie przechowuje trybu gry, więc przy innej
+/// kolejce wskazówką jest nazwa).
+pub(crate) fn is_arena_record(record: &MatchRecord) -> bool {
+    crate::matches::is_arena_queue(record.queue_id)
+        || record.queue_name.eq_ignore_ascii_case("Arena")
+}
 
 /// Buduje dane ekranu „Teraz” z zapisanego szkieletu bieżącego meczu.
-/// Ile ostatnich wspólnych meczów pokazuje dymek karty.
-const RECENT_MATCHES: u32 = 8;
-
 pub fn build_now(db: &Db, skeleton: &MatchRecord) -> AppResult<NowView> {
     let conn = db.lock()?;
     let player = |player: &MatchPlayerRecord| -> AppResult<NowPlayer> {
@@ -17,34 +51,25 @@ pub fn build_now(db: &Db, skeleton: &MatchRecord) -> AppResult<NowView> {
         let (summary, recent_matches, latest_note) = if player.is_owner {
             (None, Vec::new(), None)
         } else {
-            let summary = summary_excluding(
+            player_history(
                 &conn,
                 &skeleton.account_puuid,
                 &player.puuid,
                 Some(skeleton.game_id),
-            )?;
-            (
-                (summary.matches > 0).then_some(summary),
-                shared_matches(
-                    &conn,
-                    &skeleton.account_puuid,
-                    &player.puuid,
-                    skeleton.game_id,
-                    RECENT_MATCHES,
-                )?,
-                latest_note(&conn, &player.puuid)?,
-            )
+            )?
         };
         Ok(NowPlayer {
-            puuid: player.puuid.clone(),
-            game_name: player.game_name.clone().unwrap_or_default(),
-            tag_line: player.tag_line.clone().unwrap_or_default(),
+            history: PlayerHistory {
+                puuid: player.puuid.clone(),
+                game_name: player.game_name.clone().unwrap_or_default(),
+                tag_line: player.tag_line.clone().unwrap_or_default(),
+                summary,
+                last_match: recent_matches.first().cloned(),
+                latest_note,
+                recent_matches,
+            },
             champion_id: player.champion_id,
             is_ally: skeleton.is_ally(player),
-            summary,
-            last_match: recent_matches.first().cloned(),
-            latest_note,
-            recent_matches,
         })
     };
 
@@ -57,22 +82,24 @@ pub fn build_now(db: &Db, skeleton: &MatchRecord) -> AppResult<NowView> {
     let me = match skeleton.players.iter().find(|player| player.is_owner) {
         Some(owner) => player(owner)?,
         None => NowPlayer {
-            puuid: skeleton.account_puuid.clone(),
-            game_name: String::new(),
-            tag_line: String::new(),
+            history: PlayerHistory {
+                puuid: skeleton.account_puuid.clone(),
+                game_name: String::new(),
+                tag_line: String::new(),
+                summary: None,
+                last_match: None,
+                latest_note: None,
+                recent_matches: Vec::new(),
+            },
             champion_id: 0,
             is_ally: true,
-            summary: None,
-            last_match: None,
-            latest_note: None,
-            recent_matches: Vec::new(),
         },
     };
 
     Ok(NowView {
         game_id: skeleton.game_id,
         queue_name: skeleton.queue_name.clone(),
-        arena: matches!(skeleton.queue_id, 1700 | 1710),
+        arena: is_arena_record(skeleton),
         me,
         allies: others
             .iter()
@@ -122,39 +149,41 @@ mod tests {
         let view = build_now(&db, &current).unwrap();
 
         assert_eq!(view.queue_name, "ARAM");
-        assert_eq!(view.me.puuid, OWNER);
-        assert!(view.me.summary.is_none());
-        assert!(view.me.latest_note.is_none());
+        assert_eq!(view.me.history.puuid, OWNER);
+        assert!(view.me.history.summary.is_none());
+        assert!(view.me.history.latest_note.is_none());
         let ally = &view.allies[0];
         assert_eq!((view.allies.len(), view.enemies.len()), (1, 1));
-        assert_eq!(ally.puuid, "p1");
+        assert_eq!(ally.history.puuid, "p1");
         assert!(ally.is_ally);
         assert_eq!(
-            ally.summary.as_ref().map(|summary| summary.matches),
+            ally.history.summary.as_ref().map(|summary| summary.matches),
             Some(1)
         );
         assert_eq!(
-            ally.last_match
+            ally.history
+                .last_match
                 .as_ref()
                 .map(|line| (line.game_id, line.is_ally)),
             Some((1, true))
         );
-        assert_eq!(ally.latest_note, None);
+        assert_eq!(ally.history.latest_note, None);
         let enemy = &view.enemies[0];
-        assert_eq!(enemy.puuid, "e1");
+        assert_eq!(enemy.history.puuid, "e1");
         assert!(!enemy.is_ally);
         assert_eq!(
             enemy
+                .history
                 .summary
                 .as_ref()
                 .map(|summary| (summary.matches, summary.enemies)),
             Some((1, 1))
         );
         assert_eq!(
-            enemy.last_match.as_ref().map(|line| line.owner_win),
+            enemy.history.last_match.as_ref().map(|line| line.owner_win),
             Some(true)
         );
-        assert_eq!(enemy.latest_note.as_deref(), Some("unika walk"));
+        assert_eq!(enemy.history.latest_note.as_deref(), Some("unika walk"));
     }
 
     #[test]
@@ -169,7 +198,8 @@ mod tests {
             view.allies
                 .iter()
                 .chain(&view.enemies)
-                .all(|player| player.summary.is_none() && player.last_match.is_none())
+                .all(|player| player.history.summary.is_none()
+                    && player.history.last_match.is_none())
         );
         assert_eq!((view.allies.len(), view.enemies.len()), (1, 1));
     }
@@ -183,15 +213,23 @@ mod tests {
         let db = open_in_memory().unwrap();
         let mut arena = record(3, 3000, None, &lineup(false));
         arena.queue_id = 1700;
+        // Klient może oznaczyć Arenę trybem `CHERRY` przy innej kolejce: wtedy wskazówką jest
+        // nazwa trybu w rekordzie.
+        let mut cherry = record(4, 4000, None, &lineup(false));
+        cherry.queue_id = 0;
+        cherry.queue_name = "Arena".into();
         {
             let conn = db.lock().unwrap();
             upsert_skeleton(&conn, &record(2, 2000, None, &lineup(false))).unwrap();
             upsert_skeleton(&conn, &arena).unwrap();
+            upsert_skeleton(&conn, &cherry).unwrap();
         }
         let normal = get_match(&db.lock().unwrap(), 2).unwrap().unwrap();
         let arena = get_match(&db.lock().unwrap(), 3).unwrap().unwrap();
+        let cherry = get_match(&db.lock().unwrap(), 4).unwrap().unwrap();
 
         assert!(!build_now(&db, &normal).unwrap().arena);
         assert!(build_now(&db, &arena).unwrap().arena);
+        assert!(build_now(&db, &cherry).unwrap().arena);
     }
 }

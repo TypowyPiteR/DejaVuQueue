@@ -49,6 +49,11 @@ impl WindowSize {
     }
 }
 
+/// Czy `size` mieści się na monitorze; brak monitora — żaden rozmiar się nie mieści.
+fn fits(size: WindowSize, monitor: Option<PhysicalSize<u32>>) -> bool {
+    monitor.is_some_and(|screen| size.width <= screen.width && size.height <= screen.height)
+}
+
 /// Rozmiar okna do zastosowania: wybrany w ustawieniach, jeśli mieści się na monitorze; inaczej
 /// największy z trzech, który się mieści. `None` — żaden się nie mieści (albo monitor nieznany)
 /// i okno zostaje swobodne. `monitor` to rozmiar całego ekranu w pikselach.
@@ -56,12 +61,9 @@ pub fn chosen(
     configured: Option<WindowSize>,
     monitor: Option<PhysicalSize<u32>>,
 ) -> Option<WindowSize> {
-    let fits = |size: WindowSize| {
-        monitor.is_some_and(|screen| size.width <= screen.width && size.height <= screen.height)
-    };
     match configured {
-        Some(size) if fits(size) => Some(size),
-        _ => SIZES.into_iter().rev().find(|size| fits(*size)),
+        Some(size) if fits(size, monitor) => Some(size),
+        _ => SIZES.into_iter().rev().find(|size| fits(*size, monitor)),
     }
 }
 
@@ -69,9 +71,7 @@ pub fn chosen(
 pub fn offered(monitor: Option<PhysicalSize<u32>>) -> Vec<WindowSize> {
     SIZES
         .into_iter()
-        .filter(|size| {
-            monitor.is_some_and(|screen| size.width <= screen.width && size.height <= screen.height)
-        })
+        .filter(|size| fits(*size, monitor))
         .collect()
 }
 
@@ -163,6 +163,15 @@ mod tests {
             position: PhysicalPosition::new(x, y),
             size: PhysicalSize::new(width, height),
         }
+    }
+
+    #[test]
+    fn a_size_fits_when_it_is_not_bigger_than_the_screen() {
+        assert!(fits(FHD, screen(1920, 1080)));
+        assert!(fits(FHD, screen(1344, 840)));
+        assert!(!fits(FHD, screen(1343, 840)));
+        assert!(!fits(FHD, screen(1344, 839)));
+        assert!(!fits(FHD, None));
     }
 
     #[test]

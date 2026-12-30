@@ -1,27 +1,28 @@
 //! Ekran lobby: osoby z lobby klienta i ich wspólna historia z użytkownikiem — bez bieżącego meczu.
 
 use crate::db::Db;
-use crate::db::players::shared_matches;
-use crate::db::summary::{latest_note, summary_excluding};
 use crate::error::AppResult;
-use crate::model::{LobbyPlayer, LobbyView};
+use crate::model::{LobbyPlayer, LobbyView, PlayerHistory};
 
-/// Ile ostatnich wspólnych meczów pokazuje dymek karty.
-const RECENT_MATCHES: u32 = 8;
+use super::now::player_history;
+use super::state::{
+    PHASE_CHAMP_SELECT, PHASE_CHECKED_INTO_TOURNAMENT, PHASE_GAME_START, PHASE_LOBBY,
+    PHASE_MATCHMAKING, PHASE_READY_CHECK,
+};
 
 /// Fazy klienta, w których jest lobby i wolno je czytać: lobby, szukanie gry, sprawdzenie
 /// gotowości, zgłoszenie do turnieju (w Clashu zespół czeka w nim z lobby kilkanaście minut).
 pub fn is_lobby_phase(phase: &str) -> bool {
     matches!(
         phase,
-        "Lobby" | "Matchmaking" | "ReadyCheck" | "CheckedIntoTournament"
+        PHASE_LOBBY | PHASE_MATCHMAKING | PHASE_READY_CHECK | PHASE_CHECKED_INTO_TOURNAMENT
     )
 }
 
 /// Fazy, w których dane lobby zostają na ekranie: dopóki nie przyjdą karty meczu (wybór postaci,
 /// ekran ładowania), żeby między lobby a kartami nie mignęło „Czekam na rozpoczęcie gry”.
 pub fn lobby_stays(phase: &str) -> bool {
-    is_lobby_phase(phase) || matches!(phase, "ChampSelect" | "GameStart")
+    is_lobby_phase(phase) || matches!(phase, PHASE_CHAMP_SELECT | PHASE_GAME_START)
 }
 
 /// Osoba z lobby, której nazwa jest już znana.
@@ -50,24 +51,20 @@ pub fn build_lobby(
         let (summary, recent_matches, latest_note) = if person.is_me {
             (None, Vec::new(), None)
         } else {
-            let summary = summary_excluding(&conn, owner_puuid, &person.puuid, None)?;
-            (
-                (summary.matches > 0).then_some(summary),
-                // `0` nie jest identyfikatorem żadnego meczu, więc nic nie jest wykluczone.
-                shared_matches(&conn, owner_puuid, &person.puuid, 0, RECENT_MATCHES)?,
-                latest_note(&conn, &person.puuid)?,
-            )
+            player_history(&conn, owner_puuid, &person.puuid, None)?
         };
         players.push(LobbyPlayer {
-            puuid: person.puuid.clone(),
-            game_name: person.game_name.clone(),
-            tag_line: person.tag_line.clone(),
+            history: PlayerHistory {
+                puuid: person.puuid.clone(),
+                game_name: person.game_name.clone(),
+                tag_line: person.tag_line.clone(),
+                summary,
+                last_match: recent_matches.first().cloned(),
+                latest_note,
+                recent_matches,
+            },
             icon_id: person.icon_id,
             is_me: person.is_me,
-            summary,
-            last_match: recent_matches.first().cloned(),
-            latest_note,
-            recent_matches,
         });
     }
     // Sortowanie jest stabilne: pozostali zachowują kolejność z klienta.
@@ -140,23 +137,32 @@ mod tests {
         let order: Vec<&str> = view
             .members
             .iter()
-            .map(|member| member.puuid.as_str())
+            .map(|member| member.history.puuid.as_str())
             .collect();
         assert_eq!(order, [OWNER, "p2", "p1"]);
         let me = &view.members[0];
         assert!(me.is_me);
-        assert!(me.summary.is_none() && me.recent_matches.is_empty());
+        assert!(me.history.summary.is_none() && me.history.recent_matches.is_empty());
         let first = &view.members[1];
-        assert!(!first.is_me && first.summary.is_none() && first.last_match.is_none());
+        assert!(
+            !first.is_me && first.history.summary.is_none() && first.history.last_match.is_none()
+        );
         let known = &view.members[2];
         assert_eq!(known.icon_id, 7);
         assert_eq!(
-            known.summary.as_ref().map(|summary| summary.matches),
+            known
+                .history
+                .summary
+                .as_ref()
+                .map(|summary| summary.matches),
             Some(2)
         );
-        assert_eq!(known.last_match.as_ref().map(|line| line.game_id), Some(2));
-        assert_eq!(known.recent_matches.len(), 2);
-        assert_eq!(known.latest_note.as_deref(), Some("gra agresywnie"));
+        assert_eq!(
+            known.history.last_match.as_ref().map(|line| line.game_id),
+            Some(2)
+        );
+        assert_eq!(known.history.recent_matches.len(), 2);
+        assert_eq!(known.history.latest_note.as_deref(), Some("gra agresywnie"));
     }
 
     #[test]

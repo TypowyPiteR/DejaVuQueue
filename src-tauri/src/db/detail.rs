@@ -34,20 +34,10 @@ pub fn match_player_detail(
                 .filter(|item| *item != 0)
         })
         .collect();
-    // Tryb bez run zapisuje same zera — wtedy run nie ma.
+    // Tryb bez run zapisuje same zera (także wiersze z baz sprzed zapisu NULL-i) — wtedy run nie ma.
     let perks = player
         .perks
         .filter(|perks| perks.iter().any(|perk| *perk != 0));
-    let team: Vec<&MatchPlayerRecord> = record
-        .players
-        .iter()
-        .filter(|other| other.team == player.team)
-        .collect();
-    let team_kills = team.iter().filter_map(|player| player.kills).sum();
-    let team_gold = team
-        .iter()
-        .filter_map(|player| stats_of(player).and_then(|stats| stats["goldEarned"].as_i64()))
-        .sum();
     let parsed = stats
         .as_ref()
         .and_then(|stats| serde_json::from_value::<crate::model::PlayerStats>(stats.clone()).ok())
@@ -69,17 +59,8 @@ pub fn match_player_detail(
         },
         perks,
         stats: parsed,
-        team_kills,
-        team_gold,
         duration_s: record.duration_s,
     }))
-}
-
-/// Występy graczy zapisanego meczu (bez botów).
-pub fn match_player_details(conn: &Connection, game_id: i64) -> AppResult<Vec<MatchPlayerRecord>> {
-    Ok(get_match(conn, game_id)?
-        .map(|record| record.players)
-        .unwrap_or_default())
 }
 
 fn stats_of(player: &MatchPlayerRecord) -> Option<Value> {
@@ -219,29 +200,23 @@ mod tests {
     }
 
     #[test]
-    fn detail_excludes_bots_and_computes_team_totals_for_players_team() {
+    fn detail_excludes_bots_and_treats_zero_runes_as_absent() {
         let db = full_match();
         let conn = db.lock().unwrap();
 
-        // Drużyna właściciela: 14 + 15 + 16 zabójstw, suma złota trzech graczy.
-        let mine = match_player_detail(&conn, 7, "p1").unwrap().unwrap();
-        assert_eq!(mine.team_kills, 45);
-        assert_eq!(mine.team_gold, 15333 + 16333 + 17333);
-        // Przeciwnik: drużyna 200 ma dwóch graczy i runy zerowe (tryb bez run).
+        // Przeciwnik: drużyna 200 ma dwóch graczy i runy zerowe (tryb bez run) — run nie ma.
         let enemy = match_player_detail(&conn, 7, "e1").unwrap().unwrap();
-        assert_eq!(enemy.team_kills, 17 + 18);
-        assert_eq!(enemy.team_gold, 18333 + 19333);
         assert_eq!(enemy.perks, None);
         assert_eq!(
             (enemy.perk_primary_style, enemy.perk_sub_style),
             (None, None)
         );
 
-        // Boty nie są w bazie, więc nie ma ich ani na liście, ani w sumach.
-        let players = match_player_details(&conn, 7).unwrap();
+        // Boty nie są w bazie (brak puuid), więc nie mają szczegółów.
+        assert!(match_player_detail(&conn, 7, "bot").unwrap().is_none());
+        let players = get_match(&conn, 7).unwrap().unwrap().players;
         assert_eq!(players.len(), 5);
         assert!(players.iter().all(|player| !player.puuid.is_empty()));
-        assert!(match_player_detail(&conn, 7, "bot").unwrap().is_none());
     }
 
     #[test]
@@ -263,7 +238,7 @@ mod tests {
 
         assert!(match_player_detail(&conn, 2, "p1").unwrap().is_none());
         assert!(match_player_detail(&conn, 999, "p1").unwrap().is_none());
-        assert_eq!(match_player_details(&conn, 2).unwrap().len(), 2);
+        assert_eq!(get_match(&conn, 2).unwrap().unwrap().players.len(), 2);
     }
 
     #[test]

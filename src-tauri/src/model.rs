@@ -175,6 +175,9 @@ pub struct AppState {
     pub problem: Option<Problem>,
     /// Mecz bieżącego ekranu; `None`, gdy żadnego nie ma (np. po uniku w wyborze postaci).
     pub game_id: Option<i64>,
+    /// Mecz, który u klienta naprawdę trwa (wybór postaci, start, gra) — nie liczy się do „ile
+    /// gier temu” na karcie gracza [zgłoszenie 21, recenzja]; `None`, gdy żaden nie trwa.
+    pub in_progress_game_id: Option<i64>,
     /// „Pokaż okno aplikacji po wykryciu gry”: przy wyłączonej opcji nowy mecz nie ściąga
     /// użytkownika z „Historii” ani z ustawień.
     pub wake_on_game: bool,
@@ -264,20 +267,28 @@ pub struct NowView {
     pub enemies: Vec<NowPlayer>,
 }
 
+/// Wspólne pola gracza z jego historią wspólnych meczów — ekran „Teraz” i lobby.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NowPlayer {
+pub struct PlayerHistory {
     pub puuid: String,
     pub game_name: String,
     pub tag_line: String,
-    pub champion_id: i64,
-    pub is_ally: bool,
     /// `None`, gdy nie było jeszcze wspólnego meczu ze statystykami.
     pub summary: Option<Summary>,
     pub last_match: Option<MatchLine>,
     pub latest_note: Option<String>,
     /// Ostatnie wspólne mecze ze statystykami, od najnowszego (dymek karty).
     pub recent_matches: Vec<MatchLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NowPlayer {
+    #[serde(flatten)]
+    pub history: PlayerHistory,
+    pub champion_id: i64,
+    pub is_ally: bool,
 }
 
 /// Ekran lobby: osoby, które są teraz w lobby klienta, i ich wspólna historia z użytkownikiem.
@@ -296,17 +307,10 @@ pub struct LobbyView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LobbyPlayer {
-    pub puuid: String,
-    pub game_name: String,
-    pub tag_line: String,
+    #[serde(flatten)]
+    pub history: PlayerHistory,
     pub icon_id: i64,
     pub is_me: bool,
-    /// `None`, gdy nie było jeszcze wspólnego meczu ze statystykami.
-    pub summary: Option<Summary>,
-    pub last_match: Option<MatchLine>,
-    pub latest_note: Option<String>,
-    /// Ostatnie wspólne mecze ze statystykami, od najnowszego (dymek karty).
-    pub recent_matches: Vec<MatchLine>,
 }
 
 /// Ekran „Koniec gry”: zakończony mecz i notatki do graczy z tego meczu.
@@ -393,10 +397,6 @@ pub struct MatchPlayerDetail {
     pub perk_primary_style: Option<i64>,
     pub perk_sub_style: Option<i64>,
     pub stats: PlayerStats,
-    /// Zabójstwa drużyny gracza (bez botów).
-    pub team_kills: i32,
-    /// Złoto drużyny gracza (bez botów).
-    pub team_gold: i64,
     pub duration_s: Option<i64>,
 }
 
@@ -559,5 +559,107 @@ mod tests {
             keys(&serde_json::to_value(&player).unwrap()),
             ["firstSeenMs", "gameName", "lastSeenMs", "puuid", "tagLine"]
         );
+    }
+
+    #[test]
+    fn app_state_carries_the_in_progress_game_id_in_camel_case() {
+        let state = AppState {
+            client_connected: true,
+            client_checked: true,
+            phase: Some("InProgress".into()),
+            view: crate::flow::state::View::Now,
+            setup_done: true,
+            demo: false,
+            problem: None,
+            game_id: None,
+            in_progress_game_id: Some(42),
+            wake_on_game: false,
+            outside: None,
+        };
+
+        let json = serde_json::to_value(&state).unwrap();
+
+        assert_eq!(json["inProgressGameId"], 42);
+        let back: AppState = serde_json::from_value(json).unwrap();
+        assert_eq!(back, state);
+    }
+
+    fn player_history() -> PlayerHistory {
+        PlayerHistory {
+            puuid: "p".into(),
+            game_name: "Nick".into(),
+            tag_line: "TAG".into(),
+            summary: None,
+            last_match: None,
+            latest_note: None,
+            recent_matches: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn now_and_lobby_players_keep_the_flat_player_history_json() {
+        let now = NowPlayer {
+            history: player_history(),
+            champion_id: 4,
+            is_ally: true,
+        };
+        let lobby = LobbyPlayer {
+            history: player_history(),
+            icon_id: 7,
+            is_me: false,
+        };
+
+        assert_eq!(
+            keys(&serde_json::to_value(&now).unwrap()),
+            [
+                "championId",
+                "gameName",
+                "isAlly",
+                "lastMatch",
+                "latestNote",
+                "puuid",
+                "recentMatches",
+                "summary",
+                "tagLine",
+            ]
+        );
+        assert_eq!(
+            keys(&serde_json::to_value(&lobby).unwrap()),
+            [
+                "gameName",
+                "iconId",
+                "isMe",
+                "lastMatch",
+                "latestNote",
+                "puuid",
+                "recentMatches",
+                "summary",
+                "tagLine",
+            ]
+        );
+        let back: NowPlayer = serde_json::from_value(serde_json::to_value(&now).unwrap()).unwrap();
+        assert_eq!(back, now);
+        let back: LobbyPlayer =
+            serde_json::from_value(serde_json::to_value(&lobby).unwrap()).unwrap();
+        assert_eq!(back, lobby);
+    }
+
+    #[test]
+    fn match_player_detail_has_no_team_totals_in_json() {
+        let detail = MatchPlayerDetail {
+            items: vec![None; 7],
+            spells: [None, None],
+            perks: None,
+            perk_primary_style: None,
+            perk_sub_style: None,
+            stats: PlayerStats::default(),
+            duration_s: Some(1800),
+        };
+
+        let json = serde_json::to_value(&detail).unwrap();
+        let fields = keys(&json);
+
+        assert!(!fields.contains(&"teamKills"), "{fields:?}");
+        assert!(!fields.contains(&"teamGold"), "{fields:?}");
     }
 }

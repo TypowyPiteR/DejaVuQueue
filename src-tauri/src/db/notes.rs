@@ -1,10 +1,9 @@
 //! Notatki do gracza z konkretnego meczu [D3]: jedna na parę (`puuid`, `game_id`).
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{AppError, AppResult};
+use crate::journal::now_ms;
 use crate::model::NoteRecord;
 
 /// Zapisuje lub aktualizuje notatkę; tekst jest przycięty, sama biała spacja to błąd `EmptyNote`.
@@ -60,7 +59,8 @@ pub fn note_for(conn: &Connection, puuid: &str, game_id: i64) -> AppResult<Optio
     Ok(note)
 }
 
-/// Ile notatek o graczu pochodzi z meczów starszych niż `before_game_id`.
+/// Ile notatek o graczu pochodzi z meczów starszych niż `before_game_id` — liczonych tylko
+/// w obrębie konta, do którego należy mecz `before_game_id` [baza-spec-1].
 pub fn older_notes_count(conn: &Connection, puuid: &str, before_game_id: i64) -> AppResult<u32> {
     let count = conn.query_row(
         r#"
@@ -68,18 +68,13 @@ pub fn older_notes_count(conn: &Connection, puuid: &str, before_game_id: i64) ->
         FROM note n
         JOIN "match" m ON m.game_id = n.game_id
         WHERE n.puuid = ?1
+          AND m.account_puuid = (SELECT account_puuid FROM "match" WHERE game_id = ?2)
           AND m.created_at_ms < (SELECT created_at_ms FROM "match" WHERE game_id = ?2)
         "#,
         params![puuid, before_game_id],
         |row| row.get(0),
     )?;
     Ok(count)
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as i64)
 }
 
 #[cfg(test)]
@@ -196,5 +191,33 @@ mod tests {
         assert_eq!(older_notes_count(&conn, "p2", 2).unwrap(), 0);
         // Mecz bez notatek i nieznany mecz dają zero.
         assert_eq!(older_notes_count(&conn, "p1", 999).unwrap(), 0);
+    }
+
+    #[test]
+    fn older_notes_count_stays_on_the_account_of_the_match() {
+        // Notatki z meczów innego konta nie liczą się do „starszych notatek” meczu tego konta
+        // [baza-spec-1].
+        let db = two_matches();
+        let conn = db.lock().unwrap();
+        save_note(&conn, "p1", 1, "starsza").unwrap();
+        let mut other = record(
+            10,
+            500,
+            Some(true),
+            &[spec("ktos-inny", 100, true, 1), spec("p1", 200, false, 2)],
+        );
+        other.account_puuid = "ktos-inny".into();
+        upsert_full(&conn, &other).unwrap();
+        conn.execute(
+            "INSERT INTO note (puuid, game_id, text, created_at_ms, updated_at_ms)
+             VALUES ('p1', 10, 'obce konto', 1, 1)",
+            [],
+        )
+        .unwrap();
+
+        // Mecz 2 konta OWNER: starsza notatka tylko z meczu 1 tego konta.
+        assert_eq!(older_notes_count(&conn, "p1", 2).unwrap(), 1);
+        // Mecz 10 innego konta: notatka z meczu 1 konta OWNER się nie liczy.
+        assert_eq!(older_notes_count(&conn, "p1", 10).unwrap(), 0);
     }
 }

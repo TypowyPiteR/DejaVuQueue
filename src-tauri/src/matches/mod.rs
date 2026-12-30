@@ -1,12 +1,12 @@
 //! Mapowanie odpowiedzi klienta League na model aplikacji i reguła [D17]: które mecze zapisujemy.
 
 use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::db::Db;
 use crate::db::matches::{delete_match, get_match, upsert_full};
 use crate::db::players::count_known;
 use crate::error::{AppError, AppResult};
+use crate::journal::now_ms;
 use crate::lcu::raw::{CurrentSummoner, FullMatch, GameflowSession, Summoner};
 use crate::model::{MatchPlayerRecord, MatchRecord};
 use serde::{Deserialize, Serialize};
@@ -77,12 +77,18 @@ pub fn is_recorded_game(session: &GameflowSession) -> bool {
     session.game_data.game_id != 0 && outside_of(session).is_none()
 }
 
+/// Kolejki Areny (1700, 1710) — jedno wspólne miejsce na te identyfikatory: dla zapisanego meczu
+/// (bez sesji z trybem gry) Arena to właśnie jedna z tych kolejek [design D17].
+pub fn is_arena_queue(queue_id: i64) -> bool {
+    matches!(queue_id, 1700 | 1710)
+}
+
 /// Arena [D17], [D18]: klient wkłada wszystkich graczy do jednej listy (`teamOne`) i nie podaje
 /// drużyn — prawdziwe są dopiero w pełnym meczu (`stats.playerSubteamId`). Rozpoznawana po trybie
 /// gry `CHERRY`, zapasowo po kolejce 1700 albo 1710.
 pub fn is_arena(session: &GameflowSession) -> bool {
     let game = &session.game_data;
-    game.game_mode == "CHERRY" || matches!(game.queue.id, 1700 | 1710)
+    game.game_mode == "CHERRY" || is_arena_queue(game.queue.id)
 }
 
 /// Szkielet meczu zapisywany w chwili rozpoczęcia gry [D16]; `None`, gdy mecz nie podlega zapisowi.
@@ -357,12 +363,6 @@ fn non_empty(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as i64)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -615,6 +615,18 @@ mod tests {
         );
         let rec = skeleton_from_session(&normal, &account(ME), &HashMap::new()).expect("szkielet");
         assert_eq!(allies_of(&rec), [ME, "a", "b", "c"]);
+    }
+
+    #[test]
+    fn arena_queues_are_recognised_by_queue_id_alone() {
+        // Zapisany mecz nie ma już sesji z trybem gry — Arena to wtedy kolejka 1700 albo 1710
+        // (wspólny helper także dla widoku „Teraz”, bez powtarzania numerów kolejek).
+        assert!(is_arena_queue(1700) && is_arena_queue(1710));
+        assert!(!is_arena_queue(450) && !is_arena_queue(0));
+        let mut arena = session(11, vec![member(ME, 1)], vec![]);
+        arena.game_data.queue.id = 1710;
+        arena.game_data.game_mode.clear();
+        assert!(is_arena(&arena));
     }
 
     #[test]

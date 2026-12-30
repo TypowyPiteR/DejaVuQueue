@@ -3,18 +3,20 @@
 
 use std::io::{Read, Write, copy};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::error::{AppError, AppResult};
+use crate::journal::civil_from_days;
 
 /// Wpisy pliku ZIP; baza leży w katalogu danych pod tą samą nazwą.
 const DATABASE: &str = crate::db::DB_FILE;
-const CONFIG: &str = "config.json";
+const CONFIG: &str = crate::config::CONFIG_FILE;
 const VERSION_FILE: &str = "wersja.txt";
+/// Pliki bazy: sam plik główny i jego dziennik WAL. Razem wędrują pod nazwę kopii i z powrotem.
+const SIDES: [&str; 3] = ["", "-wal", "-shm"];
 /// Wersja formatu kopii zapisywana przez tę wersję aplikacji — tylko taką import umie czytać.
 const VERSION: &str = "1";
 /// Górny limit małych wpisów kopii (konfiguracja, numer wersji) — większych nie czytamy do pamięci.
@@ -77,10 +79,10 @@ fn zip_error(error: zip::result::ZipError) -> AppError {
 }
 
 /// Wczytuje dane z pliku ZIP do katalogu danych: bazę i konfigurację (jeśli jest). Poprzednia
-/// baza zostaje pod nazwą `backup-<data i czas>.sqlite`; wynikiem jest ta nazwa, gdy była co
-/// zastępować. Baza z kopii jest sprawdzana, zanim cokolwiek się zmieni — błędna kopia nie rusza
-/// bieżących danych. Tego, kogo nie ma w kopii, ta funkcja nie dotyka; wywołujący otwiera bazę
-/// ponownie.
+/// baza zostaje pod nazwą `backup-<data i czas>.sqlite` (z numerem, gdy ta sama sekunda ma już
+/// swoją kopię); wynikiem jest ta nazwa, gdy było co zastępować. Baza z kopii jest sprawdzana,
+/// zanim cokolwiek się zmieni — błędna kopia nie rusza bieżących danych. Tego, czego nie ma
+/// w kopii, ta funkcja nie dotyka; wywołujący otwiera bazę ponownie.
 pub fn import_zip(zip_path: &Path, data_dir: &Path) -> AppResult<Option<String>> {
     let file = std::fs::File::open(zip_path)?;
     let mut archive =
@@ -95,9 +97,10 @@ pub fn import_zip(zip_path: &Path, data_dir: &Path) -> AppResult<Option<String>>
             &[&version, VERSION],
         ));
     }
-    // Uszkodzona konfiguracja w kopii nie blokuje importu bazy: zostaje bieżąca.
-    let config = read_entry(&mut archive, CONFIG)?
-        .filter(|bytes| serde_json::from_slice::<crate::config::Config>(bytes).is_ok());
+    // Uszkodzona konfiguracja w kopii nie blokuje importu bazy: zostaje bieżąca. Pusty obiekt
+    // albo plik z nowszej wersji też nie nadpisze bieżących ustawień domyślnymi.
+    let config =
+        read_entry(&mut archive, CONFIG)?.filter(|bytes| crate::config::valid_backup_config(bytes));
 
     // Baza trafia najpierw do pliku tymczasowego w katalogu danych i jest sprawdzana.
     let extracted = tempfile::Builder::new()
@@ -115,11 +118,26 @@ pub fn import_zip(zip_path: &Path, data_dir: &Path) -> AppResult<Option<String>>
     }
     check_database(extracted.path())?;
 
+    // Konfiguracja z kopii ląduje obok jako plik tymczasowy, zanim cokolwiek zmienimy w danych:
+    // błąd zapisu nie rusza bieżącej bazy ani ustawień. Podmieniamy ją dopiero po bazie,
+    // atomowo tym samym mechanizmem (plik tymczasowy + zmiana nazwy).
+    let staged_config = match config {
+        Some(bytes) => {
+            let path = data_dir.join(format!("{CONFIG}.tmp"));
+            std::fs::write(&path, bytes)?;
+            Some(path)
+        }
+        None => None,
+    };
+
     // Dopiero teraz podmieniamy pliki.
     let current = data_dir.join(DATABASE);
     let backup = if current.exists() {
-        let name = format!("backup-{}.sqlite", timestamp());
-        std::fs::rename(&current, data_dir.join(&name))?;
+        let name = backup_name(data_dir);
+        if let Err(error) = std::fs::rename(&current, data_dir.join(&name)) {
+            remove_staged(staged_config.as_deref());
+            return Err(error.into());
+        }
         // Dziennik poprzedniej bazy idzie razem z nią.
         for suffix in ["-wal", "-shm"] {
             let side = data_dir.join(format!("{DATABASE}{suffix}"));
@@ -133,14 +151,63 @@ pub fn import_zip(zip_path: &Path, data_dir: &Path) -> AppResult<Option<String>>
     };
     if let Err(error) = extracted.persist_noclobber(&current) {
         if let Some(name) = &backup {
-            let _ = std::fs::rename(data_dir.join(name), &current);
+            restore_previous(data_dir, name);
         }
+        remove_staged(staged_config.as_deref());
         return Err(error.error.into());
     }
-    if let Some(bytes) = config {
-        std::fs::write(data_dir.join(CONFIG), bytes)?;
+    if let Some(staged) = staged_config
+        && let Err(error) = std::fs::rename(&staged, data_dir.join(CONFIG))
+    {
+        let _ = std::fs::remove_file(&staged);
+        rollback_database(data_dir, backup.as_deref());
+        return Err(error.into());
     }
     Ok(backup)
+}
+
+/// Usuwa przygotowany plik tymczasowy konfiguracji.
+fn remove_staged(staged: Option<&Path>) {
+    if let Some(path) = staged {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Przywraca poprzednią bazę spod nazwy kopii — razem z jej `-wal` i `-shm`.
+fn restore_previous(data_dir: &Path, backup: &str) {
+    for suffix in SIDES {
+        let source = data_dir.join(format!("{backup}{suffix}"));
+        if source.exists() {
+            let _ = std::fs::rename(source, data_dir.join(format!("{DATABASE}{suffix}")));
+        }
+    }
+}
+
+/// Cofa podmianę bazy po nieudanym dalszym kroku: usuwa bazę z kopii razem z plikami
+/// pomocniczymi i przywraca poprzednią bazę spod nazwy kopii, jeśli była.
+fn rollback_database(data_dir: &Path, backup: Option<&str>) {
+    for suffix in SIDES {
+        let _ = std::fs::remove_file(data_dir.join(format!("{DATABASE}{suffix}")));
+    }
+    if let Some(name) = backup {
+        restore_previous(data_dir, name);
+    }
+}
+
+/// Nazwa kopii poprzedniej bazy: `backup-<data i czas>.sqlite`, a gdy taka kopia już jest
+/// (drugi import w tej samej sekundzie) — z kolejnym numerem `-1`, `-2`, ….
+fn backup_name(data_dir: &Path) -> String {
+    let stamp = timestamp();
+    let mut name = format!("backup-{stamp}.sqlite");
+    let mut number = 1;
+    while SIDES
+        .iter()
+        .any(|suffix| data_dir.join(format!("{name}{suffix}")).exists())
+    {
+        name = format!("backup-{stamp}-{number}.sqlite");
+        number += 1;
+    }
+    name
 }
 
 /// Czyta wpis archiwum; `None`, gdy go nie ma.
@@ -207,9 +274,7 @@ fn check_database(path: &Path) -> AppResult<()> {
 
 /// Znacznik czasu `yyyyMMdd-HHmmss` (czas uniwersalny) do nazwy kopii poprzedniej bazy.
 fn timestamp() -> String {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs() as i64);
+    let seconds = crate::journal::now_ms().div_euclid(1000);
     let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
     let clock = seconds.rem_euclid(86_400);
     format!(
@@ -217,27 +282,6 @@ fn timestamp() -> String {
         clock / 3600,
         (clock % 3600) / 60,
         clock % 60
-    )
-}
-
-/// Data kalendarzowa z liczby dni od epoki (algorytm Howarda Hinnanta).
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    (
-        if month <= 2 {
-            yoe + era * 400 + 1
-        } else {
-            yoe + era * 400
-        },
-        month,
-        day,
     )
 }
 
@@ -285,6 +329,31 @@ mod tests {
         )
         .unwrap();
         (source, zip)
+    }
+
+    /// ZIP z bazą z meczem `1` i własną treścią `config.json`.
+    fn zip_with_config(config: &str) -> tempfile::NamedTempFile {
+        let (_source, zip) = zip_with_match(1);
+        let mut archive = zip::ZipArchive::new(fs::File::open(zip.path()).unwrap()).unwrap();
+        let extra = tempfile::NamedTempFile::new().unwrap();
+        let mut merged = zip::ZipWriter::new(extra.reopen().unwrap());
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).unwrap();
+            let name = entry.name().unwrap().to_string();
+            if name == "config.json" {
+                continue;
+            }
+            let mut buffer = Vec::new();
+            entry.read_to_end(&mut buffer).unwrap();
+            merged.start_file(name, options).unwrap();
+            merged.write_all(&buffer).unwrap();
+        }
+        merged.start_file("config.json", options).unwrap();
+        merged.write_all(config.as_bytes()).unwrap();
+        merged.finish().unwrap();
+        extra
     }
 
     /// Plik ZIP o podanych wpisach — do prób odrzucenia.
@@ -579,6 +648,106 @@ mod tests {
             .query_row("SELECT count(*) FROM player", [], |row| row.get(0))
             .unwrap();
         assert_eq!(players, 10);
+    }
+
+    #[test]
+    fn config_from_backup_must_be_recognizable_to_replace_current_settings() {
+        // `{}`, nieznane pole z nowszej wersji, zły typ albo śmieci nie nadpisują bieżących
+        // ustawień domyślnymi.
+        for config in [
+            "{}",
+            r#"{"setupDone":false,"nowePole":1}"#,
+            r#"{"setupDone":"nie"}"#,
+            "to nie JSON",
+        ] {
+            let zip = zip_with_config(config);
+            let target = data_folder();
+            import_zip(zip.path(), target.path()).unwrap();
+            assert!(
+                Config::load(target.path()).unwrap().setup_done,
+                "konfiguracja {config} nie powinna była nadpisać bieżącej"
+            );
+        }
+        // Częściowa, ale znana konfiguracja z kopii jest przyjmowana.
+        let zip = zip_with_config(r#"{"setupDone":false}"#);
+        let target = data_folder();
+        import_zip(zip.path(), target.path()).unwrap();
+        assert!(!Config::load(target.path()).unwrap().setup_done);
+    }
+
+    #[test]
+    fn config_write_failure_rolls_the_database_back() {
+        let (_source, zip) = zip_with_match(7);
+        let target = data_folder();
+        {
+            let db = open(target.path()).unwrap();
+            let conn = db.lock().unwrap();
+            upsert_full(&conn, &record(9, 2000, Some(true), &five_vs_five())).unwrap();
+        }
+        // W miejscu konfiguracji jest katalog: atomowa podmiana pliku się nie powiedzie.
+        fs::remove_file(target.path().join("config.json")).unwrap();
+        fs::create_dir(target.path().join("config.json")).unwrap();
+
+        let outcome = import_zip(zip.path(), target.path());
+
+        assert!(outcome.is_err(), "{outcome:?}");
+        let current = open(target.path()).unwrap();
+        assert!(
+            has_match(&current.lock().unwrap(), 9).unwrap(),
+            "po nieudanym zapisie konfiguracji wraca poprzednia baza"
+        );
+        assert!(backups(target.path()).is_empty(), "kopia cofnięta");
+        assert!(!target.path().join("config.json.tmp").exists());
+    }
+
+    #[test]
+    fn a_second_import_in_the_same_second_keeps_both_backups() {
+        let (_source, zip) = zip_with_match(1);
+        let target = target_with_match();
+        // Kopia sprzed chwili z tym samym znacznikiem czasu nie może zostać nadpisana.
+        let taken = format!("backup-{}.sqlite", timestamp());
+        fs::write(target.path().join(&taken), b"wczesniejsza kopia").unwrap();
+
+        let backup = import_zip(zip.path(), target.path())
+            .unwrap()
+            .expect("kopia poprzedniej bazy");
+
+        assert_ne!(backup, taken);
+        assert_eq!(
+            fs::read(target.path().join(&taken)).unwrap(),
+            b"wczesniejsza kopia"
+        );
+        let old = Connection::open(target.path().join(&backup)).unwrap();
+        assert!(has_match(&old, 5).unwrap());
+    }
+
+    #[test]
+    fn rollback_restores_the_previous_database_with_its_journal_files() {
+        let dir = tempfile::TempDir::new().unwrap();
+        fs::write(dir.path().join("dejavu-queue.sqlite"), b"nowa baza").unwrap();
+        fs::write(dir.path().join("dejavu-queue.sqlite-wal"), b"nowy wal").unwrap();
+        let backup = "backup-20260101-000000.sqlite";
+        fs::write(dir.path().join(backup), b"stara baza").unwrap();
+        fs::write(dir.path().join(format!("{backup}-wal")), b"stary wal").unwrap();
+        fs::write(dir.path().join(format!("{backup}-shm")), b"stary shm").unwrap();
+
+        rollback_database(dir.path(), Some(backup));
+
+        assert_eq!(
+            fs::read(dir.path().join("dejavu-queue.sqlite")).unwrap(),
+            b"stara baza"
+        );
+        assert_eq!(
+            fs::read(dir.path().join("dejavu-queue.sqlite-wal")).unwrap(),
+            b"stary wal"
+        );
+        assert_eq!(
+            fs::read(dir.path().join("dejavu-queue.sqlite-shm")).unwrap(),
+            b"stary shm"
+        );
+        assert!(!dir.path().join(backup).exists());
+        assert!(!dir.path().join(format!("{backup}-wal")).exists());
+        assert!(!dir.path().join(format!("{backup}-shm")).exists());
     }
 
     #[test]

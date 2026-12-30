@@ -22,7 +22,7 @@ use crate::journal;
 use crate::lcu::finder::Credentials;
 use crate::lcu::raw::{
     ChampSelectPlayer, ChampSelectSession, CurrentSummoner, GameflowGameData, GameflowSession,
-    QueueInfo, Summoner, TeamPlayer,
+    Lobby, LobbyMember, QueueInfo, Summoner, TeamPlayer,
 };
 use crate::lcu::ws::{LcuEvent, ReconnectPolicy};
 use crate::matches::{Saved, skeleton_from_session};
@@ -34,7 +34,16 @@ use super::lobby::{LobbyPerson, build_lobby, is_lobby_phase, lobby_stays};
 use super::now::build_now;
 use super::postgame::build_postgame;
 use super::source::{EventFeed, LiveSource, Source};
-use super::state::{Effect, Input, Machine, View, is_end_phase, is_in_game_phase};
+use super::state::{
+    Effect, Input, Machine, PHASE_CHAMP_SELECT, View, is_end_phase, is_in_game_phase,
+    is_ongoing_phase,
+};
+
+/// Tryby gry klienta dla ARAM: `KIWI` (ARAM: Chaos) i `ARAM`.
+const GAME_MODES_ARAM: [&str; 2] = ["KIWI", "ARAM"];
+const GAME_MODE_ARAM_CHAOS: &str = "KIWI";
+/// Wartość `synthetic_game_id`, gdy syntetycznego wyboru ARAM nie ma.
+const NO_SYNTHETIC_GAME: i64 = 0;
 
 /// Wysyła zdarzenie do interfejsu; `payload` to JSON.
 pub trait Emitter {
@@ -71,8 +80,11 @@ pub struct Timing {
 impl Default for Timing {
     fn default() -> Self {
         let minute = Duration::from_secs(60);
+        let limit = minute * 10;
+        // Ostatnia próba musi wypaść najpóźniej w 10 minut po końcu gry [design §7.3 pkt 5,
+        // §15 pkt 3]: harmonogram 5, 10, 20, 40 s, potem co minutę aż do wyniku poniżej 10 minut.
         let mut stats_delays = vec![minute / 12, minute / 6, minute / 3, minute * 2 / 3];
-        while stats_delays.iter().sum::<Duration>() < minute * 10 {
+        while stats_delays.iter().sum::<Duration>() + minute <= limit {
             stats_delays.push(minute);
         }
         Self {
@@ -101,7 +113,7 @@ pub const SESSION_RETRIES: u8 = 6;
 /// Co ile tyknięć odczyt sesji wraca wolnym tempem, gdy szybkie próby się skończyły, a faza gry
 /// trwa bez meczu bieżącego [zgłoszenie 9, pkt 13]: jedno żądanie na dwa tyknięcia — kończy je
 /// zmiana fazy, mecz bieżący, a w fazach po meczu także pierwsza dostarczona sesja tej fazy
-/// (patrz `Live.session_epoch`).
+/// (patrz `SessionReads::session_epoch`).
 pub const SLOW_SESSION_EVERY: u8 = 2;
 
 /// Co ile tyknięć lobby jest czytane w wolnym tempie — bez gniazda zdarzeń albo przy gnieździe,
@@ -149,6 +161,123 @@ pub struct Supervisor<S: Source = LiveSource> {
     synthetic_game_id: AtomicI64,
 }
 
+/// Poznane nazwy graczy bieżącego meczu i gracze, których nie udało się pobrać.
+#[derive(Default)]
+struct MatchNames {
+    /// Nazwy (klucz: `puuid`).
+    by_puuid: HashMap<String, Summoner>,
+    /// Mecz, dla którego poznano nazwy.
+    game: Option<i64>,
+    /// Gracze, których nazwy nie udało się pobrać.
+    misses: HashSet<String>,
+}
+
+/// Stan odczytów sesji meczu: umówione ponowienie, liczniki i epoki.
+struct SessionReads {
+    /// Odczyt sesji umówiony na najbliższe tyknięcie.
+    pending: bool,
+    /// Ponowne odczyty sesji z rzędu bez rezultatu (limit [`SESSION_RETRIES`]).
+    retries: u8,
+    /// Zmienia się przy każdym wejściu fazy: odczyt sesji rozpoczęty przed zmianą jest przestarzały.
+    phase_epoch: u64,
+    last_load: Option<Instant>,
+    /// Tyknięcia od ostatniego odczytu sesji w wolnym tempie (patrz [`SLOW_SESSION_EVERY`]).
+    slow_ticks: u8,
+    /// Faza (numer zmiany fazy), w której sesja była ostatnio podana automatu albo uznana
+    /// za nieprzydatną — w fazach po meczu wolne odczyty kończą się po jednym.
+    session_epoch: Option<u64>,
+}
+
+impl SessionReads {
+    fn new() -> Self {
+        Self {
+            pending: false,
+            retries: 0,
+            phase_epoch: 0,
+            last_load: None,
+            slow_ticks: 0,
+            session_epoch: None,
+        }
+    }
+
+    /// Nowa faza: odczyty sesji rozpoczęte przed nią są przestarzałe, licznik startuje od nowa.
+    fn new_phase(&mut self) {
+        self.phase_epoch += 1;
+        self.retries = 0;
+        self.pending = false;
+        self.slow_ticks = 0;
+    }
+}
+
+/// Stan odczytów lobby i zapamiętane z nich dane.
+struct LobbyReads {
+    /// Ostatni obraz lobby wysłany interfejsowi [spec 2026-12-25]: zostaje też w fazach
+    /// przedgry meczu, dopóki nie przyjdą karty meczu.
+    view: Option<LobbyView>,
+    /// Kolejka z ostatnio widzianego lobby — w ARAMie sesja wyboru postaci jej nie niesie
+    /// [zgłoszenie 19].
+    queue_id: Option<i64>,
+    /// Tryb gry z ostatnio widzianego lobby — `KIWI` to ARAM [zgłoszenie 20]: zostaje na czas
+    /// wyboru, żeby znać tryb, zanim klient poda sesję gameflow (w ARAM: Chaos odpowiedź bywa
+    /// sesją poprzedniego meczu, a postacie przychodzą dopiero kilkanaście sekund po starcie).
+    game_mode: Option<String>,
+    /// Kiedy lobby było ostatnio czytane (przerwa między odczytami jak przy sesji).
+    last_load: Option<Instant>,
+    /// Zdarzenie lobby przyszło w czasie przerwy: odczyt na najbliższym tyknięciu.
+    pending: bool,
+    /// Tyknięcia od ostatniego odczytu lobby w wolnym tempie (patrz [`LOBBY_POLL_EVERY`]).
+    ticks: u8,
+    /// Pozostałe ponowienia nieudanego odczytu lobby (limit [`LOBBY_RETRIES`]).
+    retries: u8,
+    /// Nieudany odczyt lobby umówił ponowienie: następne tyknięcie czyta lobby jeszcze raz.
+    retrying: bool,
+    /// Poznane nazwy osób z lobby (klucz: `puuid`). Nieudane zapytanie nie jest zapamiętywane —
+    /// przy następnym odczycie lobby jest próbowane znów.
+    names: HashMap<String, (String, String)>,
+    /// Identyfikator kolejki → opis z klienta, czytany raz na połączenie (to duża odpowiedź;
+    /// pusta mapa — nie udało się).
+    queue_names: Option<HashMap<i64, String>>,
+    /// Zapasowa nazwa kolejki z opisu w sesji gameflow: `(identyfikator, opis)`.
+    session_queue: Option<(i64, String)>,
+    /// Sesja gameflow już pytana o zapasową nazwę kolejki (najwyżej raz na połączenie).
+    session_queue_asked: bool,
+}
+
+impl LobbyReads {
+    fn new() -> Self {
+        Self {
+            view: None,
+            queue_id: None,
+            game_mode: None,
+            last_load: None,
+            pending: false,
+            ticks: 0,
+            retries: LOBBY_RETRIES,
+            retrying: false,
+            names: HashMap::new(),
+            queue_names: None,
+            session_queue: None,
+            session_queue_asked: false,
+        }
+    }
+
+    /// Nazwa kolejki znana z pamięci klienta albo z opisu w sesji gry.
+    fn known_queue_name(&self, queue_id: i64) -> String {
+        if let Some(name) = self
+            .queue_names
+            .as_ref()
+            .and_then(|names| names.get(&queue_id))
+        {
+            return name.clone();
+        }
+        self.session_queue
+            .as_ref()
+            .filter(|(id, _)| *id == queue_id)
+            .map(|(_, description)| description.clone())
+            .unwrap_or_default()
+    }
+}
+
 /// Stan żyjący między krokami automatu (poza samym automatem).
 struct Live<S> {
     machine: Machine,
@@ -158,18 +287,10 @@ struct Live<S> {
     creds: Option<Credentials>,
     lcu: Option<Arc<S>>,
     account: Option<CurrentSummoner>,
-    /// Poznane nazwy graczy bieżącego meczu (klucz: `puuid`) i gracze, których nie udało się pobrać.
-    names: HashMap<String, Summoner>,
-    names_game: Option<i64>,
-    name_misses: HashSet<String>,
+    names: MatchNames,
     /// Szkielety czekające na wykonanie efektu `SaveSkeleton`.
     skeletons: HashMap<i64, MatchRecord>,
-    pending_session: bool,
-    /// Ponowne odczyty sesji z rzędu bez rezultatu (limit [`SESSION_RETRIES`]).
-    session_retries: u8,
-    /// Zmienia się przy każdym wejściu fazy: odczyt sesji rozpoczęty przed zmianą jest przestarzały.
-    phase_epoch: u64,
-    last_session_load: Option<Instant>,
+    session: SessionReads,
     stats_tasks: Vec<StatsTask>,
     /// Czy uzupełnianie braków właśnie działa w tle (naraz jedno).
     backfill_running: bool,
@@ -187,6 +308,9 @@ struct Live<S> {
     problem: Option<Problem>,
     /// Od kiedy trwa połączenie z klientem — do wpisu w dzienniku, gdy znika.
     connected_at: Option<Instant>,
+    /// Import ZIP podmienia bazę: do `DatabaseReplaced` nie ruszamy zadań tła ani odczytów
+    /// sesji/lobby, żeby nie pisać do podmienianej bazy.
+    restoring: bool,
     /// Proces klienta istnieje, a połączenie się nie udaje — licznik do wpisu w dzienniku
     /// (pierwszy taki przypadek z rzędu, potem co dwunasty).
     unreachable: Throttle,
@@ -197,13 +321,8 @@ struct Live<S> {
     polled_phase: Option<String>,
     /// Kiedy faza była ostatnio sprawdzana żądaniem.
     last_phase_check: Option<Instant>,
-    /// Tyknięcia od ostatniego odczytu sesji w wolnym tempie (patrz [`SLOW_SESSION_EVERY`]).
-    slow_ticks: u8,
-    /// Czy gniazdo zdarzeń milczyło przy ostatnim tyknięciu (do wpisu w dzienniku o zmianie).
+    /// Czy gniazdo zdarzeń milczało przy ostatnim tyknięciu (do wpisu w dzienniku o zmianie).
     stream_silent: bool,
-    /// Faza (numer zmiany fazy), w której sesja była ostatnio podana automatu albo uznana
-    /// za nieprzydatną — w fazach po meczu wolne odczyty kończą się po jednym.
-    session_epoch: Option<u64>,
     /// Od kiedy klient jest nieobecny albo niedostępny bez przerwy (do progu [`Timing::absent_after`]).
     unusable_since: Option<Instant>,
     /// Czy dla obecnej nieobecności klienta ekrany gry już ustąpiły (raz na nieobecność).
@@ -215,32 +334,7 @@ struct Live<S> {
     /// (słowa użytkownika z 2026-12-23 — „gdy otwarto edytor, resetuj zegar i startuj dopiero
     /// po zapisaniu”).
     postgame_editing: bool,
-    /// Ostatni obraz lobby wysłany interfejsowi [spec 2026-12-25]: zostaje też w fazach
-    /// przedgry meczu, dopóki nie przyjdą karty meczu.
-    lobby: Option<LobbyView>,
-    /// Kolejka z ostatnio widzianego lobby — w ARAMie sesja wyboru postaci jej nie niesie
-    /// [zgłoszenie 19].
-    lobby_queue_id: Option<i64>,
-    /// Tryb gry z ostatnio widzianego lobby — `KIWI` to ARAM [zgłoszenie 20]: zostaje na czas
-    /// wyboru, żeby znać tryb, zanim klient poda sesję gameflow (w ARAM: Chaos odpowiedź bywa
-    /// sesją poprzedniego meczu, a postacie przychodzą dopiero kilkanaście sekund po starcie).
-    lobby_game_mode: Option<String>,
-    /// Kiedy lobby było ostatnio czytane (przerwa między odczytami jak przy sesji).
-    last_lobby_load: Option<Instant>,
-    /// Zdarzenie lobby przyszło w czasie przerwy: odczyt na najbliższym tyknięciu.
-    pending_lobby: bool,
-    /// Tyknięcia od ostatniego odczytu lobby w wolnym tempie (patrz [`LOBBY_POLL_EVERY`]).
-    lobby_ticks: u8,
-    /// Pozostałe ponowienia nieudanego odczytu lobby (limit [`LOBBY_RETRIES`]).
-    lobby_retries: u8,
-    /// Nieudany odczyt lobby umówił ponowienie: następne tyknięcie czyta lobby jeszcze raz.
-    lobby_retrying: bool,
-    /// Poznane nazwy osób z lobby (klucz: `puuid`). Nieudane zapytanie nie jest zapamiętywane —
-    /// przy następnym odczycie lobby jest próbowane znów.
-    lobby_names: HashMap<String, (String, String)>,
-    /// Identyfikator kolejki → opis z klienta, czytany raz na połączenie (to duża odpowiedź;
-    /// pusta mapa — nie udało się).
-    queue_names: Option<HashMap<i64, String>>,
+    lobby: LobbyReads,
 }
 
 struct StatsTask {
@@ -283,6 +377,16 @@ enum ChampPick {
     Failed(AppError),
 }
 
+/// Wynik odczytu sesji w wyborze postaci: czy skład pochodzi z sesji wyboru postaci.
+enum PickOutcome {
+    /// Sesja gameflow jest właściwa (nie próbujemy składu z wyboru postaci).
+    NotPicking,
+    /// Wybór postaci dał sesję przejściową albo powód odrzucenia.
+    Picked(ChampPick),
+    /// Odczyt wstrzymany: ponowienie umówione.
+    Retry,
+}
+
 impl<S> Live<S> {
     fn new(setup_done: bool, wake_on_game: Arc<AtomicBool>) -> Self {
         Self {
@@ -292,14 +396,9 @@ impl<S> Live<S> {
             creds: None,
             lcu: None,
             account: None,
-            names: HashMap::new(),
-            names_game: None,
-            name_misses: HashSet::new(),
+            names: MatchNames::default(),
             skeletons: HashMap::new(),
-            pending_session: false,
-            session_retries: 0,
-            phase_epoch: 0,
-            last_session_load: None,
+            session: SessionReads::new(),
             stats_tasks: Vec::new(),
             backfill_running: false,
             backfill_task: None,
@@ -308,27 +407,17 @@ impl<S> Live<S> {
             filtered: Arc::new(Filtered::new()),
             problem: None,
             connected_at: None,
+            restoring: false,
             unreachable: Throttle::default(),
             phase_check_failed: Throttle::default(),
             polled_phase: None,
             last_phase_check: None,
-            slow_ticks: 0,
             stream_silent: false,
-            session_epoch: None,
             unusable_since: None,
             absence_settled: false,
             postgame_active_since: None,
             postgame_editing: false,
-            lobby: None,
-            lobby_queue_id: None,
-            lobby_game_mode: None,
-            last_lobby_load: None,
-            pending_lobby: false,
-            lobby_ticks: 0,
-            lobby_retries: LOBBY_RETRIES,
-            lobby_retrying: false,
-            lobby_names: HashMap::new(),
-            queue_names: None,
+            lobby: LobbyReads::new(),
         }
     }
 
@@ -370,7 +459,7 @@ impl<S: Source> Supervisor<S> {
             wake_on_game: Arc::new(AtomicBool::new(false)),
             input,
             receiver,
-            synthetic_game_id: AtomicI64::new(0),
+            synthetic_game_id: AtomicI64::new(NO_SYNTHETIC_GAME),
         }
     }
 
@@ -437,11 +526,6 @@ impl<S: Source> Supervisor<S> {
 
         loop {
             let Some(creds) = find_creds(&creds_source).await else {
-                if live.connected {
-                    live.connected = false;
-                    journal::log("client", "gone reason=process-missing");
-                    self.apply(&mut live, Input::ClientGone).await;
-                }
                 // Start bez klienta to nieobecność jak każda inna: `ClientAbsent` ma zadziałać po
                 // `absent_after`, a nie dopiero po pierwszym zniknięciu klienta.
                 live.unusable_since.get_or_insert_with(Instant::now);
@@ -453,6 +537,7 @@ impl<S: Source> Supervisor<S> {
                 }
                 self.client_unusable(&mut live).await;
                 self.idle(&mut receiver, &mut live, tick.tick()).await;
+                self.check_postgame_idle(&mut live).await;
                 continue;
             };
             if !boot_state_sent {
@@ -472,6 +557,7 @@ impl<S: Source> Supervisor<S> {
                         );
                         self.client_unusable(&mut live).await;
                         self.idle(&mut receiver, &mut live, tick.tick()).await;
+                        self.check_postgame_idle(&mut live).await;
                         continue;
                     }
                 };
@@ -491,6 +577,7 @@ impl<S: Source> Supervisor<S> {
                 );
                 self.client_unusable(&mut live).await;
                 self.idle(&mut receiver, &mut live, tick.tick()).await;
+                self.check_postgame_idle(&mut live).await;
                 continue;
             }
             // Najpierw „połączony”, dopiero potem kasowanie „niedostępny”: inaczej interfejs
@@ -562,18 +649,16 @@ impl<S: Source> Supervisor<S> {
                         // „Koniec gry” nie zostaje ciągle [zgłoszenie 9, pkt 8]: po czasie
                         // bezczynności ustępuje ekranowi „Teraz”; akcja gracza przy polu notatki
                         // startuje zegar od nowa.
-                        if live.machine.view() == View::Postgame
-                            && !live.postgame_editing
-                            && live.postgame_active_since
-                                .is_some_and(|since| since.elapsed() >= self.timing.postgame_idle)
-                        {
-                            journal::log("view", "postgame-idle");
-                            self.apply(&mut live, Input::PostgameIdle).await;
-                        }
+                        self.check_postgame_idle(&mut live).await;
                         // Klient zniknął albo zmienił poświadczenia (restart): to połączenie
                         // jest nieaktualne.
-                        if find_creds(&creds_source).await != live.creds {
-                            ended = "credentials-changed";
+                        let current = find_creds(&creds_source).await;
+                        if current != live.creds {
+                            ended = if current.is_none() {
+                                "process-missing"
+                            } else {
+                                "credentials-changed"
+                            };
                             break;
                         }
                         // Faza jest sprawdzana najwyżej jednym żądaniem na tyknięcie [zgłoszenie 9,
@@ -640,32 +725,33 @@ impl<S: Source> Supervisor<S> {
                         // (o zmianach mówią zdarzenia, to jest siatka bezpieczeństwa). Umówiony
                         // odczyt też przypada na tyknięcie — najwyżej jeden odczyt na tyknięcie.
                         if live.machine.phase().is_some_and(is_lobby_phase) {
-                            live.lobby_ticks = live.lobby_ticks.saturating_add(1);
+                            live.lobby.ticks = live.lobby.ticks.saturating_add(1);
                             let stale = live
-                                .last_lobby_load
+                                .lobby
+                                .last_load
                                 .is_none_or(|at| at.elapsed() >= self.timing.phase_check);
                             // Seria ponowień nieudanego odczytu [zgłoszenie 12, pkt 7].
-                            let retrying = live.lobby_retrying;
-                            if live.pending_lobby
+                            let retrying = live.lobby.retrying;
+                            if live.lobby.pending
                                 || retrying
-                                || (silent && live.lobby_ticks >= LOBBY_POLL_EVERY)
+                                || (silent && live.lobby.ticks >= LOBBY_POLL_EVERY)
                                 || stale
                             {
                                 self.load_lobby(&mut live).await;
                             }
                         } else {
-                            live.lobby_ticks = 0;
+                            live.lobby.ticks = 0;
                         }
                         // W fazach po meczu bez meczu bieżącego sesja jest czytana raz na zmianę
                         // fazy [D3]: wolne odczyty służą tylko temu, by ten jeden odczyt doszedł
                         // do skutku, gdyby pierwsze próby się nie udały.
                         let end_phase = live.machine.phase().is_some_and(is_end_phase);
                         let read_in_this_phase =
-                            end_phase && live.session_epoch == Some(live.phase_epoch);
-                        if live.pending_session {
-                            live.pending_session = false;
-                            live.slow_ticks = 0;
-                            live.last_session_load = Some(Instant::now());
+                            end_phase && live.session.session_epoch == Some(live.session.phase_epoch);
+                        if live.session.pending {
+                            live.session.pending = false;
+                            live.session.slow_ticks = 0;
+                            live.session.last_load = Some(Instant::now());
                             self.load_session(&mut live).await;
                         } else if !read_in_this_phase
                             && live
@@ -677,14 +763,14 @@ impl<S: Source> Supervisor<S> {
                         {
                             // Po wyczerpaniu szybkich prób odczyt sesji wraca wolnym tempem, dopóki
                             // trwa faza gry, a mecz nie jest bieżący [zgłoszenie 9, pkt 13].
-                            live.slow_ticks += 1;
-                            if live.slow_ticks >= SLOW_SESSION_EVERY {
-                                live.slow_ticks = 0;
-                                live.last_session_load = Some(Instant::now());
+                            live.session.slow_ticks += 1;
+                            if live.session.slow_ticks >= SLOW_SESSION_EVERY {
+                                live.session.slow_ticks = 0;
+                                live.session.last_load = Some(Instant::now());
                                 self.load_session(&mut live).await;
                             }
                         } else {
-                            live.slow_ticks = 0;
+                            live.session.slow_ticks = 0;
                         }
                     }
                 }
@@ -692,10 +778,17 @@ impl<S: Source> Supervisor<S> {
 
             if live.connected {
                 live.connected = false;
+                // Zniknięcie procesu klienta to własny powód wpisu (ścieżka strumienia i żądania
+                // też go widzą, gdy poświadczeń już nie ma).
+                let reason = if find_creds(&creds_source).await.is_none() {
+                    "process-missing"
+                } else {
+                    ended
+                };
                 journal::log(
                     "client",
                     format!(
-                        "gone reason={ended} after_s={}",
+                        "gone reason={reason} after_s={}",
                         live.connected_at.map_or(0, |at| at.elapsed().as_secs())
                     ),
                 );
@@ -705,6 +798,21 @@ impl<S: Source> Supervisor<S> {
             }
             live.lcu = None;
             self.idle(&mut receiver, &mut live, tick.tick()).await;
+            self.check_postgame_idle(&mut live).await;
+        }
+    }
+
+    /// „Koniec gry” nie zostaje ciągle [zgłoszenie 9, pkt 8]: po czasie bezczynności ustępuje
+    /// ekranowi „Teraz”. Sprawdzane na każdym tyknięciu, także w ścieżkach bez połączenia.
+    async fn check_postgame_idle(&self, live: &mut Live<S>) {
+        if live.machine.view() == View::Postgame
+            && !live.postgame_editing
+            && live
+                .postgame_active_since
+                .is_some_and(|since| since.elapsed() >= self.timing.postgame_idle)
+        {
+            journal::log("view", "postgame-idle");
+            self.apply(live, Input::PostgameIdle).await;
         }
     }
 
@@ -749,10 +857,7 @@ impl<S: Source> Supervisor<S> {
     async fn apply(&self, live: &mut Live<S>, input: Input) {
         // Spóźnione komunikaty zadań sprzed „Usuń wszystkie dane” nie mogą ustawić błędu ani
         // wznowić uzupełniania braków na ekranie pierwszego uruchomienia [recenzja].
-        if matches!(input, Input::StatsFailed(_) | Input::Problem(_))
-            && live.machine.view() == View::Setup
-            && live.machine.current_game().is_none()
-        {
+        if Self::is_stale_after_reset(live, &input) {
             return;
         }
         // Zgłoszenie z zadania w tle: błąd działania trafia tylko do stanu, nie do automatu.
@@ -767,127 +872,19 @@ impl<S: Source> Supervisor<S> {
             return;
         }
         if let Input::PostgameEditing(open) = input {
-            // Otwarte pole notatki wstrzymuje zegar bezczynności „Koniec gry”; po zamknięciu pola
-            // (zapis albo porzucenie) zegar startuje od nowa — ktoś otwiera pole i myśli dłużej
-            // niż czas bezczynności, a ekran zostaje z niedokończonym tekstem w spokoju.
-            // Dziennik mówi, czemu ekran został: otwarte pole bez wpisu o zamknięciu to pole
-            // zostawione otwarte. Zgłoszenie „zamknięte” przy każdym pokazaniu ekranu nie jest
-            // zmianą i nic nie zapisuje.
-            if live.postgame_editing != open {
-                journal::log(
-                    "view",
-                    if open {
-                        "postgame-editing open"
-                    } else {
-                        "postgame-editing closed"
-                    },
-                );
-            }
-            if live.postgame_editing && !open {
-                live.postgame_active_since = Some(Instant::now());
-            }
-            live.postgame_editing = open;
+            Self::note_postgame_editing(live, open);
             return;
         }
-        if let Input::FullMatchSaved(game_id) = input
-            && live.machine.current_game() == Some(game_id)
-            && live.machine.view() == View::Postgame
-        {
-            // Statystyki tego meczu właśnie przyszły: dopiero od nich liczy się bezczynność,
-            // żeby K/D/A zdążyło się pokazać. Zapis innego meczu (poprzedniej gry, dokończanej
-            // w tle) ekranu nie przedłuża.
-            live.postgame_active_since = Some(Instant::now());
+        if let Input::RestoreBegin(ack) = input {
+            self.begin_restore(live).await;
+            let _ = ack.send(());
+            return;
         }
-        if matches!(input, Input::ClientGone) {
-            // Połączenie z klientem zniknęło: uzupełnianie braków (także czekanie na konto) z tego
-            // połączenia przerywa — po ponownym połączeniu rusza od nowa.
-            live.backfill_cancelled.store(true, Ordering::Relaxed);
-            if let Some(task) = live.backfill_task.take() {
-                task.abort();
-            }
-            live.backfill_running = false;
-            live.account_pending = false;
-            live.pending_session = false;
-            live.slow_ticks = 0;
+        if matches!(input, Input::DatabaseReplaced) {
+            self.replace_database(live).await;
         }
-        if matches!(input, Input::SetupReset) {
-            // „Usuń wszystkie dane” [recenzja pełna]: zadania w tle nie mogą dopisać wierszy
-            // z powrotem, a pamięć połączenia nie może pokazać starego meczu ani lobby.
-            live.backfill_cancelled.store(true, Ordering::Relaxed);
-            if let Some(task) = live.backfill_task.take() {
-                task.abort();
-                // Czekamy na koniec zadania: dopiero potem wipe gwarantuje pustą bazę.
-                let _ = task.await;
-            }
-            live.backfill_running = false;
-            live.account_pending = false;
-            for task in live.stats_tasks.drain(..) {
-                task.handle.abort();
-                let _ = task.handle.await;
-            }
-            self.synthetic_game_id.store(0, Ordering::Relaxed);
-            live.skeletons.clear();
-            live.pending_session = false;
-            live.session_retries = 0;
-            live.slow_ticks = 0;
-            live.lobby_ticks = 0;
-            live.last_session_load = None;
-            // Nowy epok: odczyt sesji sprzed resetu (w locie) jest przestarzały i nie wróci na
-            // karty; faza końca uznana za odczytaną, więc tło nie czyta starej sesji ponownie
-            // [recenzja przedwydaniowa].
-            live.phase_epoch += 1;
-            live.session_epoch = Some(live.phase_epoch);
-            live.postgame_active_since = None;
-            live.postgame_editing = false;
-            self.clear_lobby(live);
-            live.lobby_names.clear();
-            live.lobby_queue_id = None;
-            live.lobby_game_mode = None;
-            live.lobby_retrying = false;
-            live.lobby_retries = LOBBY_RETRIES;
-            live.pending_lobby = false;
-            live.last_lobby_load = None;
-            live.names.clear();
-            live.name_misses.clear();
-            live.names_game = None;
-            // Zadanie mogło zdążyć dopisać wiersze między czyszczeniem w komendzie a przerwaniem.
-            let wiped = self.db.lock().and_then(|conn| crate::db::wipe(&conn));
-            if let Err(error) = wiped {
-                journal::log("data", format!("reset failed kind={}", error.kind()));
-            }
-            self.set_problem(live, None);
-        }
-        if matches!(input, Input::BackfillDone) {
-            live.backfill_running = false;
-        }
-        if matches!(input, Input::AccountMissing) {
-            live.account_pending = true;
-        }
-        if matches!(input, Input::Phase(_)) && live.account_pending {
-            // Klient loguje się później, niż czekało uzupełnianie braków: zmiana fazy to znak, że
-            // konto już jest.
-            self.start_backfill(live);
-        }
-        if matches!(input, Input::Phase(_)) {
-            // Nowa faza: odczyty sesji rozpoczęte przed nią są przestarzałe, a licznik prób
-            // startuje od nowa — także seria ponowień odczytu lobby. Umówiony odczyt sesji
-            // z poprzedniej fazy przepada: inaczej w Lobby odpalałby się jeszcze raz
-            // (i ponawiał) [CI: session_reads_stop_in_the_lobby].
-            live.phase_epoch += 1;
-            live.session_retries = 0;
-            live.pending_session = false;
-            live.slow_ticks = 0;
-            Self::reset_lobby_retries(live);
-        }
-        if matches!(
-            input,
-            Input::BackfillDone | Input::FullMatchSaved(_) | Input::SkeletonSaved(_)
-        ) {
-            self.clear_failure(live);
-        }
-        // Lobby [spec 2026-12-25, §5]: czytane przy wejściu w fazę lobby (także tę z połączenia),
-        // a czyszczone, gdy faza przestaje być przedgrą meczu albo gdy klient znika. W wyborze
-        // postaci i na ekranie ładowania dane zostają — karty meczu zastępują je bez mignięcia.
+        Self::note_postgame_saved(live, &input);
+        self.before_machine(live, &input).await;
         let lobby_phase = match &input {
             Input::Phase(phase) if is_lobby_phase(phase) => Some(true),
             Input::Phase(_) => Some(false),
@@ -918,19 +915,203 @@ impl<S: Source> Supervisor<S> {
         // Zmiana języka interfejsu: lobby czytane od nowa, żeby nazwa kolejki była w nowym języku
         // (sam stan wysyła „Teraz” i lobby od nowa przez `EmitState`).
         if language_changed && live.machine.phase().is_some_and(is_lobby_phase) {
-            live.last_lobby_load = None;
+            live.lobby.last_load = None;
             self.load_lobby(live).await;
         }
         if client_gone {
-            live.lobby_names.clear();
-            live.queue_names = None;
-            live.lobby_queue_id = None;
-            live.lobby_game_mode = None;
-            live.last_lobby_load = None;
-            live.pending_lobby = false;
-            Self::reset_lobby_retries(live);
-            self.clear_lobby(live);
+            self.forget_client_connection(live);
         }
+    }
+
+    /// Spóźnione komunikaty zadań sprzed „Usuń wszystkie dane” nie mogą ustawić błędu ani
+    /// wznowić uzupełniania braków na ekranie pierwszego uruchomienia [recenzja].
+    fn is_stale_after_reset(live: &Live<S>, input: &Input) -> bool {
+        matches!(input, Input::StatsFailed(_) | Input::Problem(_))
+            && live.machine.view() == View::Setup
+            && live.machine.current_game().is_none()
+    }
+
+    /// Otwarte pole notatki wstrzymuje zegar bezczynności „Koniec gry”; po zamknięciu pola
+    /// (zapis albo porzucenie) zegar startuje od nowa — ktoś otwiera pole i myśli dłużej niż
+    /// czas bezczynności, a ekran zostaje z niedokończonym tekstem w spokoju. Dziennik mówi,
+    /// czemu ekran został: otwarte pole bez wpisu o zamknięciu to pole zostawione otwarte.
+    fn note_postgame_editing(live: &mut Live<S>, open: bool) {
+        if live.postgame_editing != open {
+            journal::log(
+                "view",
+                if open {
+                    "postgame-editing open"
+                } else {
+                    "postgame-editing closed"
+                },
+            );
+        }
+        if live.postgame_editing && !open {
+            live.postgame_active_since = Some(Instant::now());
+        }
+        live.postgame_editing = open;
+    }
+
+    /// Statystyki tego meczu właśnie przyszły: dopiero od nich liczy się bezczynność, żeby K/D/A
+    /// zdążyło się pokazać. Zapis innego meczu (poprzedniej gry, dokończanej w tle) ekranu nie
+    /// przedłuża.
+    fn note_postgame_saved(live: &mut Live<S>, input: &Input) {
+        if let Input::FullMatchSaved(game_id) = input
+            && live.machine.current_game() == Some(*game_id)
+            && live.machine.view() == View::Postgame
+        {
+            live.postgame_active_since = Some(Instant::now());
+        }
+    }
+
+    /// Zmiany pamięci i bazy, które muszą zajść przed podaniem wejścia automatowi.
+    async fn before_machine(&self, live: &mut Live<S>, input: &Input) {
+        match input {
+            Input::ClientGone => self.on_client_gone(live).await,
+            Input::SetupReset => self.reset_all_data(live).await,
+            Input::Phase(_) => {
+                if live.account_pending {
+                    // Klient loguje się później, niż czekało uzupełnianie braków: zmiana fazy to
+                    // znak, że konto już jest.
+                    self.start_backfill(live);
+                }
+                // Nowa faza: odczyty sesji rozpoczęte przed nią są przestarzałe, a licznik prób
+                // startuje od nowa — także seria ponowień odczytu lobby. Umówiony odczyt sesji
+                // z poprzedniej fazy przepada: inaczej w Lobby odpalałby się jeszcze raz
+                // (i ponawiał) [CI: session_reads_stop_in_the_lobby].
+                live.session.new_phase();
+                Self::reset_lobby_retries(live);
+            }
+            Input::AccountMissing => live.account_pending = true,
+            Input::BackfillDone => live.backfill_running = false,
+            _ => {}
+        }
+        if matches!(
+            input,
+            Input::BackfillDone | Input::FullMatchSaved(_) | Input::SkeletonSaved(_)
+        ) {
+            self.clear_failure(live);
+        }
+    }
+
+    /// Połączenie z klientem zniknęło: uzupełnianie braków (także czekanie na konto) i zadania
+    /// statystyk z tego połączenia przerywa — po ponownym połączeniu ruszą od nowa.
+    async fn on_client_gone(&self, live: &mut Live<S>) {
+        self.stop_background_tasks(live).await;
+        live.session.pending = false;
+        live.session.slow_ticks = 0;
+    }
+
+    /// Przerywa zadania w tle i czeka na ich koniec, żeby nic już nie pisało do bazy.
+    async fn stop_background_tasks(&self, live: &mut Live<S>) {
+        live.backfill_cancelled.store(true, Ordering::Relaxed);
+        if let Some(task) = live.backfill_task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+        live.backfill_running = false;
+        live.account_pending = false;
+        let tasks = std::mem::take(&mut live.stats_tasks);
+        for task in tasks {
+            task.handle.abort();
+            let _ = task.handle.await;
+        }
+    }
+
+    /// Zeruje pamięć związaną z meczami, sesją i lobby (bez emisji zdarzeń i bez dotykania
+    /// połączenia z klientem).
+    fn reset_cached_state(&self, live: &mut Live<S>) {
+        live.skeletons.clear();
+        live.session.pending = false;
+        live.session.retries = 0;
+        live.session.slow_ticks = 0;
+        live.session.last_load = None;
+        live.lobby.ticks = 0;
+        live.lobby.view = None;
+        live.lobby.names.clear();
+        live.lobby.queue_names = None;
+        live.lobby.session_queue = None;
+        live.lobby.session_queue_asked = false;
+        live.lobby.queue_id = None;
+        live.lobby.game_mode = None;
+        live.lobby.pending = false;
+        live.lobby.last_load = None;
+        Self::reset_lobby_retries(live);
+        live.names.by_puuid.clear();
+        live.names.misses.clear();
+        live.names.game = None;
+    }
+
+    /// „Usuń wszystkie dane” [recenzja pełna]: zadania w tle nie mogą dopisać wierszy
+    /// z powrotem, a pamięć połączenia nie może pokazać starego meczu ani lobby.
+    async fn reset_all_data(&self, live: &mut Live<S>) {
+        self.stop_background_tasks(live).await;
+        self.synthetic_game_id
+            .store(NO_SYNTHETIC_GAME, Ordering::Relaxed);
+        live.session.phase_epoch += 1;
+        live.session.session_epoch = Some(live.session.phase_epoch);
+        live.postgame_active_since = None;
+        live.postgame_editing = false;
+        self.clear_lobby(live);
+        self.reset_cached_state(live);
+        // Zadanie mogło zdążyć dopisać wiersze między czyszczeniem w komendzie a przerwaniem.
+        let wiped = self.db.lock().and_then(|conn| crate::db::wipe(&conn));
+        if let Err(error) = wiped {
+            journal::log("data", format!("reset failed kind={}", error.kind()));
+        }
+        self.clear_problem(live);
+    }
+
+    /// Import ZIP za chwilę podmieni bazę: przerywamy zadania tła i wstrzymujemy odczyty
+    /// (flaga `restoring`), żeby nic nie pisało ani nie czytało w trakcie podmiany. Po ack
+    /// komenda podmienia bazę i wysyła [`Input::DatabaseReplaced`].
+    async fn begin_restore(&self, live: &mut Live<S>) {
+        self.stop_background_tasks(live).await;
+        live.session.pending = false;
+        live.session.slow_ticks = 0;
+        live.lobby.pending = false;
+        live.restoring = true;
+    }
+
+    /// Import ZIP podmienił bazę: przestajemy pamiętać mecze starej bazy, a przywróconej nie
+    /// kasujemy. Interfejs dostaje puste widoki, żeby nie został z danymi starej bazy.
+    async fn replace_database(&self, live: &mut Live<S>) {
+        live.restoring = false;
+        self.stop_background_tasks(live).await;
+        self.synthetic_game_id
+            .store(NO_SYNTHETIC_GAME, Ordering::Relaxed);
+        live.filtered = Arc::new(Filtered::new());
+        live.session.phase_epoch += 1;
+        live.session.session_epoch = Some(live.session.phase_epoch);
+        live.postgame_active_since = None;
+        live.postgame_editing = false;
+        self.reset_cached_state(live);
+        self.clear_problem(live);
+        // Widoki starej bazy znikają: puste zdarzenia, potem automat wyśle świeży stan.
+        self.emitter.emit("now", "null");
+        self.emitter.emit("postgame", "null");
+        self.emitter.emit("lobby", "null");
+    }
+
+    /// Czyści zgłoszony problem bez osobnej emisji stanu (stan wyśle efekt automatu).
+    fn clear_problem(&self, live: &mut Live<S>) {
+        if live.problem.take().is_some() {
+            journal::log("problem", "cleared");
+        }
+    }
+
+    /// Po zniknięciu klienta lobby, kolejki i nazwy z tego połączenia znikają.
+    fn forget_client_connection(&self, live: &mut Live<S>) {
+        live.lobby.names.clear();
+        live.lobby.queue_names = None;
+        live.lobby.session_queue = None;
+        live.lobby.session_queue_asked = false;
+        live.lobby.queue_id = None;
+        live.lobby.game_mode = None;
+        live.lobby.last_load = None;
+        live.lobby.pending = false;
+        Self::reset_lobby_retries(live);
+        self.clear_lobby(live);
     }
 
     /// Zapamiętuje problem i mówi o nim interfejsowi, gdy jest inny niż dotychczasowy.
@@ -982,27 +1163,9 @@ impl<S: Source> Supervisor<S> {
                     // [zgłoszenie 9, pkt 8].
                     live.postgame_active_since = Some(Instant::now());
                 }
-                self.emit_state(live);
-                match view {
-                    View::Now => {
-                        self.emit_now(live);
-                        self.emit_lobby(live);
-                    }
-                    View::Postgame => self.emit_postgame(live),
-                    View::Setup | View::History => {}
-                }
+                self.emit_view(live, view);
             }
-            Effect::EmitState => {
-                self.emit_state(live);
-                match live.machine.view() {
-                    View::Now => {
-                        self.emit_now(live);
-                        self.emit_lobby(live);
-                    }
-                    View::Postgame => self.emit_postgame(live),
-                    View::Setup | View::History => {}
-                }
-            }
+            Effect::EmitState => self.emit_view(live, live.machine.view()),
             Effect::GameFound => {
                 // Domyślnie gra znaleziona nie przejmuje focusa [zgłoszenie 6, pkt 14].
                 let wake = self.wake_on_game.load(Ordering::Relaxed);
@@ -1045,19 +1208,22 @@ impl<S: Source> Supervisor<S> {
             }
             Effect::LoadSession => {
                 let due = live
-                    .last_session_load
+                    .session
+                    .last_load
                     .is_none_or(|at| at.elapsed() >= self.timing.session_reload);
                 if due {
-                    live.last_session_load = Some(Instant::now());
+                    live.session.last_load = Some(Instant::now());
                     self.load_session(live).await;
                 } else {
-                    live.pending_session = true;
+                    live.session.pending = true;
                 }
             }
             Effect::StartStats(game_id) => self.start_stats(live, game_id),
             Effect::StopStats => {
-                for task in live.stats_tasks.drain(..) {
+                let tasks = std::mem::take(&mut live.stats_tasks);
+                for task in tasks {
                     task.handle.abort();
+                    let _ = task.handle.await;
                 }
             }
             Effect::StartBackfill => self.start_backfill(live),
@@ -1067,7 +1233,7 @@ impl<S: Source> Supervisor<S> {
     /// Uzupełnianie braków [D15] w tle: najnowsze mecze, których baza nie ma albo ma bez
     /// statystyk. Naraz działa jedno; po jego końcu ekran idzie od nowa.
     fn start_backfill(&self, live: &mut Live<S>) {
-        if live.backfill_running {
+        if live.restoring || live.backfill_running {
             return;
         }
         let Some(lcu) = live
@@ -1138,9 +1304,14 @@ impl<S: Source> Supervisor<S> {
 
     /// Umawia kolejną próbę odczytu sesji przy następnym tyknięciu — najwyżej
     /// [`SESSION_RETRIES`] razy z rzędu, żeby pytania do klienta nigdy nie szły bez końca.
-    fn retry_later(live: &mut Live<S>) {
-        live.pending_session = live.session_retries < SESSION_RETRIES;
-        live.session_retries = live.session_retries.saturating_add(1);
+    /// Udany odczyt (nawet jeśli program nic z niego nie dostał) zamyka w fazie po meczu wolne
+    /// odczyty: obowiązuje jeden odczyt na zmianę fazy.
+    fn retry_later(live: &mut Live<S>, epoch: u64, read_ok: bool) {
+        live.session.pending = live.session.retries < SESSION_RETRIES;
+        live.session.retries = live.session.retries.saturating_add(1);
+        if read_ok {
+            live.session.session_epoch = Some(epoch);
+        }
     }
 
     /// Czy baza ma już mecz `game_id` ze statystykami.
@@ -1176,7 +1347,10 @@ impl<S: Source> Supervisor<S> {
         // starcie wyboru — gdy lobby mówi, że to ARAM (tryby klienta: `KIWI` — ARAM: Chaos,
         // `ARAM` — ARAM), brak postaci u sojuszników nie odrzuca składu: karty pokazują się od
         // razu, a postacie dochodzą z odświeżeniem.
-        let aram_lobby = matches!(live.lobby_game_mode.as_deref(), Some("KIWI" | "ARAM"));
+        let aram_lobby = matches!(
+            live.lobby.game_mode.as_deref(),
+            Some(mode) if GAME_MODES_ARAM.contains(&mode)
+        );
         if select.my_team.is_empty()
             || select.their_team.is_empty()
             || (!aram_lobby && select.my_team.iter().any(|player| player.champion_id == 0))
@@ -1195,22 +1369,23 @@ impl<S: Source> Supervisor<S> {
                     select.their_team.len(),
                     with_champion(&select.my_team),
                     with_champion(&select.their_team),
-                    live.lobby_queue_id.unwrap_or(0)
+                    live.lobby.queue_id.unwrap_or(0)
                 ),
             );
             return ChampPick::NotAram;
         }
-        let queue_id = live.lobby_queue_id.unwrap_or(0);
+        let queue_id = live.lobby.queue_id.unwrap_or(0);
         // Identyfikator jest świeży, gdy maszyna go nie pamięta jako bieżącego meczu: po uniku
         // jego szkielet znika, więc kolejny wybór dostaje nowy — inaczej sesja z tym samym id
         // wpada w gałąź „ten sam mecz” i wybór zostaje bez kart [zgłoszenie 19, recenzja].
         let stored = self.synthetic_game_id.load(Ordering::Relaxed);
-        let game_id = if stored != 0 && live.machine.current_game() == Some(stored) {
+        let game_id = if stored != NO_SYNTHETIC_GAME && live.machine.current_game() == Some(stored)
+        {
             stored
         } else {
             // Poprzedni syntetyczny wybór nie jest już bieżący — jego szkielet nie może zostać
             // i liczyć się w „ile gier temu” [recenzja 0.2.0..0.2.3].
-            if stored != 0 {
+            if stored != NO_SYNTHETIC_GAME {
                 let deleted = self
                     .db
                     .lock()
@@ -1266,20 +1441,15 @@ impl<S: Source> Supervisor<S> {
                 champion_id: player.champion_id,
             }
         };
-        // Nazwa kolejki z listy klienta: wiersz trwającej gry w „Historii” ma tryb także dla
-        // kolejek spoza skrótów programu (np. 450) [recenzja 0.2.0..0.2.3].
-        let client_queue_name = live
-            .queue_names
-            .as_ref()
-            .and_then(|names| names.get(&queue_id))
-            .cloned()
-            .unwrap_or_default();
-        let queue_name = display_name(queue_id, &client_queue_name);
+        // Nazwa kolejki z listy klienta albo z opisu w sesji gry: wiersz trwającej gry
+        // w „Historii” ma tryb także dla kolejek spoza skrótów programu (np. 450)
+        // [recenzja 0.2.0..0.2.3; follow §5].
+        let queue_name = display_name(queue_id, &live.lobby.known_queue_name(queue_id));
         let session = GameflowSession {
-            phase: "ChampSelect".into(),
+            phase: PHASE_CHAMP_SELECT.into(),
             game_data: GameflowGameData {
                 game_id,
-                game_mode: "KIWI".into(),
+                game_mode: GAME_MODE_ARAM_CHAOS.into(),
                 queue: QueueInfo {
                     id: queue_id,
                     description: queue_name,
@@ -1316,21 +1486,105 @@ impl<S: Source> Supervisor<S> {
     }
 
     async fn load_session(&self, live: &mut Live<S>) {
+        if live.restoring {
+            return;
+        }
         let Some(lcu) = live.lcu.clone() else {
             return;
         };
         // Faza może się zmienić w czasie odczytu (np. unik): taka sesja jest przestarzała.
-        let epoch = live.phase_epoch;
+        let epoch = live.session.phase_epoch;
         let read = lcu.session().await;
-        // ARAM [zgłoszenie 19]: w wyborze postaci sesja gameflow nie musi być sesją tego wyboru.
-        // Bywa jej brak (404), a po poprzednim meczu klient odpowiada jeszcze przez cały wybór
-        // sesją tamtego, skończonego meczu. Skład jest wtedy tylko w sesji wyboru postaci:
-        // składamy z niej przejściową sesję gameflow o syntetycznym, ujemnym identyfikatorze.
-        // Bez niej (nie ma wyboru, odczyt się nie udał, klasyczny wybór) dalej idzie wynik
-        // odczytu gameflow — jak dotąd.
-        let picking = live.machine.phase() == Some("ChampSelect");
-        let pick = if picking
-            && match &read {
+        let read_ok = read.is_ok();
+        let pick = match self
+            .pick_from_champ_select(live, lcu.as_ref(), &read, epoch, read_ok)
+            .await
+        {
+            PickOutcome::Retry => return,
+            PickOutcome::NotPicking => None,
+            PickOutcome::Picked(pick) => Some(pick),
+        };
+        let Some(session) = Self::session_from_reads(live, pick, read, epoch, read_ok) else {
+            return;
+        };
+        if live.session.phase_epoch != epoch {
+            return;
+        }
+        let game_id = session.game_data.game_id;
+        // Po wyjściu z wyboru postaci identyfikator syntetycznego wyboru ARAM [zgłoszenie 19]
+        // ulega unieważnieniu, żeby kolejny wybór dostał świeży. Jego szkielet znika dopiero
+        // z sesją prawdziwego meczu, która przeszła wszystkie sprawdzenia (koniec tej funkcji).
+        let synthetic = self.synthetic_game_id.load(Ordering::Relaxed);
+        if synthetic != NO_SYNTHETIC_GAME
+            && live
+                .machine
+                .phase()
+                .is_some_and(|phase| phase != PHASE_CHAMP_SELECT)
+        {
+            self.synthetic_game_id
+                .store(NO_SYNTHETIC_GAME, Ordering::Relaxed);
+        }
+        // Stare lobby może wskazywać poprzedni mecz — jeśli ma już statystyki, to nie jest nowy
+        // mecz. Wyjątek [zgłoszenie 9, pkt 13]: klient właśnie skończył grę, której program nie
+        // widział — ten mecz dostaje ekran „Koniec gry”, także gdy baza ma go już ze statystykami.
+        let after_end = live.machine.wants_ended_game();
+        let finished = self.has_finished(game_id);
+        if let Some(reason) = Self::session_blocker(live, &session, after_end, finished) {
+            journal::log("session", format!("retry reason={reason}"));
+            Self::retry_later(live, epoch, read_ok);
+            return;
+        }
+        Self::remember_session_queue(live, &session);
+        Self::note_session_seen(live, &session, after_end);
+        // Konto bez `puuid` (niekompletna odpowiedź klienta) jest jak brak konta: nie jest
+        // zapamiętywane, więc następny odczyt sesji pyta o nie jeszcze raz.
+        let Some(account) = self.ensure_account(live, lcu.as_ref()).await else {
+            // Chwilowa porażka odczytu konta: spróbuj ponownie, bo bez niej nie ma ani szkieletu,
+            // ani ekranu „Koniec gry”.
+            journal::log("session", "retry reason=account");
+            Self::retry_later(live, epoch, read_ok);
+            return;
+        };
+        // Mecz adoptowany po swoim końcu [zgłoszenie 9, pkt 13] musi być meczem użytkownika: sesja
+        // z fazy końca cudzej gry (oglądanie, powtórka) ma na liście innych graczy, a nie jego
+        // konto. Niczego nie adoptuje i nie jest pytana ponownie w tej fazie. O własnej sesji
+        // program nie może zdecydować bez składu albo gdy ktoś na liście nie ma identyfikatora —
+        // wtedy czeka i pyta dalej.
+        if after_end && !Self::accept_ended_session(live, &session, &account.puuid, epoch, read_ok)
+        {
+            return;
+        }
+        self.look_up_session_names(live, lcu.as_ref(), &session, &account.puuid)
+            .await;
+        // Pytania o nazwy trwają do ok. 1,2 s: faza mogła się w tym czasie zmienić — wtedy
+        // odczyt jest przestarzały i nie może trafić do automatu ani zostawić szkieletu w pamięci
+        // [recenzja pełna].
+        if live.session.phase_epoch != epoch {
+            return;
+        }
+        self.save_session_skeleton(live, &session, &account, game_id);
+        // Licznik szybkich prób startuje od nowa dopiero przy odczycie, z którym program może coś
+        // zrobić. Odczyt, który z niczym nie wraca (brak konta, pusty albo nierozstrzygnięty
+        // skład), liczy się jak nieudany — inaczej pytania szłyby co tyknięcie do końca fazy.
+        live.session.retries = 0;
+        live.session.session_epoch = Some(epoch);
+        let _ = self.input.send(Input::Session(Box::new(session)));
+    }
+
+    /// Wybór postaci ARAM [zgłoszenie 19]: gdy trwa wybór, a sesja gameflow nie opisuje tego
+    /// wyboru, skład powstaje z sesji wyboru postaci. Konto musi być znane przed złożeniem —
+    /// bez niego podmiana puuid lokalnego gracza nie zadziała, więc odczyt jest ponawiany.
+    async fn pick_from_champ_select(
+        &self,
+        live: &mut Live<S>,
+        lcu: &S,
+        read: &AppResult<GameflowSession>,
+        epoch: u64,
+        read_ok: bool,
+    ) -> PickOutcome {
+        let picking = live.machine.phase() == Some(PHASE_CHAMP_SELECT);
+        let use_pick = picking
+            && match read {
                 Ok(session) => !is_live_pick(
                     session,
                     self.has_finished(session.game_data.game_id),
@@ -1342,31 +1596,27 @@ impl<S: Source> Supervisor<S> {
                 // Inny błąd (transport, autoryzacja, protokół): klient, który nie odpowiedział
                 // na jedno pytanie, nie odpowie i na drugie — bez dodatkowego żądania.
                 Err(_) => false,
-            } {
-            // Konto potrzeba od razu: bez niego podmiana puuid lokalnego gracza w sesji wyboru
-            // nie podmieni (przy starcie w wyborze lobby nie było). Bez konta (albo z pustym
-            // puuid) nie składamy sesji — lokalny gracz dostałby pusty puuid, a karta „Ja”
-            // mignęłaby przez jeden odczyt postacią 0; ponawiamy jak przy późniejszym sprawdzeniu.
-            if live
-                .account
-                .as_ref()
-                .is_none_or(|account| account.puuid.is_empty())
-            {
-                live.account = asked_account(lcu.as_ref()).await.ok().flatten();
-            }
-            if live
-                .account
-                .as_ref()
-                .is_none_or(|account| account.puuid.is_empty())
-            {
-                journal::log("session", "retry reason=account");
-                Self::retry_later(live);
-                return;
-            }
-            Some(self.champ_select_session(live, lcu.as_ref()).await)
-        } else {
-            None
-        };
+            };
+        if !use_pick {
+            return PickOutcome::NotPicking;
+        }
+        if self.ensure_account(live, lcu).await.is_none() {
+            journal::log("session", "retry reason=account");
+            Self::retry_later(live, epoch, read_ok);
+            return PickOutcome::Retry;
+        }
+        PickOutcome::Picked(self.champ_select_session(live, lcu).await)
+    }
+
+    /// Zamienia wynik odczytu i ewentualny skład z wyboru postaci na sesję do przyjęcia;
+    /// `None`, gdy odczyt jest ponawiany (dziennik podaje powód).
+    fn session_from_reads(
+        live: &mut Live<S>,
+        pick: Option<ChampPick>,
+        read: AppResult<GameflowSession>,
+        epoch: u64,
+        read_ok: bool,
+    ) -> Option<GameflowSession> {
         let no_gameflow = matches!(read, Err(AppError::Lcu(LcuError::NotFound)));
         // Sesja wyboru postaci jest, ale nie w kształcie ARAM: skład da sesja gameflow.
         if matches!(pick, Some(ChampPick::NotAram)) {
@@ -1379,98 +1629,87 @@ impl<S: Source> Supervisor<S> {
         {
             journal::log("champ-select", format!("failed kind={}", error.kind()));
         }
-        let session = match pick {
-            Some(ChampPick::Aram(session)) => session,
+        let retry = |live: &mut Live<S>, why: String| {
+            journal::log("session", format!("retry {why}"));
+            Self::retry_later(live, epoch, read_ok);
+        };
+        match pick {
+            Some(ChampPick::Aram(session)) => Some(session),
             // W sesji wyboru nie ma kogo rozpoznać jako lokalnego gracza — jak przy niepełnej
             // odpowiedzi: ponawiamy przy następnym tyknięciu, aż komórka/identyfikator przyjdzie.
             Some(ChampPick::NoLocal) => {
-                journal::log("session", "retry reason=champ-select-no-local");
-                Self::retry_later(live);
-                return;
+                retry(live, "reason=champ-select-no-local".into());
+                None
             }
             // Brak sesji gameflow (404): o przyczynie mówi odczyt sesji wyboru postaci — to nie
             // zawsze jest „brak wyboru”.
             Some(ChampPick::NoSession) if no_gameflow => {
-                journal::log("session", "retry kind=not-found");
-                Self::retry_later(live);
-                return;
+                retry(live, "kind=not-found".into());
+                None
             }
             Some(ChampPick::Failed(error)) if no_gameflow => {
-                journal::log("session", format!("retry kind={}", error.kind()));
-                Self::retry_later(live);
-                return;
+                retry(live, format!("kind={}", error.kind()));
+                None
             }
             // Bez sesji wyboru ARAM: jak dotąd — z oryginalnym wynikiem odczytu gameflow.
             _ => match read {
-                Ok(session) => session,
-                Err(AppError::Lcu(LcuError::NotFound)) if picking => {
-                    journal::log("session", "retry kind=not-found");
-                    Self::retry_later(live);
-                    return;
+                Ok(session) => Some(session),
+                Err(AppError::Lcu(LcuError::NotFound))
+                    if live.machine.phase() == Some(PHASE_CHAMP_SELECT) =>
+                {
+                    retry(live, "kind=not-found".into());
+                    None
                 }
                 Err(error) => {
-                    journal::log("session", format!("retry kind={}", error.kind()));
-                    Self::retry_later(live);
-                    return;
+                    retry(live, format!("kind={}", error.kind()));
+                    None
                 }
             },
-        };
-        if live.phase_epoch != epoch {
-            return;
         }
-        let game_id = session.game_data.game_id;
-        // Po wyjściu z wyboru postaci identyfikator syntetycznego wyboru ARAM [zgłoszenie 19]
-        // ulega unieważnieniu, żeby kolejny wybór dostał świeży. Jego szkielet znika dopiero
-        // z sesją prawdziwego meczu, która przeszła wszystkie sprawdzenia (koniec tej funkcji).
-        let synthetic = self.synthetic_game_id.load(Ordering::Relaxed);
-        if synthetic != 0
-            && live
-                .machine
-                .phase()
-                .is_some_and(|phase| phase != "ChampSelect")
-        {
-            self.synthetic_game_id.store(0, Ordering::Relaxed);
-        }
+    }
 
-        // Stare lobby może wskazywać poprzedni mecz — jeśli ma już statystyki, to nie jest nowy mecz.
-        // Wyjątek [zgłoszenie 9, pkt 13]: klient właśnie skończył grę, której program nie widział —
-        // ten mecz dostaje ekran „Koniec gry”, także gdy baza ma go już ze statystykami.
-        let after_end = live.machine.wants_ended_game();
-        let finished = self.has_finished(game_id);
+    /// Dlaczego sesja nie nadaje się teraz do przyjęcia: przestarzały odczyt poprzedniego
+    /// albo skończonego meczu, faza spoza gry albo sesja końca poprzedniej gry w nowej grze.
+    fn session_blocker(
+        live: &Live<S>,
+        session: &GameflowSession,
+        after_end: bool,
+        finished: bool,
+    ) -> Option<&'static str> {
+        let game_id = session.game_data.game_id;
         if finished && live.machine.current_game() != Some(game_id) && !after_end {
-            journal::log("session", "retry reason=finished-game");
-            Self::retry_later(live);
-            return;
+            return Some("finished-game");
         }
         // Klient nie zdążył jeszcze zaktualizować sesji — spróbuj przy następnym tyknięciu.
         if !is_in_game_phase(&session.phase) {
-            journal::log("session", "retry reason=phase-not-in-game");
-            Self::retry_later(live);
-            return;
+            return Some("phase-not-in-game");
         }
         // Sesja mówi jeszcze o końcu poprzedniej gry, a klient rozpoczął już następną: przestarzały
         // odczyt niczego nie adoptuje — następny przy tyknięciu. Mecz bieżący może natomiast mieć
         // sesję wyprzedzającą zmianę fazy: wtedy to jego koniec.
-        let live_phase = live
-            .machine
-            .phase()
-            .is_some_and(|phase| is_in_game_phase(phase) && !is_end_phase(phase));
+        let live_phase = live.machine.phase().is_some_and(is_ongoing_phase);
         if live_phase
             && live.machine.current_game() != Some(game_id)
             && is_end_phase(&session.phase)
         {
-            journal::log("session", "retry reason=ended-session-in-new-game");
-            Self::retry_later(live);
-            return;
+            return Some("ended-session-in-new-game");
         }
+        None
+    }
 
-        if live.names_game != Some(game_id) {
-            // Nowy mecz poznany przez program: jedyny wpis o udanym odczycie sesji tego meczu.
-            let players = session
-                .game_data
-                .team_one
-                .iter()
-                .chain(&session.game_data.team_two)
+    /// Zapisuje opis kolejki z sesji jako zapasową nazwę trybu dla lobby i wyboru postaci.
+    fn remember_session_queue(live: &mut Live<S>, session: &GameflowSession) {
+        let queue = &session.game_data.queue;
+        if queue.id != 0 && !queue.description.is_empty() {
+            live.lobby.session_queue = Some((queue.id, queue.description.clone()));
+        }
+    }
+
+    /// Jedyny wpis o udanym odczycie sesji nowego meczu; nowy mecz czyści poznane nazwy.
+    fn note_session_seen(live: &mut Live<S>, session: &GameflowSession, after_end: bool) {
+        let game_id = session.game_data.game_id;
+        if live.names.game != Some(game_id) {
+            let players = session_players(session)
                 .filter(|player| !player.puuid.is_empty())
                 .count();
             journal::log(
@@ -1481,93 +1720,103 @@ impl<S: Source> Supervisor<S> {
                     after_end && is_end_phase(&session.phase)
                 ),
             );
-            live.names.clear();
-            live.name_misses.clear();
-            live.names_game = Some(game_id);
+            live.names.by_puuid.clear();
+            live.names.misses.clear();
+            live.names.game = Some(game_id);
         }
-        // Konto bez `puuid` (niekompletna odpowiedź klienta) jest jak brak konta: nie jest
-        // zapamiętywane, więc następny odczyt sesji pyta o nie jeszcze raz.
-        if live
-            .account
-            .as_ref()
-            .is_none_or(|account| account.puuid.is_empty())
-        {
-            live.account = asked_account(lcu.as_ref()).await.ok().flatten();
+    }
+
+    /// Sprawdza, czy mecz adoptowany po końcu (bez bieżącego meczu) jest meczem użytkownika.
+    /// `false` znaczy, że ten odczyt jest końcem albo ponowieniem — odczyt nic nie robi.
+    fn accept_ended_session(
+        live: &mut Live<S>,
+        session: &GameflowSession,
+        account_puuid: &str,
+        epoch: u64,
+        read_ok: bool,
+    ) -> bool {
+        let listed = session_players(session)
+            .filter(|member| !member.puuid.is_empty())
+            .count();
+        // Gracz bez identyfikatora (niekompletna odpowiedź klienta) może być użytkownikiem:
+        // takiej sesji nie da się uznać za cudzą.
+        let unidentified = session_players(session).any(|member| member.puuid.is_empty());
+        if listed == 0 {
+            journal::log("session", "retry reason=empty-roster");
+            Self::retry_later(live, epoch, read_ok);
+            return false;
         }
-        let Some(account) = live.account.clone() else {
-            // Chwilowa porażka odczytu konta: spróbuj ponownie, bo bez niej nie ma ani szkieletu,
-            // ani ekranu „Koniec gry”.
-            journal::log("session", "retry reason=account");
-            Self::retry_later(live);
-            return;
-        };
-        // Mecz adoptowany po swoim końcu [zgłoszenie 9, pkt 13] musi być meczem użytkownika: sesja
-        // z fazy końca cudzej gry (oglądanie, powtórka) ma na liście innych graczy, a nie jego
-        // konto. Niczego nie adoptuje i nie jest pytana ponownie w tej fazie. O własnej sesji
-        // program nie może zdecydować bez składu albo gdy ktoś na liście nie ma identyfikatora —
-        // wtedy czeka i pyta dalej.
-        if after_end {
-            let members = session
-                .game_data
-                .team_one
-                .iter()
-                .chain(&session.game_data.team_two);
-            let listed = members
-                .clone()
-                .filter(|member| !member.puuid.is_empty())
-                .count();
-            // Gracz bez identyfikatora (niekompletna odpowiedź klienta) może być użytkownikiem:
-            // takiej sesji nie da się uznać za cudzą.
-            let unidentified = members.clone().any(|member| member.puuid.is_empty());
-            if listed == 0 {
-                journal::log("session", "retry reason=empty-roster");
-                Self::retry_later(live);
-                return;
-            }
-            if !session_lists(&session, &account.puuid) {
-                if unidentified {
-                    journal::log("session", "retry reason=roster-undecided");
-                    Self::retry_later(live);
-                    return;
-                }
+        if !session_lists(session, account_puuid) {
+            if unidentified {
+                journal::log("session", "retry reason=roster-undecided");
+                Self::retry_later(live, epoch, read_ok);
+            } else {
                 journal::log("session", "skip reason=ended-game-not-ours");
-                live.session_epoch = Some(epoch);
-                return;
+                live.session.session_epoch = Some(epoch);
+            }
+            return false;
+        }
+        true
+    }
+
+    /// Dociąga nazwy graczy sesji (oprócz konta), znane już pomijając.
+    async fn look_up_session_names(
+        &self,
+        live: &mut Live<S>,
+        lcu: &S,
+        session: &GameflowSession,
+        account_puuid: &str,
+    ) {
+        let requests: Vec<(String, u64)> = session_players(session)
+            .filter(|member| !member.puuid.is_empty() && member.puuid != account_puuid)
+            .filter(|member| {
+                !live.names.by_puuid.contains_key(&member.puuid)
+                    && !live.names.misses.contains(&member.puuid)
+            })
+            .map(|member| (member.puuid.clone(), member.summoner_id))
+            .collect();
+        for (puuid, looked) in self.look_up_names(lcu, &requests).await {
+            match looked {
+                Some(summoner) => {
+                    live.names.by_puuid.insert(puuid, summoner);
+                }
+                None => {
+                    live.names.misses.insert(puuid);
+                }
             }
         }
-        let members = session
-            .game_data
-            .team_one
-            .iter()
-            .chain(&session.game_data.team_two)
-            .filter(|member| !member.puuid.is_empty() && member.puuid != account.puuid);
+    }
+
+    /// Pyta o nazwy przywoływaczy po kolei z przerwą między pytaniami: dla każdej pary
+    /// `(puuid, summoner_id)` zwraca wynik (albo `None`, gdy pytanie się nie udało).
+    async fn look_up_names(
+        &self,
+        lcu: &S,
+        requests: &[(String, u64)],
+    ) -> Vec<(String, Option<Summoner>)> {
+        let mut looked = Vec::with_capacity(requests.len());
         let mut asked = false;
-        for member in members {
-            if live.names.contains_key(&member.puuid) || live.name_misses.contains(&member.puuid) {
-                continue;
-            }
+        for (puuid, summoner_id) in requests {
             // Pytania o nazwy nie idą do klienta jednym ciągiem — między kolejnymi jest przerwa.
             if asked {
                 time::sleep(self.timing.name_pause).await;
             }
             asked = true;
-            match lcu.summoner(member.summoner_id).await {
-                Ok(summoner) => {
-                    live.names.insert(member.puuid.clone(), summoner);
-                }
-                Err(_) => {
-                    live.name_misses.insert(member.puuid.clone());
-                }
-            }
+            looked.push((puuid.clone(), lcu.summoner(*summoner_id).await.ok()));
         }
-        // Pytania o nazwy trwają do ok. 1,2 s: faza mogła się w tym czasie zmienić — wtedy
-        // odczyt jest przestarzały i nie może trafić do automatu ani zostawić szkieletu w pamięci
-        // [recenzja pełna].
-        if live.phase_epoch != epoch {
-            return;
-        }
+        looked
+    }
 
-        if let Some(record) = skeleton_from_session(&session, &account, &live.names) {
+    /// Zapisuje szkielet odczytu: znany mecz od razu do bazy, nowy czeka na efekt automatu;
+    /// szkielet syntetycznego wyboru ARAM znika przy pierwszym prawdziwym meczu.
+    fn save_session_skeleton(
+        &self,
+        live: &mut Live<S>,
+        session: &GameflowSession,
+        account: &CurrentSummoner,
+        game_id: i64,
+    ) {
+        if let Some(record) = skeleton_from_session(session, account, &live.names.by_puuid) {
             if live.machine.current_game() == Some(record.game_id) {
                 // Mecz, który już znamy (np. wybierane postacie): zapis od razu, bo ekran
                 // „Teraz” buduje się z bazy. Nowy mecz czeka na efekt `SaveSkeleton` automatu.
@@ -1587,7 +1836,8 @@ impl<S: Source> Supervisor<S> {
         if game_id > 0
             && let Some(synthetic) = shown_pick
         {
-            self.synthetic_game_id.store(0, Ordering::Relaxed);
+            self.synthetic_game_id
+                .store(NO_SYNTHETIC_GAME, Ordering::Relaxed);
             let deleted = self
                 .db
                 .lock()
@@ -1599,12 +1849,18 @@ impl<S: Source> Supervisor<S> {
                 );
             }
         }
-        // Licznik szybkich prób startuje od nowa dopiero przy odczycie, z którym program może coś
-        // zrobić. Odczyt, który z niczym nie wraca (brak konta, pusty albo nierozstrzygnięty
-        // skład), liczy się jak nieudany — inaczej pytania szłyby co tyknięcie do końca fazy.
-        live.session_retries = 0;
-        live.session_epoch = Some(epoch);
-        let _ = self.input.send(Input::Session(Box::new(session)));
+    }
+
+    /// Dociąga konto klienta, jeśli brakuje go albo przyszło bez `puuid` (niepełna odpowiedź).
+    async fn ensure_account(&self, live: &mut Live<S>, lcu: &S) -> Option<CurrentSummoner> {
+        if live
+            .account
+            .as_ref()
+            .is_none_or(|account| account.puuid.is_empty())
+        {
+            live.account = asked_account(lcu).await.ok().flatten();
+        }
+        live.account.clone()
     }
 
     /// Czyta lobby klienta i wysyła jego obraz do interfejsu [spec 2026-12-25, §5]. Między
@@ -1612,19 +1868,23 @@ impl<S: Source> Supervisor<S> {
     /// tyknięcie. Brak lobby (404) czyści obraz; inny błąd zostawia poprzedni obraz i umawia
     /// ponowienie na następne tyknięcie — najwyżej [`LOBBY_RETRIES`] razy z rzędu.
     async fn load_lobby(&self, live: &mut Live<S>) {
+        if live.restoring {
+            return;
+        }
         let Some(lcu) = live.lcu.clone() else {
             return;
         };
         if live
-            .last_lobby_load
+            .lobby
+            .last_load
             .is_some_and(|at| at.elapsed() < self.timing.session_reload)
         {
-            live.pending_lobby = true;
+            live.lobby.pending = true;
             return;
         }
-        live.pending_lobby = false;
-        live.lobby_ticks = 0;
-        live.last_lobby_load = Some(Instant::now());
+        live.lobby.pending = false;
+        live.lobby.ticks = 0;
+        live.lobby.last_load = Some(Instant::now());
         let lobby = match lcu.lobby().await {
             Ok(lobby) => lobby,
             Err(AppError::Lcu(LcuError::NotFound)) => {
@@ -1639,92 +1899,38 @@ impl<S: Source> Supervisor<S> {
             }
         };
         // Konto użytkownika jak przy sesji: niepełna odpowiedź klienta nie jest zapamiętywana.
-        if live
-            .account
-            .as_ref()
-            .is_none_or(|account| account.puuid.is_empty())
-        {
-            live.account = asked_account(lcu.as_ref()).await.ok().flatten();
-        }
-        let Some(account) = live.account.clone() else {
+        let Some(account) = self.ensure_account(live, lcu.as_ref()).await else {
             self.retry_lobby(live, "reason=account");
             return;
         };
-        let mut puuids = Vec::new();
-        let mut persons = Vec::new();
-        let mut asked = false;
-        for member in &lobby.members {
-            // Boty (puste `puuid`) i widzowie nie są graczami lobby.
-            if member.puuid.is_empty() || member.is_bot || member.is_spectator {
-                continue;
-            }
-            puuids.push(member.puuid.clone());
-            let is_me = member.puuid == account.puuid || member.puuid == lobby.local_member.puuid;
-            let (game_name, tag_line) = if is_me {
-                (account.game_name.clone(), account.tag_line.clone())
-            } else if let Some(name) = live.lobby_names.get(&member.puuid) {
-                name.clone()
-            } else {
-                // Nazwa jak przy meczu: z pytania o przywoływacza. Nieudane pytanie niczego nie
-                // zapamiętuje — karta jest bez nazwy do następnego odczytu lobby. Pytania o nazwy
-                // nie idą jednym ciągiem — między kolejnymi jest przerwa.
-                if asked {
-                    time::sleep(self.timing.name_pause).await;
-                }
-                asked = true;
-                let looked = lcu
-                    .summoner(member.summoner_id)
-                    .await
-                    .ok()
-                    .map(|summoner| (summoner.game_name, summoner.tag_line));
-                if let Some(name) = &looked {
-                    live.lobby_names.insert(member.puuid.clone(), name.clone());
-                }
-                looked.unwrap_or_default()
-            };
-            persons.push(LobbyPerson {
-                puuid: member.puuid.clone(),
-                game_name,
-                tag_line,
-                icon_id: member.summoner_icon_id,
-                is_me,
-            });
-        }
-        // Osób, których już nie ma w lobby, nazwy nie są potrzebne.
-        live.lobby_names.retain(|puuid, _| puuids.contains(puuid));
-        // Lobby bez graczy (użytkownik zawsze jest graczem swojego lobby) to brak lobby.
-        if persons.is_empty() {
+        let Some(persons) = self
+            .lobby_persons(live, lcu.as_ref(), &lobby, &account)
+            .await
+        else {
+            // Lobby bez graczy (użytkownik zawsze jest graczem swojego lobby) to brak lobby.
             journal::log("lobby", "none");
             Self::reset_lobby_retries(live);
             self.clear_lobby(live);
             return;
-        }
+        };
         // Kolejka i tryb zapamiętane na wybór postaci ARAM: sesja wyboru ich nie niesie
         // [zgłoszenie 19, 20]. Dopiero po sprawdzeniu, że lobby ma graczy — pusta odpowiedź
         // klienta nie może skasować znanego trybu [zgłoszenie 21, recenzja]. Pojedyncze puste
         // pole (niepełny `gameConfig`) też nie nadpisuje znanej wartości [recenzja 0.2.0..0.2.3].
         if lobby.game_config.queue_id != 0 {
-            live.lobby_queue_id = Some(lobby.game_config.queue_id);
+            live.lobby.queue_id = Some(lobby.game_config.queue_id);
         }
         if !lobby.game_config.game_mode.is_empty() {
-            live.lobby_game_mode = Some(lobby.game_config.game_mode.clone());
+            live.lobby.game_mode = Some(lobby.game_config.game_mode.clone());
         }
-        // Lista kolejek to duża odpowiedź: czytana raz na połączenie, także gdy się nie uda.
-        if live.queue_names.is_none() {
-            live.queue_names = Some(queue_names(lcu.as_ref(), &self.db).await);
-        }
-        let client_name = live
-            .queue_names
-            .as_ref()
-            .and_then(|names| names.get(&lobby.game_config.queue_id))
-            .cloned()
-            .unwrap_or_default();
         // Niepełny `gameConfig` nie może zgubić nazwy trybu ani rozmiaru lobby na ekranie:
         // przy zerach zostaje to, co pokazywał poprzedni odczyt [recenzja pełna].
         let queue_name = if lobby.game_config.queue_id != 0 {
-            display_name(lobby.game_config.queue_id, &client_name)
+            self.lobby_queue_name(live, lcu.as_ref(), lobby.game_config.queue_id)
+                .await
         } else {
             live.lobby
+                .view
                 .as_ref()
                 .map(|view| view.queue_name.clone())
                 .unwrap_or_default()
@@ -1732,17 +1938,17 @@ impl<S: Source> Supervisor<S> {
         let capacity = if lobby.game_config.max_lobby_size != 0 {
             lobby.game_config.max_lobby_size
         } else {
-            live.lobby.as_ref().map_or(0, |view| view.capacity)
+            live.lobby.view.as_ref().map_or(0, |view| view.capacity)
         };
         match build_lobby(&self.db, &account.puuid, &queue_name, capacity, &persons) {
             Ok(view) => {
                 Self::reset_lobby_retries(live);
                 // Niezmieniony obraz (sprawdzanie co 30 s) nie zasila ani interfejsu, ani dziennika.
-                if live.lobby.as_ref() != Some(&view) {
+                if live.lobby.view.as_ref() != Some(&view) {
                     journal::log("lobby", format!("shown members={}", view.members.len()));
                     self.emitter.emit("lobby", &json(&view));
                 }
-                live.lobby = Some(view);
+                live.lobby.view = Some(view);
             }
             // Odczyt u klienta się powiódł — to nie jest powód do ponawiania pytania (uwaga
             // recenzenta: bez tego seria ponowień czytałaby lobby co tyknięcie).
@@ -1753,25 +1959,112 @@ impl<S: Source> Supervisor<S> {
         }
     }
 
+    /// Osoby z lobby z nazwami: użytkownik z konta, pozostali z pamięci nazw albo pytania
+    /// o przywoływacza (z przerwą między pytaniami). `None`, gdy lobby nie ma graczy.
+    async fn lobby_persons(
+        &self,
+        live: &mut Live<S>,
+        lcu: &S,
+        lobby: &Lobby,
+        account: &CurrentSummoner,
+    ) -> Option<Vec<LobbyPerson>> {
+        // Boty (puste `puuid`) i widzowie nie są graczami lobby.
+        let members: Vec<&LobbyMember> = lobby
+            .members
+            .iter()
+            .filter(|member| !member.puuid.is_empty() && !member.is_bot && !member.is_spectator)
+            .collect();
+        let is_me = |member: &LobbyMember| {
+            member.puuid == account.puuid || member.puuid == lobby.local_member.puuid
+        };
+        let puuids: Vec<String> = members.iter().map(|member| member.puuid.clone()).collect();
+        let requests: Vec<(String, u64)> = members
+            .iter()
+            .copied()
+            .filter(|member| !is_me(member))
+            .filter(|member| !live.lobby.names.contains_key(member.puuid.as_str()))
+            .map(|member| (member.puuid.clone(), member.summoner_id))
+            .collect();
+        for (puuid, looked) in self.look_up_names(lcu, &requests).await {
+            if let Some(summoner) = looked {
+                live.lobby
+                    .names
+                    .insert(puuid, (summoner.game_name, summoner.tag_line));
+            }
+        }
+        // Osób, których już nie ma w lobby, nazwy nie są potrzebne.
+        live.lobby.names.retain(|puuid, _| puuids.contains(puuid));
+        if members.is_empty() {
+            return None;
+        }
+        let persons = members
+            .iter()
+            .copied()
+            .map(|member| {
+                let me = is_me(member);
+                let (game_name, tag_line) = if me {
+                    (account.game_name.clone(), account.tag_line.clone())
+                } else {
+                    live.lobby
+                        .names
+                        .get(&member.puuid)
+                        .cloned()
+                        .unwrap_or_default()
+                };
+                LobbyPerson {
+                    puuid: member.puuid.clone(),
+                    game_name,
+                    tag_line,
+                    icon_id: member.summoner_icon_id,
+                    is_me: me,
+                }
+            })
+            .collect();
+        Some(persons)
+    }
+
+    /// Nazwa kolejki lobby: z listy kolejek klienta (czytanej raz na połączenie), inaczej z opisu
+    /// kolejki w sesji gry (pytanej o to najwyżej raz na połączenie); na końcu skrót trybu.
+    async fn lobby_queue_name(&self, live: &mut Live<S>, lcu: &S, queue_id: i64) -> String {
+        // Lista kolejek to duża odpowiedź: czytana raz na połączenie, także gdy się nie uda.
+        if live.lobby.queue_names.is_none() {
+            live.lobby.queue_names = Some(queue_names(lcu, &self.db).await);
+        }
+        let mut name = live.lobby.known_queue_name(queue_id);
+        if name.is_empty() && !live.lobby.session_queue_asked {
+            live.lobby.session_queue_asked = true;
+            if let Ok(session) = lcu.session().await {
+                let queue = &session.game_data.queue;
+                if queue.id != 0 && !queue.description.is_empty() {
+                    live.lobby.session_queue = Some((queue.id, queue.description.clone()));
+                    if queue.id == queue_id {
+                        name = queue.description.clone();
+                    }
+                }
+            }
+        }
+        display_name(queue_id, &name)
+    }
+
     /// Nieudany odczyt lobby z innego powodu niż brak lobby: następne tyknięcie czyta ponownie,
     /// najwyżej [`LOBBY_RETRIES`] razy z rzędu [zgłoszenie 12, pkt 7]. Błąd bazy przy budowaniu
     /// obrazu nie liczy się tu — to nie jest pytanie do klienta.
     fn retry_lobby(&self, live: &mut Live<S>, why: impl std::fmt::Display) {
-        live.lobby_retrying = live.lobby_retries > 0;
-        live.lobby_retries = live.lobby_retries.saturating_sub(1);
-        journal::log("lobby", format!("retry {why} left={}", live.lobby_retries));
+        live.lobby.retrying = live.lobby.retries > 0;
+        live.lobby.retries = live.lobby.retries.saturating_sub(1);
+        journal::log("lobby", format!("retry {why} left={}", live.lobby.retries));
     }
 
     /// Seria ponowień się skończyła (udany odczyt, brak lobby) albo nic nie trwa (nowa faza,
     /// klient wrócił): licznik i umówione ponowienie od nowa.
     fn reset_lobby_retries(live: &mut Live<S>) {
-        live.lobby_retries = LOBBY_RETRIES;
-        live.lobby_retrying = false;
+        live.lobby.retries = LOBBY_RETRIES;
+        live.lobby.retrying = false;
     }
 
     /// Lobby zniknęło: interfejs dostaje pusty obraz, a stary nie zostaje w pamięci.
     fn clear_lobby(&self, live: &mut Live<S>) {
-        if live.lobby.take().is_some() {
+        if live.lobby.view.take().is_some() {
             self.emitter.emit("lobby", "null");
         }
     }
@@ -1779,13 +2072,29 @@ impl<S: Source> Supervisor<S> {
     /// Wysyła interfejsowi lobby, które ma teraz na ekranie — razem ze stanem, jak „Teraz”
     /// i „Koniec gry” (zmiana języka, powrót z pierwszego uruchomienia).
     fn emit_lobby(&self, live: &Live<S>) {
-        if let Some(view) = &live.lobby {
+        if let Some(view) = &live.lobby.view {
             self.emitter.emit("lobby", &json(view));
+        }
+    }
+
+    /// Stan aplikacji, stan bieżącego ekranu i jego dane — wspólne dla `ShowView` i `EmitState`.
+    fn emit_view(&self, live: &Live<S>, view: View) {
+        self.emit_state(live);
+        match view {
+            View::Now => {
+                self.emit_now(live);
+                self.emit_lobby(live);
+            }
+            View::Postgame => self.emit_postgame(live),
+            View::Setup | View::History => {}
         }
     }
 
     /// Uruchamia odpytywanie o pełny mecz; poprzednie pytania o ten mecz są zapominane.
     fn start_stats(&self, live: &mut Live<S>, game_id: i64) {
+        if live.restoring {
+            return;
+        }
         live.stats_tasks
             .retain(|task| task.game_id != game_id && !task.handle.is_finished());
         let Some(lcu) = live
@@ -1813,6 +2122,12 @@ impl<S: Source> Supervisor<S> {
     }
 
     fn emit_state(&self, live: &Live<S>) {
+        // Mecz trwa tylko w fazie trwającej gry: w fazach końca jest już wspomnieniem.
+        let in_progress_game_id = if live.machine.phase().is_some_and(is_ongoing_phase) {
+            live.machine.current_game()
+        } else {
+            None
+        };
         let state = AppState {
             client_connected: live.connected,
             client_checked: live.client_checked,
@@ -1822,6 +2137,7 @@ impl<S: Source> Supervisor<S> {
             demo: self.demo,
             problem: live.problem.clone(),
             game_id: live.machine.current_game(),
+            in_progress_game_id,
             wake_on_game: self.wake_on_game.load(Ordering::Relaxed),
             outside: live.machine.outside(),
         };
@@ -1857,6 +2173,7 @@ impl<S: Source> Supervisor<S> {
 
 /// Pyta o pełny mecz z odstępami `delays`; `true`, gdy mecz zapisany.
 /// Mecz, w którym oprócz użytkownika nie było nikogo, jest usuwany (potwierdzenie [D17]).
+/// Domyślne odstępy kończą się przed 10 minutą (5, 10, 20, 40 s, potem co minutę — 9:15).
 pub async fn wait_for_stats_with<S: Source>(
     lcu: &S,
     db: &Db,
@@ -1963,20 +2280,21 @@ fn is_live_pick(
     game_id != 0
         && !finished
         && (seen != Some(game_id) || current == Some(game_id))
-        && matches!(
-            session.phase.as_str(),
-            "ChampSelect" | "GameStart" | "InProgress"
-        )
+        && is_ongoing_phase(&session.phase)
 }
 
-/// Czy lista graczy sesji zawiera konto `puuid` — czy sesja opisuje mecz tego konta.
-fn session_lists(session: &GameflowSession, puuid: &str) -> bool {
+/// Wszyscy gracze sesji: pierwsza lista, potem druga.
+fn session_players<'a>(session: &'a GameflowSession) -> impl Iterator<Item = &'a TeamPlayer> + 'a {
     session
         .game_data
         .team_one
         .iter()
         .chain(&session.game_data.team_two)
-        .any(|member| member.puuid == puuid)
+}
+
+/// Czy lista graczy sesji zawiera konto `puuid` — czy sesja opisuje mecz tego konta.
+fn session_lists(session: &GameflowSession, puuid: &str) -> bool {
+    session_players(session).any(|member| member.puuid == puuid)
 }
 
 /// Zapisuje szkielet meczu, chyba że baza ma już ten mecz ze statystykami — wtedy zostawia go
@@ -2103,8 +2421,25 @@ fn json<T: Serialize>(value: &T) -> String {
 mod tests {
     use super::{
         ChampSelectPlayer, ChampSelectSession, CurrentSummoner, GameflowGameData, GameflowSession,
-        QueueInfo, Throttle, found_event, is_live_pick, local_player,
+        QueueInfo, Throttle, Timing, found_event, is_live_pick, local_player,
     };
+
+    #[test]
+    fn stats_polling_finishes_within_ten_minutes() {
+        // [design §7.3 pkt 5, §15 pkt 3] ostatnie pytanie o pełny mecz wypada najpóźniej
+        // 10 minut po końcu gry — śpiemy przed każdą próbą, więc suma odstępów to jej czas.
+        let delays = Timing::default().stats_delays;
+        let total: std::time::Duration = delays.iter().sum();
+        assert!(!delays.is_empty());
+        assert!(
+            total <= std::time::Duration::from_secs(600),
+            "ostatnia próba po {total:?}"
+        );
+        assert!(
+            total >= std::time::Duration::from_secs(540),
+            "harmonogram urwany za wcześnie: {total:?}"
+        );
+    }
 
     #[test]
     fn throttle_reports_the_first_event_and_then_every_twelfth() {
@@ -2250,9 +2585,9 @@ mod tests {
             },
         };
 
-        // Sesja własnego wyboru: nowy mecz w fazie gry trwającej — także starcie i gra, bo sesja
-        // prawdziwego meczu może wyprzedzić zmianę fazy u klienta.
-        for phase in ["ChampSelect", "GameStart", "InProgress"] {
+        // Sesja własnego wyboru: nowy mecz w fazie gry trwającej — także starcie, gra i ponowne
+        // połączenie, bo sesja prawdziwego meczu może wyprzedzić zmianę fazy u klienta.
+        for phase in ["ChampSelect", "GameStart", "InProgress", "Reconnect"] {
             assert!(
                 is_live_pick(&session(phase, 7), false, None, None),
                 "{phase}"

@@ -76,9 +76,15 @@ pub fn summary_excluding(
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
+    // Notatki liczymy tylko z meczów tego konta [baza-spec-1].
     let notes_count: u32 = conn.query_row(
-        "SELECT count(*) FROM note WHERE puuid = ?1",
-        [puuid],
+        r#"
+        SELECT count(*)
+        FROM note n
+        JOIN "match" m ON m.game_id = n.game_id
+        WHERE n.puuid = ?1 AND m.account_puuid = ?2
+        "#,
+        params![puuid, account_puuid],
         |row| row.get(0),
     )?;
 
@@ -102,6 +108,17 @@ pub fn summary_excluding(
     })
 }
 
+/// Warunek SQL „mecze konta po tej chwili”: `table` to alias tabeli `"match"` po stronie
+/// liczonego zapytania, `account` i `at_ms` to wyrażenia konta i chwili, a mecz bieżący wyklucza
+/// parametr `?3` (albo `NULL`, gdy nic nie wykluczamy). Wspólny dla [`games_after`] i podzapytania
+/// „ile gier temu” w liście meczów gracza [baza-standards-1].
+pub(crate) fn after_match_condition(table: &str, account: &str, at_ms: &str) -> String {
+    format!(
+        "{table}.account_puuid = {account} AND {table}.created_at_ms > {at_ms} \
+         AND (?3 IS NULL OR {table}.game_id != ?3)"
+    )
+}
+
 /// Ile meczów konta zapisanych w bazie przyszło po chwili `at_ms` — do nazw „poprzedni mecz”,
 /// „2 mecze temu”. Bez meczu `exclude_game_id`: mecz bieżący nie liczy się jako zagrana gra.
 pub fn games_after(
@@ -110,23 +127,44 @@ pub fn games_after(
     at_ms: i64,
     exclude_game_id: Option<i64>,
 ) -> AppResult<u32> {
+    let sql = format!(
+        r#"SELECT count(*) FROM "match" m WHERE {}"#,
+        after_match_condition("m", "?1", "?2")
+    );
     Ok(conn.query_row(
-        r#"
-        SELECT count(*) FROM "match"
-        WHERE account_puuid = ?1 AND created_at_ms > ?2
-          AND (?3 IS NULL OR game_id != ?3)
-        "#,
+        &sql,
         params![account_puuid, at_ms, exclude_game_id],
         |row| row.get(0),
     )?)
 }
 
-/// Treść ostatniej notatki o graczu (z dowolnego meczu).
-pub fn latest_note(conn: &Connection, puuid: &str) -> AppResult<Option<String>> {
+/// Notatka z ostatniego wspólnego meczu konta z graczem — innego niż `exclude_game_id` — do
+/// karty gracza na „Teraz” i w lobby [design §8.2]. Gdy ostatni wspólny mecz nie ma notatki,
+/// wynikiem jest `None` (nie sięgamy do notatek ze starszych meczów); mecze innych kont się nie
+/// liczą [baza-spec-1, baza-spec-2].
+pub fn latest_note(
+    conn: &Connection,
+    account_puuid: &str,
+    puuid: &str,
+    exclude_game_id: Option<i64>,
+) -> AppResult<Option<String>> {
     let note = conn
         .query_row(
-            "SELECT text FROM note WHERE puuid = ?1 ORDER BY updated_at_ms DESC, id DESC LIMIT 1",
-            [puuid],
+            r#"
+            SELECT n.text
+            FROM note n
+            WHERE n.puuid = ?2
+              AND n.game_id = (
+                  SELECT m.game_id
+                  FROM match_player mp
+                  JOIN "match" m ON m.game_id = mp.game_id
+                  WHERE m.account_puuid = ?1 AND mp.puuid = ?2 AND m.stats_fetched = 1
+                    AND (?3 IS NULL OR m.game_id != ?3)
+                  ORDER BY m.created_at_ms DESC
+                  LIMIT 1
+              )
+            "#,
+            params![account_puuid, puuid, exclude_game_id],
             |row| row.get(0),
         )
         .optional()?;
@@ -276,9 +314,76 @@ mod tests {
         other.account_puuid = "ktos-inny".into();
         upsert_full(&conn, &record(2, 2000, Some(true), &five_vs_five())).unwrap();
         upsert_full(&conn, &other).unwrap();
+        // Notatki o tym samym graczu z meczu innego konta i z meczu tego konta.
+        conn.execute(
+            "INSERT INTO note (puuid, game_id, text, created_at_ms, updated_at_ms)
+             VALUES ('p1', 1, 'inne konto', 1, 1), ('p1', 2, 'moje konto', 1, 1)",
+            [],
+        )
+        .unwrap();
 
         let summary = summary(&conn, OWNER, "p1").unwrap();
 
         assert_eq!(summary.matches, 1);
+        assert_eq!(summary.notes_count, 1);
+    }
+
+    #[test]
+    fn latest_note_comes_from_the_last_shared_match_of_the_account() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        let duo = || vec![spec(OWNER, 100, true, 1), spec("p", 100, false, 7)];
+        let without = || vec![spec(OWNER, 100, true, 1), spec("q", 200, false, 8)];
+        upsert_full(&conn, &record(1, 1000, Some(true), &duo())).unwrap();
+        upsert_full(&conn, &record(2, 2000, Some(true), &without())).unwrap();
+        upsert_full(&conn, &record(3, 3000, Some(true), &duo())).unwrap();
+        // Notatka tylko w starszym wspólnym meczu (1); mecz 2 jest bez tego gracza.
+        conn.execute(
+            "INSERT INTO note (puuid, game_id, text, created_at_ms, updated_at_ms)
+             VALUES ('p', 1, 'stara', 1, 9)",
+            [],
+        )
+        .unwrap();
+
+        // Ostatni wspólny mecz to 3 — bez notatki, więc karta nie pokazuje starszej notatki.
+        assert_eq!(latest_note(&conn, OWNER, "p", None).unwrap(), None);
+
+        // Notatka z ostatniego wspólnego meczu (3) jest pokazywana.
+        conn.execute(
+            "INSERT INTO note (puuid, game_id, text, created_at_ms, updated_at_ms)
+             VALUES ('p', 3, 'nowa', 1, 1)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            latest_note(&conn, OWNER, "p", None).unwrap().as_deref(),
+            Some("nowa")
+        );
+
+        // Mecz bieżący (3) wykluczony: ostatni wspólny to 1, więc wraca notatka z meczu 1.
+        assert_eq!(
+            latest_note(&conn, OWNER, "p", Some(3)).unwrap().as_deref(),
+            Some("stara")
+        );
+
+        // Mecze i notatki innych kont nie mają wpływu.
+        assert_eq!(latest_note(&conn, "ktos-inny", "p", None).unwrap(), None);
+    }
+
+    #[test]
+    fn latest_note_ignores_matches_without_stats() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        upsert_full(&conn, &record(1, 1000, Some(true), &five_vs_five())).unwrap();
+        upsert_skeleton(&conn, &record(2, 2000, None, &five_vs_five_skeleton())).unwrap();
+        conn.execute(
+            "INSERT INTO note (puuid, game_id, text, created_at_ms, updated_at_ms)
+             VALUES ('p1', 2, 'szkic', 1, 1)",
+            [],
+        )
+        .unwrap();
+
+        // Szkielet nie jest wspólnym meczem — bez meczu ze statystykami nie ma notatki karty.
+        assert_eq!(latest_note(&conn, OWNER, "p1", None).unwrap(), None);
     }
 }

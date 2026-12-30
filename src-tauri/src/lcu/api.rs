@@ -34,12 +34,12 @@ impl LcuClient {
             .await
     }
 
-    /// Mecze konta od najnowszego; `beg` i `end` to indeksy z listy `[beg, end)`.
+    /// Mecze konta od najnowszego; `beg` i `end` to indeksy z listy — oba **włącznie**, czyli
+    /// `[beg, end]` (tak jak `gameIndexBegin`/`gameIndexEnd` w odpowiedzi). Klient nie gwarantuje
+    /// jednak liczby zwróconych meczów przez `end` — stronicuje się po zwróconej liście
+    /// (`docs/lcu-notes.md`).
     pub async fn match_index(&self, beg: u32, end: u32) -> AppResult<MatchIndex> {
-        self.get_json(&format!(
-            "/lol-match-history/v1/products/lol/current-summoner/matches?begIndex={beg}&endIndex={end}"
-        ))
-        .await
+        self.get_json(&match_index_path(beg, end)).await
     }
 
     pub async fn full_match(&self, game_id: i64) -> AppResult<FullMatch> {
@@ -62,5 +62,32 @@ impl LcuClient {
             Err(AppError::Lcu(LcuError::NotFound)) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+}
+
+/// Adres strony listy meczów; oba końce zakresu idą do klienta bez zmian — `endIndex` jest
+/// indeksem ostatniego meczu strony (włącznie), a nie pierwszym poza stroną.
+fn match_index_path(beg: u32, end: u32) -> String {
+    format!(
+        "/lol-match-history/v1/products/lol/current-summoner/matches?begIndex={beg}&endIndex={end}"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn match_index_sends_both_bounds_inclusively() {
+        // Wołający (`sync::first_page`) podaje `beg + PAGE - 1` — ostatni indeks strony
+        // włącznie; adres nie przesuwa żadnego z końców [lcu-standards-9].
+        assert_eq!(
+            match_index_path(0, 19),
+            "/lol-match-history/v1/products/lol/current-summoner/matches?begIndex=0&endIndex=19"
+        );
+        assert_eq!(
+            match_index_path(20, 39),
+            "/lol-match-history/v1/products/lol/current-summoner/matches?begIndex=20&endIndex=39"
+        );
     }
 }

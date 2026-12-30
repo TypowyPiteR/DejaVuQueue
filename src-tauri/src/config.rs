@@ -8,7 +8,12 @@ use serde::{Deserialize, Serialize};
 use crate::error::{AppError, AppResult};
 use crate::texts::{Lang, system_lang};
 
-const CONFIG_FILE: &str = "config.json";
+/// Nazwa pliku konfiguracji w katalogu danych.
+pub const CONFIG_FILE: &str = "config.json";
+/// Nazwa katalogu z ikonami w katalogu danych.
+pub const ICONS_DIR: &str = "ikony";
+/// Wszystko, co składa się na dane aplikacji: baza, konfiguracja i ikony.
+pub const DATA_ITEMS: [&str; 3] = [crate::db::DB_FILE, CONFIG_FILE, ICONS_DIR];
 const REG_PATH: &str = r"Software\DejaVuQueue";
 const REG_VALUE: &str = "DataDir";
 
@@ -76,41 +81,49 @@ pub fn require_absolute(path: &Path) -> AppResult<()> {
     }
 }
 
-/// Katalog z ikonami w katalogu danych.
-const ICONS_DIR: &str = "ikony";
-
 /// Kopiuje dane aplikacji z `from` do `to`: bazę, konfigurację i katalog ikon (folder docelowy
 /// powstaje, jeśli trzeba). Przy błędzie usuwa to, co zdążyła skopiować, i zostawia źródło
-/// nietknięte. Odmawia, gdy cel jest plikiem albo zawiera już bazę aplikacji — istniejących danych
-/// nie nadpisujemy.
+/// nietknięte. Odmawia, gdy cel jest plikiem albo zawiera już jakieś dane aplikacji (bazę,
+/// konfigurację albo ikony) — istniejących danych nie nadpisujemy.
 pub fn move_data_dir(from: &Path, to: &Path) -> AppResult<()> {
+    move_data_dir_with(from, to, &copy_item)
+}
+
+/// Wewnętrzne [`move_data_dir`] z podstawialnym kopiowaniem — testy podają kopiowanie, które
+/// zawodzi w środku katalogu ikon.
+fn move_data_dir_with(
+    from: &Path,
+    to: &Path,
+    copy: &dyn Fn(&Path, &Path) -> AppResult<()>,
+) -> AppResult<()> {
     require_absolute(to)?;
     if to.is_file() {
         return Err(AppError::core_invalid("core.error.dataDirIsFile"));
     }
-    let database = Path::new(crate::db::DB_FILE);
-    if to.join(database).exists() {
+    if DATA_ITEMS.iter().any(|name| to.join(name).exists()) {
         return Err(AppError::core_invalid("core.error.dataDirHasDatabase"));
     }
     let created = !to.exists();
     std::fs::create_dir_all(to)?;
     let mut copied: Vec<PathBuf> = Vec::new();
-    for name in [database, Path::new(CONFIG_FILE), Path::new(ICONS_DIR)] {
+    for name in DATA_ITEMS {
         let source = from.join(name);
         if !source.exists() {
             continue;
         }
         let target = to.join(name);
-        if let Err(error) = copy_item(&source, &target) {
+        // Cel trafia na listę przed kopiowaniem: nieudane kopiowanie katalogu też po sobie
+        // posprząta (katalog mógł już powstać z częścią plików).
+        copied.push(target.clone());
+        if let Err(error) = copy(&source, &target) {
             for path in &copied {
                 let _ = remove(path);
             }
             if created {
-                let _ = std::fs::remove_dir(to);
+                let _ = std::fs::remove_dir_all(to);
             }
             return Err(error);
         }
-        copied.push(target);
     }
     Ok(())
 }
@@ -220,6 +233,46 @@ impl Config {
     }
 }
 
+/// Język z kodu w konfiguracji i ustawieniach: „pl” albo „en” (spójnie z serde `Lang`);
+/// `None` dla każdej innej wartości.
+pub fn known_lang(code: &str) -> Option<Lang> {
+    match code {
+        "pl" => Some(Lang::Pl),
+        "en" => Some(Lang::En),
+        _ => None,
+    }
+}
+
+/// Konfiguracja z pliku kopii zapasowej: obiekt z co najmniej jednym znanym polem i bez pól
+/// nieznanych. Pusty `{}` albo plik z nowszej wersji nie może nadpisać bieżących ustawień
+/// samymi domyślnymi ani zgubić pól, których ta wersja nie zna.
+pub fn valid_backup_config(bytes: &[u8]) -> bool {
+    const KNOWN_FIELDS: [&str; 6] = [
+        "autostart",
+        "checkUpdates",
+        "setupDone",
+        "language",
+        "wakeOnGame",
+        "windowSize",
+    ];
+    let value: serde_json::Value = match serde_json::from_slice(bytes) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    let Some(fields) = value.as_object() else {
+        return false;
+    };
+    if fields.is_empty() {
+        return false;
+    }
+    for name in fields.keys() {
+        if !KNOWN_FIELDS.contains(&name.as_str()) {
+            return false;
+        }
+    }
+    serde_json::from_slice::<Config>(bytes).is_ok()
+}
+
 /// Język z pliku konfiguracji: „pl” albo „en”; nieznana wartość znaczy wybór automatyczny,
 /// żeby ręcznie zmieniony plik nie uniemożliwił uruchomienia.
 fn optional_lang<'de, D>(deserializer: D) -> Result<Option<Lang>, D::Error>
@@ -227,11 +280,7 @@ where
     D: serde::Deserializer<'de>,
 {
     let value: Option<String> = Option::deserialize(deserializer)?;
-    Ok(value.and_then(|value| match value.as_str() {
-        "pl" => Some(Lang::Pl),
-        "en" => Some(Lang::En),
-        _ => None,
-    }))
+    Ok(value.and_then(|value| known_lang(&value)))
 }
 
 #[cfg(test)]
@@ -372,6 +421,34 @@ mod tests {
     }
 
     #[test]
+    fn known_lang_matches_the_serde_language_codes() {
+        for (code, lang) in [("pl", Lang::Pl), ("en", Lang::En)] {
+            assert_eq!(known_lang(code), Some(lang));
+            assert_eq!(
+                serde_json::from_str::<Lang>(&format!("\"{code}\"")).unwrap(),
+                lang
+            );
+        }
+        assert_eq!(known_lang("xx"), None);
+        assert_eq!(known_lang("PL"), None);
+        assert_eq!(known_lang(""), None);
+    }
+
+    #[test]
+    fn backup_config_is_valid_only_with_known_fields_and_no_unknown_ones() {
+        assert!(!valid_backup_config(b"{}"));
+        assert!(!valid_backup_config(br#"{"nowePole":true}"#));
+        assert!(!valid_backup_config(br#"{"setupDone":true,"nowePole":1}"#));
+        assert!(!valid_backup_config(br#"{"setupDone":"tak"}"#));
+        assert!(!valid_backup_config(b"[]"));
+        assert!(!valid_backup_config(b"to nie JSON"));
+        assert!(valid_backup_config(br#"{"setupDone":true}"#));
+        assert!(valid_backup_config(
+            br#"{"setupDone":true,"language":"en"}"#
+        ));
+    }
+
+    #[test]
     fn missing_or_partial_config_file_gives_defaults() {
         let dir = tempfile::TempDir::new().unwrap();
         assert_eq!(Config::load(dir.path()).unwrap(), Config::default());
@@ -486,5 +563,67 @@ mod tests {
         );
         assert!(!target.path().join("config.json").exists());
         assert!(source.path().join("config.json").exists());
+    }
+
+    #[test]
+    fn move_refuses_to_overwrite_a_config_already_in_the_target() {
+        let source = data_folder();
+        let target = tempfile::TempDir::new().unwrap();
+        std::fs::write(target.path().join(CONFIG_FILE), b"stare ustawienia").unwrap();
+
+        let failed = move_data_dir(source.path(), target.path());
+
+        assert!(failed.is_err());
+        assert_eq!(
+            std::fs::read(target.path().join(CONFIG_FILE)).unwrap(),
+            b"stare ustawienia"
+        );
+        assert!(!target.path().join(crate::db::DB_FILE).exists());
+        assert!(!target.path().join(ICONS_DIR).exists());
+        assert_eq!(
+            std::fs::read(source.path().join(CONFIG_FILE)).unwrap(),
+            b"{}"
+        );
+    }
+
+    #[test]
+    fn move_failure_inside_icons_removes_the_partial_target() {
+        let source = data_folder();
+        let target = tempfile::TempDir::new().unwrap();
+        // Kopiowanie padnie po tym, jak katalog ikon zdążył powstać w celu z częścią plików.
+        let broken = |from: &Path, to: &Path| -> AppResult<()> {
+            if from.ends_with(ICONS_DIR) {
+                std::fs::create_dir_all(to)?;
+                std::fs::write(to.join("czesciowy.png"), b"png")?;
+                return Err(AppError::Io(std::io::Error::other("przerwane kopiowanie")));
+            }
+            copy_item(from, to)
+        };
+        let new_dir = target.path().join("nowy");
+
+        let failed = move_data_dir_with(source.path(), &new_dir, &broken);
+
+        assert!(failed.is_err());
+        assert!(!new_dir.exists(), "częściowy cel znika razem z katalogiem");
+        assert!(
+            source
+                .path()
+                .join(ICONS_DIR)
+                .join("champion-1.png")
+                .exists()
+        );
+
+        // Cel istniał wcześniej: znika tylko częściowo skopiowane, obce pliki zostają.
+        let existing = tempfile::TempDir::new().unwrap();
+        std::fs::write(existing.path().join("obcy.txt"), b"obcy").unwrap();
+        let failed = move_data_dir_with(source.path(), existing.path(), &broken);
+        assert!(failed.is_err());
+        assert!(!existing.path().join(ICONS_DIR).exists());
+        assert!(!existing.path().join(CONFIG_FILE).exists());
+        assert!(!existing.path().join(crate::db::DB_FILE).exists());
+        assert_eq!(
+            std::fs::read(existing.path().join("obcy.txt")).unwrap(),
+            b"obcy"
+        );
     }
 }

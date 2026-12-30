@@ -200,7 +200,6 @@ pub(crate) mod testdata {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::game_data::game_data as cached;
     use crate::db::matches::upsert_full;
     use testdata::{OWNER, five_vs_five, record, spec};
 
@@ -334,8 +333,12 @@ mod tests {
             [],
         )
         .unwrap();
-        let cached: Vec<i64> = cached(&conn, "queues", 0, || Ok(vec![450])).unwrap();
-        assert_eq!(cached, [450]);
+        // Wpis pamięci podręcznej danych gry (tak samo, jak zapisuje go `game_data_async`).
+        conn.execute(
+            "INSERT INTO game_data (key, json, fetched_at_ms) VALUES ('queues', '[450]', 1)",
+            [],
+        )
+        .unwrap();
         let count = |table: &str| -> i64 {
             conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
                 row.get(0)

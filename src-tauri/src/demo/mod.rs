@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use rusqlite::params;
 use serde_json::json;
@@ -23,6 +23,7 @@ use crate::db::matches::upsert_full;
 use crate::error::{AppError, AppResult, LcuError};
 use crate::flow::source::{EventFeed, Source};
 use crate::flow::state::Input;
+use crate::journal::now_ms;
 use crate::lcu::finder::Credentials;
 use crate::lcu::raw::{
     ChampSelectPlayer, ChampSelectSession, CurrentSummoner, FullMatch, GameflowGameData,
@@ -122,10 +123,11 @@ const ROW_RUNES: [i64; 64] = [
     8430, 8435, 8439, 8444, 8446, 8451, 8453, 8454, 8465, 8472, 8473, 9101, 9103, 9104, 9105, 9111,
 ];
 
-/// Ścieżki run: Precyzja, Dominacja, Magia, Wytrzymałość, Inspiracja.
-/// Identyfikator treningu w demo — spoza zakresu identyfikatorów meczów (`4_000_000_000 + …`).
+/// Identyfikator treningu w demo — spoza zakresu identyfikatorów meczów zwykłych
+/// (`4_000_000_000 + …`) i Areny (`5_000_000_000 + …`).
 const TRAINING_GAME_ID: i64 = 3_000_000_000;
 
+/// Ścieżki run: Precyzja, Dominacja, Magia, Wytrzymałość, Inspiracja.
 const STYLES: [i64; 5] = [8000, 8100, 8200, 8300, 8400];
 
 const CHAMPIONS: [i64; 48] = [
@@ -723,20 +725,6 @@ pub fn champion_names() -> impl Iterator<Item = (i64, &'static str)> {
     CHAMPION_NAMES.iter().copied()
 }
 
-/// Nazwa postaci o identyfikatorze `id`, jeśli jest w demo.
-pub fn champion_name(id: i64) -> Option<&'static str> {
-    CHAMPION_NAMES
-        .iter()
-        .find(|(champion, _)| *champion == id)
-        .map(|(_, name)| *name)
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as i64)
-}
-
 #[derive(Default)]
 struct DemoState {
     phase: String,
@@ -1066,86 +1054,65 @@ impl Demo {
     }
 }
 
-/// Wszystkie nazwy scen — stabilne, dokładnie te: skrypt testów i dokumentacja powołują się na nie.
-pub const SCENE_NAMES: [&str; 17] = [
-    "lobby1",
-    "lobby2",
-    "lobby3",
-    "lobby4",
-    "lobby5",
-    "lobby-queued",
-    "lobby-failed",
-    "champselect",
-    "champselect-aram",
-    "game5",
-    "game-arena",
-    "post5",
-    "post-arena",
-    "off",
-    "unreachable",
-    "training",
-    "cycle",
-];
+/// Lista scen w jednym miejscu: nazwa i wariant `Scene`. Makro tworzy z niej enum, stałą
+/// [`SCENE_NAMES`] i [`Scene::parse`], więc dopisanie sceny to jedna linia — a wyczerpujący
+/// `match` w [`Demo::apply`] pilnuje, żeby nowa scena miała swoje zachowanie. `lobby1`–`lobby5`
+/// to jeden wariant `Lobby(usize)`, więc ich nazwy makro dokłada z przodu.
+macro_rules! scenes {
+    ($( $variant:ident = $name:literal ),+ $(,)?) => {
+        const SCENE_LIST_LEN: usize = [$(stringify!($name)),+].len();
 
-/// Scena trybu demo: stan źródła ustawiany od razu i trzymany, jakby klient League stan zmienił
-/// i stanął w miejscu.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Scene {
-    /// Lobby z 1–5 osobami (pierwsza — użytkownik, reszta z puli demo).
-    Lobby(usize),
-    /// Lobby z nakładką „Czekam w kolejce”.
-    LobbyQueued,
-    /// Lobby ze znacznikiem nieudanego zapisu.
-    LobbyFailed,
-    /// Wybór postaci w toku — część postaci wybrana, bez uniku.
-    ChampSelect,
-    /// Wybór postaci ARAM — sesja gameflow nie istnieje (404), skład tylko w sesji wyboru.
-    ChampSelectAram,
-    /// Gra pięć na pięć.
-    Game5,
-    /// Gra Areny — trzy osoby w sześciu drużynach.
-    GameArena,
-    /// „Koniec gry” po pięć na pięć, ze statystykami.
-    Post5,
-    /// „Koniec gry” po Arenie, ze statystykami.
-    PostArena,
-    /// Klient wyłączony.
-    Off,
-    /// Klient działa, ale nie odpowiada.
-    Unreachable,
-    /// Mecz poza zakresem — narzędzie treningowe (kolejka 4000).
-    Training,
-    /// Wznowienie zwykłego cyklu od początku.
-    Cycle,
+        /// Wszystkie nazwy scen — stabilne, dokładnie te: skrypt testów i dokumentacja powołują się
+        /// na nie.
+        pub const SCENE_NAMES: [&str; 5 + SCENE_LIST_LEN] = [
+            "lobby1",
+            "lobby2",
+            "lobby3",
+            "lobby4",
+            "lobby5",
+            $($name),+
+        ];
+
+        /// Scena trybu demo: stan źródła ustawiany od razu i trzymany, jakby klient League stan
+        /// zmienił i stanął w miejscu.
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        enum Scene {
+            /// Lobby z 1–5 osobami (pierwsza — użytkownik, reszta z puli demo).
+            Lobby(usize),
+            $($variant,)+
+        }
+
+        impl Scene {
+            fn parse(name: &str) -> AppResult<Self> {
+                if let Some(count) = name
+                    .strip_prefix("lobby")
+                    .and_then(|count| count.parse::<usize>().ok())
+                    .filter(|count| (1..=5).contains(count))
+                {
+                    return Ok(Self::Lobby(count));
+                }
+                match name {
+                    $($name => Ok(Self::$variant),)+
+                    _ => return Err(AppError::core_args("core.error.unknownDemoScene", &[name])),
+                }
+            }
+        }
+    };
 }
 
-impl Scene {
-    fn parse(name: &str) -> AppResult<Self> {
-        let scene = if let Some(count) = name
-            .strip_prefix("lobby")
-            .and_then(|count| count.parse::<usize>().ok())
-            .filter(|count| (1..=5).contains(count))
-        {
-            Self::Lobby(count)
-        } else {
-            match name {
-                "lobby-queued" => Self::LobbyQueued,
-                "lobby-failed" => Self::LobbyFailed,
-                "champselect" => Self::ChampSelect,
-                "champselect-aram" => Self::ChampSelectAram,
-                "game5" => Self::Game5,
-                "game-arena" => Self::GameArena,
-                "post5" => Self::Post5,
-                "post-arena" => Self::PostArena,
-                "off" => Self::Off,
-                "unreachable" => Self::Unreachable,
-                "training" => Self::Training,
-                "cycle" => Self::Cycle,
-                _ => return Err(AppError::core_args("core.error.unknownDemoScene", &[name])),
-            }
-        };
-        Ok(scene)
-    }
+scenes! {
+    LobbyQueued = "lobby-queued",
+    LobbyFailed = "lobby-failed",
+    ChampSelect = "champselect",
+    ChampSelectAram = "champselect-aram",
+    Game5 = "game5",
+    GameArena = "game-arena",
+    Post5 = "post5",
+    PostArena = "post-arena",
+    Off = "off",
+    Unreachable = "unreachable",
+    Training = "training",
+    Cycle = "cycle",
 }
 
 /// Ile czekać na potwierdzenie zatrzymania cyklu: zwykle dochodzi od razu; limit jest na
@@ -1281,6 +1248,17 @@ async fn scene_for(
     demo.scene(name, input).await
 }
 
+/// Tyknięcie scenariusza w [`play`]: gdy scena przejęła stan, przerwij bieżącą rundę i zacznij
+/// cykl od nowa. Makro bierze etykietę pętli z miejsca wywołania, żeby `continue` trafiało
+/// w `'cycle` funkcji [`play`].
+macro_rules! tick_or_restart {
+    ($label:lifetime, $demo:expr, $hold:expr, $base:expr, $ticks:expr) => {
+        if tick($demo, $hold, $base, $ticks).await {
+            continue $label;
+        }
+    };
+}
+
 /// Odgrywa `games` meczów (0 = bez końca) w tempie `base` (jeden „tyk” scenariusza).
 /// `input` to kanał wejść automatu — scenariusz zgłasza przez niego błąd zapisu.
 /// Każde tyknięcie może ustąpić scenie ([`Demo::scene`]): wtedy cykl przestaje prowadzić stan,
@@ -1316,31 +1294,19 @@ pub async fn play(
             demo.start_game(&dodged);
         }
         for seat in 0..3 {
-            if tick(&demo, &mut hold, base, 1).await {
-                continue 'cycle;
-            }
+            tick_or_restart!('cycle, &demo, &mut hold, base, 1);
             demo.pick(&dodged, seat);
         }
-        if tick(&demo, &mut hold, base, 4).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 4);
         demo.set_phase("Lobby");
-        if tick(&demo, &mut hold, base, 8).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 8);
         demo.set_running(false);
-        if tick(&demo, &mut hold, base, 10).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 10);
         demo.set_running(true);
         demo.set_unreachable(true);
-        if tick(&demo, &mut hold, base, 10).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 10);
         demo.set_unreachable(false);
-        if tick(&demo, &mut hold, base, 6).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 6);
 
         // Lobby przed grą [spec 2026-12-25, zgłoszenie 16 pkt 2]: użytkownik z dwoma osobami, po
         // chwili dołącza trzecia, a potem czwarta — lobby pełne, pięć osób. Dalej szukanie gry
@@ -1350,144 +1316,92 @@ pub async fn play(
         // w linii tytułowej, a znika on przy następnym udanym zapisie (tutaj — szkieletu meczu).
         demo.set_phase("Lobby");
         demo.set_lobby(&[1, 101, 102]);
-        if tick(&demo, &mut hold, base, 8).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 8);
         demo.set_lobby(&[1, 101, 102, 103]);
-        if tick(&demo, &mut hold, base, 6).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 6);
         demo.set_lobby(&[1, 101, 102, 103, 104]);
-        if tick(&demo, &mut hold, base, 6).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 6);
         demo.set_phase("Matchmaking");
-        if tick(&demo, &mut hold, base, 8).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 8);
         demo.set_phase("ReadyCheck");
-        if tick(&demo, &mut hold, base, 3).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 3);
         if let Some(input) = &input {
             let failure = AppError::core_args("core.error.db", &["database is locked"]);
             let _ = input.send(Input::Problem(failure.to_string()));
         }
-        if tick(&demo, &mut hold, base, 8).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 8);
 
         let plan = plan_game(&mut rng, 1000 + index);
         demo.set_no_lobby();
 
         demo.start_game(&plan);
         for seat in 0..plan.seats.len() {
-            if tick(&demo, &mut hold, base, 1).await {
-                continue 'cycle;
-            }
+            tick_or_restart!('cycle, &demo, &mut hold, base, 1);
             demo.pick(&plan, seat);
         }
-        if tick(&demo, &mut hold, base, 3).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 3);
 
         demo.set_phase("GameStart");
-        if tick(&demo, &mut hold, base, 1).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 1);
         demo.set_phase("InProgress");
-        if tick(&demo, &mut hold, base, 6).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 6);
 
         // Klient znika w trakcie meczu [zgłoszenie 9, pkt 15]: gdy go nie ma od dwóch tyknięć,
         // karty ustępują ekranowi „Klient League nie jest uruchomiony”, a gdy wraca w tej samej
         // grze — wracają. Program zauważa brak klienta najpóźniej po swoim tyknięciu (5 s) i czeka
         // jeszcze 10 s, więc klient musi być nieobecny dłużej, żeby ekran było widać.
         demo.set_running(false);
-        if tick(&demo, &mut hold, base, 22).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 22);
         demo.set_running(true);
-        if tick(&demo, &mut hold, base, 6).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 6);
 
         demo.set_phase("WaitingForStats");
-        if tick(&demo, &mut hold, base, 2).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 2);
         demo.set_phase("EndOfGame");
-        if tick(&demo, &mut hold, base, 4).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 4);
         demo.publish_full_match(&plan);
 
         // „Koniec gry” zostaje do powrotu do lobby albo wejścia do kolejki [D20, zgłoszenie 9,
         // pkt 9; zgłoszenie 22]: po meczu klient najpierw wraca do lobby z drugą osobą (to kończy
         // „Koniec gry” od razu — ekran lobby), a potem szuka gry (nakładka kolejki).
-        if tick(&demo, &mut hold, base, 16).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 16);
         demo.set_phase("Lobby");
         demo.set_lobby(&[1, 104]);
-        if tick(&demo, &mut hold, base, 6).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 6);
         demo.set_phase("Matchmaking");
-        if tick(&demo, &mut hold, base, 6).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 6);
         demo.set_phase("Lobby");
-        if tick(&demo, &mut hold, base, 2).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 2);
         demo.set_no_lobby();
 
         // Narzędzie treningowe poza zakresem [D17, zgłoszenie 9, pkt 2]: ekran „Teraz” mówi, że go
         // nie zapisuje, zamiast czekać na grę.
         demo.start_training();
-        if tick(&demo, &mut hold, base, 5).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 5);
         demo.set_phase("InProgress");
-        if tick(&demo, &mut hold, base, 4).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 4);
         demo.set_phase("Lobby");
-        if tick(&demo, &mut hold, base, 3).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 3);
 
         // Koniec meczu, którego program nie widział [zgłoszenie 9, pkt 13]: klient znika na czas
         // całej gry (restart, awaria) i wraca dopiero na ekranie po meczu. Program czyta wtedy
         // fazę i sesję — mecz, który nigdy nie był bieżący, dostaje ekran „Koniec gry” ze statystykami.
         demo.set_running(false);
-        if tick(&demo, &mut hold, base, 3).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 3);
         let unseen = plan_game(&mut rng, 2000 + index);
         demo.start_game(&unseen);
-        if tick(&demo, &mut hold, base, 2).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 2);
         demo.set_phase("InProgress");
-        if tick(&demo, &mut hold, base, 3).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 3);
         demo.set_phase("EndOfGame");
         demo.publish_full_match(&unseen);
         demo.set_running(true);
         // Ten „Koniec gry” zostaje sam dłużej niż 30 s bezczynności [zgłoszenie 9, pkt 8]:
         // statystyki przychodzą po ok. 5 s i od nich liczy się zegar, więc ekran sam ustępuje
         // „Teraz” po ok. 35–40 s. Kliknięcie pola notatki albo wpisywanie go podtrzymuje.
-        if tick(&demo, &mut hold, base, 44).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 44);
         demo.set_phase("Lobby");
-        if tick(&demo, &mut hold, base, 4).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 4);
 
         // Mecz Areny [zgłoszenie 12, pkt 8, korekta 2026-12-26]: w trakcie meczu klient nie dzieli
         // graczy na drużyny, więc „Teraz” pokazuje wszystkie osiemnaście kart w dwóch kolumnach po
@@ -1495,38 +1409,22 @@ pub async fn play(
         let arena = plan_arena_game(&mut rng, 3000 + index);
         demo.start_game(&arena);
         for seat in 0..arena.seats.len() {
-            if tick(&demo, &mut hold, base, 1).await {
-                continue 'cycle;
-            }
+            tick_or_restart!('cycle, &demo, &mut hold, base, 1);
             demo.pick(&arena, seat);
         }
-        if tick(&demo, &mut hold, base, 4).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 4);
         demo.set_phase("GameStart");
-        if tick(&demo, &mut hold, base, 1).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 1);
         demo.set_phase("InProgress");
-        if tick(&demo, &mut hold, base, 8).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 8);
         demo.set_phase("WaitingForStats");
-        if tick(&demo, &mut hold, base, 2).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 2);
         demo.set_phase("EndOfGame");
-        if tick(&demo, &mut hold, base, 3).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 3);
         demo.publish_full_match(&arena);
-        if tick(&demo, &mut hold, base, 12).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 12);
         demo.set_phase("Lobby");
-        if tick(&demo, &mut hold, base, 3).await {
-            continue 'cycle;
-        }
+        tick_or_restart!('cycle, &demo, &mut hold, base, 3);
     }
 }
 
@@ -1641,10 +1539,12 @@ impl Source for DemoSource {
     }
 
     async fn current_summoner(&self) -> AppResult<CurrentSummoner> {
+        self.answering()?;
         Ok(owner())
     }
 
     async fn summoner(&self, summoner_id: u64) -> AppResult<Summoner> {
+        self.answering()?;
         std::iter::once(&OWNER)
             .chain(pool())
             .find(|player| player.summoner_id == summoner_id)
@@ -1654,6 +1554,7 @@ impl Source for DemoSource {
 
     /// Mecz jest dostępny dopiero po zakończeniu gry.
     async fn full_match(&self, game_id: i64) -> AppResult<FullMatch> {
+        self.answering()?;
         self.demo
             .lock()
             .matches
@@ -1664,6 +1565,7 @@ impl Source for DemoSource {
 
     /// Historia trybu demo jest gotowa od startu — nie ma czego importować.
     async fn match_index(&self, _beg: u32, _end: u32) -> AppResult<MatchIndex> {
+        self.answering()?;
         Ok(MatchIndex::default())
     }
 
@@ -1678,6 +1580,7 @@ impl Source for DemoSource {
 
     /// Kolejki widziane w demo — nazwa trybu dla ekranu lobby.
     async fn queues(&self) -> AppResult<Vec<QueueInfo>> {
+        self.answering()?;
         Ok(QUEUES
             .iter()
             .map(|queue| QueueInfo {
@@ -1989,6 +1892,11 @@ mod tests {
             source.phase().await.map(|_| ()),
             source.session().await.map(|_| ()),
             source.lobby().await.map(|_| ()),
+            source.current_summoner().await.map(|_| ()),
+            source.summoner(OWNER.summoner_id).await.map(|_| ()),
+            source.full_match(1).await.map(|_| ()),
+            source.match_index(0, 20).await.map(|_| ()),
+            source.queues().await.map(|_| ()),
         ] {
             assert!(
                 matches!(answer, Err(AppError::Lcu(LcuError::Transport(_)))),
@@ -2401,6 +2309,11 @@ mod scene_tests {
             source.phase().await.map(|_| ()),
             source.session().await.map(|_| ()),
             source.lobby().await.map(|_| ()),
+            source.current_summoner().await.map(|_| ()),
+            source.summoner(OWNER.summoner_id).await.map(|_| ()),
+            source.full_match(1).await.map(|_| ()),
+            source.match_index(0, 20).await.map(|_| ()),
+            source.queues().await.map(|_| ()),
         ] {
             assert!(
                 matches!(answer, Err(AppError::Lcu(LcuError::Transport(_)))),

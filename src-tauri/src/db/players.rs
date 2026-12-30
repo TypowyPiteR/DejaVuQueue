@@ -81,6 +81,8 @@ pub fn search_players(
 }
 
 /// Wspólne zapytanie obu list; `pattern` (wyrażenie `LIKE`) ogranicza nazwę z tagiem.
+/// Gracze bez nazwy nie trafiają na listę „Historia” (liczą się w meczach i notatce)
+/// [backlog zgł. 6 pkt 17; baza-spec-6].
 fn list(
     conn: &Connection,
     account_puuid: &str,
@@ -103,6 +105,7 @@ fn list(
             JOIN "match" m ON m.game_id = mp.game_id
             WHERE m.account_puuid = ?1
               AND p.puuid != ?1
+              AND p.game_name != ''
               AND (?2 IS NULL OR {} LIKE ?2 ESCAPE '\')
             GROUP BY p.puuid
             ORDER BY last_at_ms DESC, matches DESC, p.game_name
@@ -122,6 +125,39 @@ fn list(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
+}
+
+/// Kolumny `MatchLine` w kolejności czytanej przez [`match_line`]. Oba zapytania listy meczów
+/// (`player_page` i `shared_matches`) mają te same numery parametrów: `?1` konto, `?2` gracz,
+/// `?3` mecz bieżący (`NULL` albo `0`, gdy nic nie wykluczamy)
+/// [baza-standards-0, baza-standards-1].
+fn match_line_columns() -> String {
+    format!(
+        r#"m.game_id, m.created_at_ms, m.queue_name, mp.team = m.owner_team,
+           coalesce(m.owner_win, 0), mp.champion_id,
+           coalesce(mp.kills, 0), coalesce(mp.deaths, 0), coalesce(mp.assists, 0),
+           m.stats_fetched, m.duration_s, m.queue_id,
+           (SELECT count(*) FROM "match" later WHERE {})"#,
+        super::summary::after_match_condition("later", "m.account_puuid", "m.created_at_ms")
+    )
+}
+
+/// Wiersz `MatchLine` z kolumn [`match_line_columns`].
+fn match_line(row: &rusqlite::Row<'_>) -> rusqlite::Result<MatchLine> {
+    Ok(MatchLine {
+        game_id: row.get(0)?,
+        created_at_ms: row.get(1)?,
+        queue_name: crate::queues::display_name(row.get(11)?, &row.get::<_, String>(2)?),
+        is_ally: row.get(3)?,
+        owner_win: row.get(4)?,
+        champion_id: row.get(5)?,
+        kills: row.get(6)?,
+        deaths: row.get(7)?,
+        assists: row.get(8)?,
+        stats_fetched: row.get::<_, i64>(9)? == 1,
+        duration_s: row.get(10)?,
+        games_since: row.get(12)?,
+    })
 }
 
 /// Ilu z podanych graczy jest już w bazie.
@@ -177,59 +213,36 @@ pub fn player_page(
     let summary = super::summary::summary(conn, account_puuid, puuid)?;
 
     let matches = conn
-        .prepare(
+        .prepare(&format!(
             r#"
-            SELECT m.game_id, m.created_at_ms, m.queue_name, mp.team = m.owner_team,
-                   coalesce(m.owner_win, 0), mp.champion_id,
-                   coalesce(mp.kills, 0), coalesce(mp.deaths, 0), coalesce(mp.assists, 0),
-                   m.stats_fetched, m.duration_s,
+            SELECT {},
                    (SELECT me.champion_id FROM match_player me
                      WHERE me.game_id = m.game_id AND me.is_owner = 1),
-                   n.id, n.puuid, n.game_id, n.text, n.created_at_ms, n.updated_at_ms,
-                   m.queue_id,
-                   (SELECT count(*) FROM "match" later
-                     WHERE later.account_puuid = m.account_puuid
-                       AND later.created_at_ms > m.created_at_ms
-                       AND (?3 IS NULL OR later.game_id != ?3))
+                   n.id, n.puuid, n.game_id, n.text, n.created_at_ms, n.updated_at_ms
             FROM match_player mp
             JOIN "match" m ON m.game_id = mp.game_id
             LEFT JOIN note n ON n.game_id = m.game_id AND n.puuid = mp.puuid
             WHERE m.account_puuid = ?1 AND mp.puuid = ?2
             ORDER BY m.created_at_ms DESC
             "#,
-        )?
+            match_line_columns()
+        ))?
         .query_map(params![account_puuid, puuid, exclude_game_id], |row| {
-            let note = match row.get::<_, Option<i64>>(12)? {
+            let note = match row.get::<_, Option<i64>>(14)? {
                 Some(id) => Some(NoteRecord {
                     id,
-                    puuid: row.get(13)?,
-                    game_id: row.get(14)?,
-                    text: row.get(15)?,
-                    created_at_ms: row.get(16)?,
-                    updated_at_ms: row.get(17)?,
+                    puuid: row.get(15)?,
+                    game_id: row.get(16)?,
+                    text: row.get(17)?,
+                    created_at_ms: row.get(18)?,
+                    updated_at_ms: row.get(19)?,
                 }),
                 None => None,
             };
             Ok(PlayerMatch {
-                line: MatchLine {
-                    game_id: row.get(0)?,
-                    created_at_ms: row.get(1)?,
-                    queue_name: crate::queues::display_name(
-                        row.get(18)?,
-                        &row.get::<_, String>(2)?,
-                    ),
-                    is_ally: row.get(3)?,
-                    owner_win: row.get(4)?,
-                    champion_id: row.get(5)?,
-                    kills: row.get(6)?,
-                    deaths: row.get(7)?,
-                    assists: row.get(8)?,
-                    stats_fetched: row.get::<_, i64>(9)? == 1,
-                    duration_s: row.get(10)?,
-                    games_since: row.get(19)?,
-                },
+                line: match_line(row)?,
                 note,
-                my_champion_id: row.get::<_, Option<i64>>(11)?.unwrap_or(0),
+                my_champion_id: row.get::<_, Option<i64>>(13)?.unwrap_or(0),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -250,16 +263,10 @@ pub fn shared_matches(
     exclude_game_id: i64,
     limit: u32,
 ) -> AppResult<Vec<MatchLine>> {
-    let mut lines = conn
-        .prepare(
+    let lines = conn
+        .prepare(&format!(
             r#"
-            SELECT m.game_id, m.created_at_ms, m.queue_name, mp.team = m.owner_team,
-                   coalesce(m.owner_win, 0), mp.champion_id,
-                   coalesce(mp.kills, 0), coalesce(mp.deaths, 0), coalesce(mp.assists, 0),
-                   m.stats_fetched, m.duration_s, m.queue_id,
-                   (SELECT count(*) FROM "match" later
-                     WHERE later.account_puuid = m.account_puuid
-                       AND later.created_at_ms > m.created_at_ms AND later.game_id != ?3)
+            SELECT {}
             FROM match_player mp
             JOIN "match" m ON m.game_id = mp.game_id
             WHERE m.account_puuid = ?1 AND mp.puuid = ?2
@@ -267,46 +274,14 @@ pub fn shared_matches(
             ORDER BY m.created_at_ms DESC
             LIMIT ?4
             "#,
-        )?
+            match_line_columns()
+        ))?
         .query_map(
             params![account_puuid, puuid, exclude_game_id, limit],
-            |row| {
-                Ok(MatchLine {
-                    game_id: row.get(0)?,
-                    created_at_ms: row.get(1)?,
-                    queue_name: crate::queues::display_name(
-                        row.get(11)?,
-                        &row.get::<_, String>(2)?,
-                    ),
-                    is_ally: row.get(3)?,
-                    owner_win: row.get(4)?,
-                    champion_id: row.get(5)?,
-                    kills: row.get(6)?,
-                    deaths: row.get(7)?,
-                    assists: row.get(8)?,
-                    stats_fetched: row.get::<_, i64>(9)? == 1,
-                    duration_s: row.get(10)?,
-                    games_since: row.get(12)?,
-                })
-            },
+            match_line,
         )?
         .collect::<Result<Vec<_>, _>>()?;
-    lines.truncate(limit as usize);
     Ok(lines)
-}
-
-/// Najnowszy mecz ze statystykami, w którym konto grało z graczem — inny niż `exclude_game_id`.
-pub fn last_shared_match(
-    conn: &Connection,
-    account_puuid: &str,
-    puuid: &str,
-    exclude_game_id: i64,
-) -> AppResult<Option<MatchLine>> {
-    Ok(
-        shared_matches(conn, account_puuid, puuid, exclude_game_id, 1)?
-            .into_iter()
-            .next(),
-    )
 }
 
 /// Małe litery i bez polskich znaków diakrytycznych — tak samo jak po stronie SQL.
@@ -585,6 +560,50 @@ mod tests {
             2
         );
         assert_eq!(count_known(&conn, &[]).unwrap(), 0);
+    }
+
+    #[test]
+    fn players_without_a_name_are_hidden_from_the_list_but_keep_matches_and_notes() {
+        // Backlog zgł. 6 pkt 17: graczy bez nazwy nie pokazujemy na liście „Historia”
+        // (liczą się w meczach, notatka działa) [baza-spec-6].
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        let mut rec = record(
+            1,
+            1000,
+            Some(true),
+            &[
+                spec(OWNER, 100, true, 1),
+                spec("p1", 100, false, 2),
+                spec("anon", 100, false, 3),
+            ],
+        );
+        rec.players[2].game_name = None;
+        rec.players[2].tag_line = None;
+        upsert_full(&conn, &rec).unwrap();
+        crate::db::notes::save_note(&conn, "anon", 1, "gra cicho").unwrap();
+
+        let rows = player_list(&conn, OWNER, 20).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].puuid, "p1");
+        let searched = search_players(&conn, OWNER, "gracz", 20).unwrap();
+        assert!(searched.iter().all(|row| row.puuid != "anon"));
+        assert_eq!(searched.len(), 1);
+
+        let page = player_page(&conn, OWNER, "anon", None).unwrap();
+        assert_eq!(
+            (
+                page.player.game_name.as_str(),
+                page.player.tag_line.as_str()
+            ),
+            ("", "")
+        );
+        assert_eq!(page.summary.matches, 1);
+        assert_eq!(page.summary.notes_count, 1);
+        assert_eq!(
+            page.matches[0].note.as_ref().map(|note| note.text.as_str()),
+            Some("gra cicho")
+        );
     }
 
     #[test]
