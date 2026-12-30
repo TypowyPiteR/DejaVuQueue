@@ -116,6 +116,12 @@ pub enum Input {
     Connected,
     Phase(String),
     Session(Box<GameflowSession>),
+    /// Odczyt sesji z etykietą epoki fazy — supervisor odrzuca wynik rozpoczęty przed resecie
+    /// danych albo zmianie fazy, zanim trafi do automatu [W-4, recenzja].
+    SessionRead {
+        epoch: u64,
+        session: Box<GameflowSession>,
+    },
     SkeletonSaved(i64),
     FullMatchSaved(i64),
     StatsFailed(i64),
@@ -309,6 +315,9 @@ impl Machine {
             Input::NamesLoaded(_) => Vec::new(),
             Input::Phase(phase) => self.on_phase(phase),
             Input::Session(session) => self.on_session(*session),
+            // Supervisor sprawdza epokę i podaje sesję jako `Input::Session`; tu na wypadek
+            // bezpośredniego użycia w testach automatu.
+            Input::SessionRead { session, .. } => self.on_session(*session),
             Input::SkeletonSaved(game_id) => {
                 if self.current_game == Some(game_id) {
                     vec![Effect::EmitState]

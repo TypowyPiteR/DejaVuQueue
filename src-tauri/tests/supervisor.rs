@@ -21,7 +21,7 @@ use common::{
 };
 use dejavu_queue_lib::db::matches::{get_match, has_match, upsert_full, upsert_skeleton};
 use dejavu_queue_lib::db::{Db, open_in_memory};
-use dejavu_queue_lib::flow::state::Input;
+use dejavu_queue_lib::flow::state::{Input, ROSTER_RELOAD_CAP};
 use dejavu_queue_lib::flow::supervisor::{
     ACCOUNT_RETRIES, InputSender, LOBBY_RETRIES, NAME_RETRIES, SESSION_RETRIES, Supervisor, Timing,
 };
@@ -1403,6 +1403,12 @@ async fn roster_re_reads_stop_at_the_cap() {
         .set(SESSION_PATH, hidden_enemies_session("InProgress"))
         .await;
     harness.mock.set_phase("InProgress").await;
+    // Początek fazy potrafi dołożyć odczyt z umówionej wcześniej bramki i z samej zmiany fazy;
+    // mierzymy dalsze odświeżanie składu już po pierwszej odpowiedzi w `InProgress`.
+    harness
+        .events
+        .first("app-state", |state| state["phase"] == json!("InProgress"))
+        .await;
     let before = harness.mock.hit_count(SESSION_PATH);
 
     // Przeciwnicy nie pojawiają się nigdy: odczyty sesji ustają po limicie.
@@ -1421,7 +1427,10 @@ async fn roster_re_reads_stop_at_the_cap() {
         }
     }
     assert!(last >= 2, "brak ponownych odczytów: {last}");
-    assert!(last <= 31, "odczytów sesji ponad limit: {last}");
+    assert!(
+        last <= usize::from(ROSTER_RELOAD_CAP) + 2,
+        "odczytów sesji ponad limit: {last}"
+    );
     harness.task.abort();
 }
 
@@ -3332,6 +3341,71 @@ async fn deleting_all_data_after_the_client_left_keeps_the_database_empty() {
     harness.task.abort();
 }
 
+/// Odczyt sesji rozpoczęty przed „Usuń wszystkie dane”, który dojdzie po resecie, nie może
+/// zapisać szkieletu z powrotem: w kolejce wejść reset wyprzedza wynik trwającego odczytu.
+#[tokio::test]
+async fn a_session_read_started_before_data_reset_is_dropped() {
+    let mock = MockLcu::start(base_routes()).await;
+    let harness = start_timing_at(mock, true, timing(), "Lobby").await;
+    let before = harness.mock.hit_count(SESSION_PATH);
+    harness
+        .mock
+        .set_delayed(
+            SESSION_PATH,
+            new_game_session("ChampSelect"),
+            Duration::from_millis(150),
+        )
+        .await;
+    // Faza końca: po resecie wolne odczyty sesji są wstrzymane (jeden odczyt na zmianę fazy),
+    // więc ewentualny szkielet może zapisać tylko wynik odczytu sprzed resetu.
+    harness.mock.set_phase("EndOfGame").await;
+    wait_hits(&harness, SESSION_PATH, before + 1).await;
+
+    // Reset trafia do kolejki, zanim odczyt sesji zdąży zwrócić odpowiedź.
+    harness.input.send(Input::SetupReset).unwrap();
+    harness
+        .events
+        .first("app-state", |state| state["view"] == "setup")
+        .await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    assert!(
+        get_match(&harness.db.lock().unwrap(), NEW_GAME)
+            .unwrap()
+            .is_none(),
+        "odczyt sesji sprzed resetu zapisał szkielet po resecie"
+    );
+    harness.task.abort();
+}
+
+/// Spóźnione zdarzenie fazy (wysłane przed resetem albo tuż po nim) nie może uruchomić odczytu
+/// sesji ani przywrócić szkieletu, dopóki użytkownik nie dokończy pierwszego uruchomienia.
+#[tokio::test]
+async fn a_phase_event_after_data_reset_does_not_restore_the_skeleton() {
+    let mock = MockLcu::start(base_routes()).await;
+    let harness = start_timing_at(mock, true, timing(), "Lobby").await;
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("GameStart"))
+        .await;
+    harness.input.send(Input::SetupReset).unwrap();
+    harness
+        .events
+        .first("app-state", |state| state["view"] == "setup")
+        .await;
+
+    harness.mock.set_phase("GameStart").await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    assert!(
+        get_match(&harness.db.lock().unwrap(), NEW_GAME)
+            .unwrap()
+            .is_none(),
+        "faza po resecie przywróciła szkielet do bazy"
+    );
+    harness.task.abort();
+}
+
 /// „Usuń wszystkie dane” w trakcie zbierania statystyk: zadanie w tle jest przerywane i nie
 /// dopisuje meczu z powrotem do pustej bazy [recenzja pełna].
 #[tokio::test]
@@ -3353,11 +3427,10 @@ async fn deleting_all_data_stops_the_stats_task_and_leaves_the_database_empty() 
 
     // Po resecie baza zostaje pusta: ani pełny mecz z przerwanego zadania, ani szkielet starej
     // sesji nie wracają [recenzja przedwydaniowa].
+    let leftover = get_match(&harness.db.lock().unwrap(), NEW_GAME).unwrap();
     assert!(
-        get_match(&harness.db.lock().unwrap(), NEW_GAME)
-            .unwrap()
-            .is_none(),
-        "dane wróciły do bazy po resecie"
+        leftover.is_none(),
+        "dane wróciły do bazy po resecie: {leftover:?}"
     );
     harness.task.abort();
 }

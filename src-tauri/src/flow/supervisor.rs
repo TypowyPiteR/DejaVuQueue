@@ -372,6 +372,10 @@ struct Live<S> {
     /// Import ZIP podmienia bazę: do `DatabaseReplaced` nie ruszamy zadań tła ani odczytów
     /// sesji/lobby, żeby nie pisać do podmienianej bazy.
     restoring: bool,
+    /// „Usuń wszystkie dane” trwa na ekranie pierwszego uruchomienia: do `SetupCompleted` nie
+    /// czytamy sesji ani lobby, żeby spóźnione fazy/odczyty sprzed resetu nie zapisały szkieletu
+    /// z powrotem [recenzja przedwydaniowa].
+    reset_pending: bool,
     /// Proces klienta istnieje, a połączenie się nie udaje — licznik do wpisu w dzienniku
     /// (pierwszy taki przypadek z rzędu, potem co dwunasty).
     unreachable: Throttle,
@@ -475,6 +479,7 @@ impl<S> Live<S> {
             problem: None,
             connected_at: None,
             restoring: false,
+            reset_pending: false,
             unreachable: Throttle::default(),
             phase_check_failed: Throttle::default(),
             last_phase_check: None,
@@ -1021,6 +1026,18 @@ impl<S: Source> Supervisor<S> {
 
     /// Podaje wejście automatu i wykonuje jego efekty po kolei.
     async fn apply(&self, live: &mut Live<S>, input: Input) {
+        // Odczyt sesji rozpoczęty przed resete danych / zmianą fazy nie może już niczego zapisać,
+        // nawet jeśli w kolejce wejść wyprzedził go SetupReset (epoch zmienia się w reset_all_data)
+        // [recenzja przedwydaniowa].
+        let input = match input {
+            Input::SessionRead { epoch, session } => {
+                if live.reset_pending || epoch != live.session.phase_epoch {
+                    return;
+                }
+                Input::Session(session)
+            }
+            other => other,
+        };
         // Spóźnione komunikaty zadań sprzed „Usuń wszystkie dane” nie mogą ustawić błędu ani
         // wznowić uzupełniania braków na ekranie pierwszego uruchomienia [recenzja].
         if Self::is_stale_after_reset(live, &input) {
@@ -1147,6 +1164,7 @@ impl<S: Source> Supervisor<S> {
         match input {
             Input::ClientGone => self.on_client_gone(live).await,
             Input::SetupReset => self.reset_all_data(live).await,
+            Input::SetupCompleted => live.reset_pending = false,
             Input::Phase(phase) => {
                 if live.account_pending {
                     // Klient loguje się później, niż czekało uzupełnianie braków: zmiana fazy to
@@ -1246,6 +1264,7 @@ impl<S: Source> Supervisor<S> {
         self.stop_background_tasks(live).await;
         self.synthetic_game_id
             .store(NO_SYNTHETIC_GAME, Ordering::Relaxed);
+        live.reset_pending = true;
         live.session.phase_epoch += 1;
         live.session.session_epoch = Some(live.session.phase_epoch);
         live.postgame_active_since = None;
@@ -1469,7 +1488,7 @@ impl<S: Source> Supervisor<S> {
     /// Uzupełnianie braków [D15] w tle: najnowsze mecze, których baza nie ma albo ma bez
     /// statystyk. Naraz działa jedno; po jego końcu ekran idzie od nowa.
     fn start_backfill(&self, live: &mut Live<S>) {
-        if live.restoring || live.backfill_running {
+        if live.restoring || live.reset_pending || live.backfill_running {
             return;
         }
         let Some(lcu) = live
@@ -1744,7 +1763,7 @@ impl<S: Source> Supervisor<S> {
     }
 
     async fn load_session(&self, live: &mut Live<S>) {
-        if live.restoring {
+        if live.restoring || live.reset_pending {
             return;
         }
         let Some(lcu) = live.lcu.clone() else {
@@ -1829,7 +1848,10 @@ impl<S: Source> Supervisor<S> {
         // Nazw nie czekamy: szkielet jest już zapisany, ekran rusza od razu, a brakujące nazwy
         // dociąga zadanie w tle i odświeża widok [W-5].
         self.enqueue_session_names(live, &session, &account.puuid, game_id);
-        let _ = self.input.send(Input::Session(Box::new(session)));
+        let _ = self.input.send(Input::SessionRead {
+            epoch,
+            session: Box::new(session),
+        });
     }
 
     /// Wybór postaci ARAM [zgłoszenie 19]: gdy trwa wybór, a sesja gameflow nie opisuje tego
@@ -2286,7 +2308,7 @@ impl<S: Source> Supervisor<S> {
     /// tyknięcie. Brak lobby (404) czyści obraz; inny błąd zostawia poprzedni obraz i umawia
     /// ponowienie na następne tyknięcie — najwyżej [`LOBBY_RETRIES`] razy z rzędu.
     async fn load_lobby(&self, live: &mut Live<S>) {
-        if live.restoring {
+        if live.restoring || live.reset_pending {
             return;
         }
         let Some(lcu) = live.lcu.clone() else {
