@@ -9,6 +9,11 @@ updates:
     directory: /src-tauri
     schedule:
       interval: weekly
+    ignore:
+      # Tauri 2 needs the Windows API bindings from its own 0.62 line of the `windows` crate;
+      # a bump to 0.63 or 1.0 would pull a second copy of it into the build.
+      - dependency-name: "windows"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

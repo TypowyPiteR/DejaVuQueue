@@ -99,6 +99,11 @@ database, the icons and the settings. The folder may be synchronized by a cloud 
 run the app on two computers at once on the same folder — the database with the notes can get
 corrupted.
 
+A `dane` folder next to the program that contains app data (the database or `config.json`) takes
+precedence over a folder chosen in the settings, so copying the program folder together with
+`dane` carries the data to another computer. An empty `dane` folder — for example one left behind
+after the data was moved — does not override the chosen folder.
+
 The diagnostic log records the app's own steps with times in UTC: when it connected to the League
 client, which game phases it saw, what it saved, what failed. It never contains player names,
 account names, match ids or the client's credentials, it stays out of the ZIP backup, and it is
@@ -116,12 +121,16 @@ the app; every other name comes from the League client.
 At start and then every six hours the app checks whether the newest release on GitHub is newer than
 itself and marks it with a gold dot next to the gear. Installing is up to you: the package is
 verified against a key built into the app before the program is replaced and restarted. The data
-folder is not touched; a failed update leaves the working version as it is.
+folder is not touched; a failed update leaves the working version as it is. Notable changes are
+listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Good to know
 
 - The app uses the unofficial local API of the League client, read-only. I consider the risk that
   Riot counts this as a rule violation low, but it cannot be guaranteed.
+- Riot Games asks products that use the League client API to register in the Riot Developer
+  Portal, even when they need no API key. Déjà Queue is registered there; it does not use a Riot
+  API key and sends nothing to Riot.
 - In ranked champion select the client hides the opposing team until the game starts; the "Enemies"
   column fills in during the loading screen.
 - The history import only sees what the League client has loaded at the moment: at first the client

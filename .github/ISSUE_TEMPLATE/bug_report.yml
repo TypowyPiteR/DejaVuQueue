@@ -1,0 +1,59 @@
+name: Bug report
+description: Report something that does not work as expected.
+body:
+  - type: input
+    id: app-version
+    attributes:
+      label: App version
+      description: The version from Settings (or from the file name of the zip).
+      placeholder: "0.2.5"
+    validations:
+      required: true
+  - type: input
+    id: windows-version
+    attributes:
+      label: Windows version
+      description: Windows version and build (for example Windows 11, build 26300).
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What you did, in order, and what the League client was doing at that moment.
+      placeholder: |
+        1. Start the app...
+        2. Enter a game...
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: What the app did.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: What it should have done instead.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Diagnostic log
+      description: >
+        Attach dejavu-queue.log from the data folder (Settings shows where it is). It has no player
+        names, account names, match ids or client credentials, but read it before uploading. Drag the
+        file in here or paste the relevant lines.
+    validations:
+      required: false
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else
+      description: Screenshots, settings that may matter, anything else.
+    validations:
+      required: false
