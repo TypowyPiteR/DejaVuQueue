@@ -221,6 +221,10 @@ struct SessionReads {
     pending_at: Option<Instant>,
     /// Ponowne odczyty sesji z rzędu bez rezultatu (limit [`SESSION_RETRIES`]).
     retries: u8,
+    /// Wynik odczytu sesji czeka w kolejce wejść na podanie automatowi — wolny odczyt nie może
+    /// wtedy wystartować drugi raz (np. w wyborze postaci objąłby jeszcze `current_game == None`
+    /// i wygenerował nowy syntetyczny identyfikator) [reinkarnacja wyboru ARAM].
+    result_pending: bool,
     /// Zmienia się przy każdym wejściu fazy: odczyt sesji rozpoczęty przed zmianą jest przestarzały.
     phase_epoch: u64,
     last_load: Option<Instant>,
@@ -237,6 +241,7 @@ impl SessionReads {
             pending: false,
             pending_at: None,
             retries: 0,
+            result_pending: false,
             phase_epoch: 0,
             last_load: None,
             slow_ticks: 0,
@@ -251,6 +256,7 @@ impl SessionReads {
         self.retries = 0;
         self.pending = false;
         self.pending_at = None;
+        self.result_pending = false;
         self.last_load = None;
         self.slow_ticks = 0;
     }
@@ -921,6 +927,7 @@ impl<S: Source> Supervisor<S> {
                         let read_in_this_phase =
                             end_phase && live.session.session_epoch == Some(live.session.phase_epoch);
                         if !read_in_this_phase
+                            && !live.session.result_pending
                             && live
                                 .machine
                                 .phase()
@@ -1031,6 +1038,7 @@ impl<S: Source> Supervisor<S> {
         // [recenzja przedwydaniowa].
         let input = match input {
             Input::SessionRead { epoch, session } => {
+                live.session.result_pending = false;
                 if live.reset_pending || epoch != live.session.phase_epoch {
                     return;
                 }
@@ -1235,6 +1243,7 @@ impl<S: Source> Supervisor<S> {
         live.session.pending = false;
         live.session.pending_at = None;
         live.session.retries = 0;
+        live.session.result_pending = false;
         live.session.slow_ticks = 0;
         live.session.last_load = None;
         live.lobby.ticks = 0;
@@ -1399,6 +1408,12 @@ impl<S: Source> Supervisor<S> {
                 }
             }
             Effect::ForgetGame(game_id) => {
+                // Unik zamyka mecz także syntetyczny wybór: następny wybór ma dostać świeży
+                // identyfikator, a nie wskrzesić ten zapomniany.
+                if self.synthetic_game_id.load(Ordering::Relaxed) == game_id {
+                    self.synthetic_game_id
+                        .store(NO_SYNTHETIC_GAME, Ordering::Relaxed);
+                }
                 // Unik zamyka mecz: pytania o nazwy tej sesji i stan nazw tego meczu znikają,
                 // żeby spóźnione `NamesLoaded` nie wskrzesiło szkieletu w bazie [W-5].
                 live.names_tasks.retain(|task| match task.target {
@@ -1656,8 +1671,12 @@ impl<S: Source> Supervisor<S> {
         // jego szkielet znika, więc kolejny wybór dostaje nowy — inaczej sesja z tym samym id
         // wpada w gałąź „ten sam mecz” i wybór zostaje bez kart [zgłoszenie 19, recenzja].
         let stored = self.synthetic_game_id.load(Ordering::Relaxed);
-        let game_id = if stored != NO_SYNTHETIC_GAME && live.machine.current_game() == Some(stored)
-        {
+        // Ten sam wybór: identyfikator zostaje, dopóki mecz jest bieżący albo czeka jeszcze w
+        // kolejce na podanie automatowi (pierwszy odczyt wyboru). Unik czyści go przez `ForgetGame`.
+        let same_pick = stored != NO_SYNTHETIC_GAME
+            && (live.machine.current_game() == Some(stored)
+                || (live.machine.current_game().is_none() && live.machine.last_game().is_none()));
+        let game_id = if same_pick {
             stored
         } else {
             // Poprzedni syntetyczny wybór nie jest już bieżący — jego szkielet nie może zostać
@@ -1848,6 +1867,7 @@ impl<S: Source> Supervisor<S> {
         // Nazw nie czekamy: szkielet jest już zapisany, ekran rusza od razu, a brakujące nazwy
         // dociąga zadanie w tle i odświeża widok [W-5].
         self.enqueue_session_names(live, &session, &account.puuid, game_id);
+        live.session.result_pending = true;
         let _ = self.input.send(Input::SessionRead {
             epoch,
             session: Box::new(session),
