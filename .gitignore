@@ -47,3 +47,10 @@ lerna-debug.log*
 # Śmieci systemowe
 Thumbs.db
 .DS_Store
+
+# Lokalne pliki i pamięć agentów AI — nigdy do repozytorium
+/.zcode/
+/.opencode/
+/AGENTS.md
+/opencode.json
+/opencode.jsonc
