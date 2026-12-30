@@ -23,14 +23,32 @@ trait RegKey {
     fn set(&self, value: &str, data: &str) -> io::Result<()>;
 }
 
-/// Katalog z danymi wybrany przez użytkownika, a przy braku wyboru — `dane` obok programu.
+/// Katalog z danymi: `dane` obok programu, jeśli zawiera dane aplikacji (tryb przenośny),
+/// inaczej folder wybrany przez użytkownika, a przy braku wyboru — `dane` obok programu.
 pub fn data_dir() -> AppResult<PathBuf> {
+    let exe = std::env::current_exe()?;
+    let exe_dir = exe.parent().unwrap_or(Path::new("."));
+    // Przenośny folder z danymi wygrywa z rejestrem — nie trzeba wtedy w ogóle go czytać.
+    if let Some(dir) = portable_data_dir(exe_dir) {
+        return Ok(dir);
+    }
     let root = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
     match root.open_subkey(REG_PATH) {
-        Ok(key) => data_dir_from(&WinReg(key)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => default_data_dir(),
+        Ok(key) => data_dir_in(exe_dir, &WinReg(key)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(default_data_dir_in(exe_dir)),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Folder `dane` obok programu liczy się jako przenośny tylko wtedy, gdy wprost w nim jest
+/// zwykły plik z danymi aplikacji: baza albo konfiguracja. Pusty `dane` (np. pozostały po
+/// przeniesieniu danych) albo z samym logiem/ikonami nie przejmuje sterowania od rejestru.
+fn portable_data_dir(exe_dir: &Path) -> Option<PathBuf> {
+    let dir = exe_dir.join("dane");
+    [crate::db::DB_FILE, CONFIG_FILE]
+        .iter()
+        .any(|name| dir.join(name).is_file())
+        .then_some(dir)
 }
 
 /// Zapamiętuje katalog z danymi w `HKCU\Software\DejaVuQueue`.
@@ -40,13 +58,16 @@ pub fn set_data_dir(path: &Path) -> AppResult<()> {
     set_data_dir_in(&WinReg(key), path)
 }
 
-fn data_dir_from<K: RegKey>(reg: &K) -> AppResult<PathBuf> {
+fn data_dir_in<K: RegKey>(exe_dir: &Path, reg: &K) -> AppResult<PathBuf> {
+    if let Some(dir) = portable_data_dir(exe_dir) {
+        return Ok(dir);
+    }
     match reg.get(REG_VALUE) {
         // Tylko pełna ścieżka: względna oznaczałaby inny folder w zależności od katalogu roboczego.
         Some(dir) if !dir.trim().is_empty() && Path::new(dir.as_str()).is_absolute() => {
             Ok(PathBuf::from(dir))
         }
-        _ => default_data_dir(),
+        _ => Ok(default_data_dir_in(exe_dir)),
     }
 }
 
@@ -55,9 +76,8 @@ fn set_data_dir_in<K: RegKey>(reg: &K, path: &Path) -> AppResult<()> {
     Ok(())
 }
 
-fn default_data_dir() -> AppResult<PathBuf> {
-    let exe = std::env::current_exe()?;
-    Ok(exe.parent().unwrap_or(Path::new(".")).join("dane"))
+fn default_data_dir_in(exe_dir: &Path) -> PathBuf {
+    exe_dir.join("dane")
 }
 
 /// Katalog danych tej sesji: w trybie demo zawsze `dane-demo` obok programu, poza nim —
@@ -307,19 +327,120 @@ mod tests {
 
     #[test]
     fn default_data_dir_without_registry_is_exe_dir_dane() {
-        let expected = std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("dane");
+        let exe_dir = tempfile::TempDir::new().unwrap();
+        let expected = exe_dir.path().join("dane");
 
-        assert_eq!(data_dir_from(&MemReg::default()).unwrap(), expected);
+        assert_eq!(
+            data_dir_in(exe_dir.path(), &MemReg::default()).unwrap(),
+            expected
+        );
 
         let blank = MemReg(RefCell::new(HashMap::from([(
             "DataDir".to_string(),
             "   ".to_string(),
         )])));
-        assert_eq!(data_dir_from(&blank).unwrap(), expected);
+        assert_eq!(data_dir_in(exe_dir.path(), &blank).unwrap(), expected);
+    }
+
+    fn reg_pointing_to(dir: &Path) -> MemReg {
+        let reg = MemReg::default();
+        set_data_dir_in(&reg, dir).unwrap();
+        reg
+    }
+
+    #[test]
+    fn portable_dane_with_database_wins_over_registry() {
+        let exe_dir = tempfile::TempDir::new().unwrap();
+        let dane = exe_dir.path().join("dane");
+        std::fs::create_dir(&dane).unwrap();
+        std::fs::write(dane.join(crate::db::DB_FILE), b"baza").unwrap();
+        let registry_dir = tempfile::TempDir::new().unwrap();
+
+        let chosen = data_dir_in(exe_dir.path(), &reg_pointing_to(registry_dir.path())).unwrap();
+
+        assert_eq!(chosen, dane);
+    }
+
+    #[test]
+    fn portable_dane_with_config_wins_over_registry() {
+        let exe_dir = tempfile::TempDir::new().unwrap();
+        let dane = exe_dir.path().join("dane");
+        std::fs::create_dir(&dane).unwrap();
+        std::fs::write(dane.join(CONFIG_FILE), b"{}").unwrap();
+        let registry_dir = tempfile::TempDir::new().unwrap();
+
+        let chosen = data_dir_in(exe_dir.path(), &reg_pointing_to(registry_dir.path())).unwrap();
+
+        assert_eq!(chosen, dane);
+    }
+
+    #[test]
+    fn portable_dane_without_app_data_does_not_win_over_registry() {
+        let registry_dir = tempfile::TempDir::new().unwrap();
+        let reg = reg_pointing_to(registry_dir.path());
+
+        // Pusty folder `dane`.
+        let empty = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir(empty.path().join("dane")).unwrap();
+        assert_eq!(
+            data_dir_in(empty.path(), &reg).unwrap(),
+            registry_dir.path()
+        );
+
+        // Sam log diagnostyczny.
+        let log_only = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir(log_only.path().join("dane")).unwrap();
+        std::fs::write(
+            log_only.path().join("dane").join("dejavu-queue.log"),
+            b"log",
+        )
+        .unwrap();
+        assert_eq!(
+            data_dir_in(log_only.path(), &reg).unwrap(),
+            registry_dir.path()
+        );
+
+        // Tylko katalog ikon.
+        let icons_only = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(icons_only.path().join("dane").join(ICONS_DIR)).unwrap();
+        assert_eq!(
+            data_dir_in(icons_only.path(), &reg).unwrap(),
+            registry_dir.path()
+        );
+
+        // Folder o nazwie bazy zamiast pliku nie jest danymi aplikacji.
+        let dir_named_db = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(dir_named_db.path().join("dane").join(crate::db::DB_FILE)).unwrap();
+        assert_eq!(
+            data_dir_in(dir_named_db.path(), &reg).unwrap(),
+            registry_dir.path()
+        );
+    }
+
+    #[test]
+    fn portable_dane_without_app_data_falls_back_to_exe_dir_dane() {
+        let exe_dir = tempfile::TempDir::new().unwrap();
+        let dane = exe_dir.path().join("dane");
+        std::fs::create_dir(&dane).unwrap();
+        std::fs::write(dane.join("dejavu-queue.log"), b"log").unwrap();
+
+        assert_eq!(
+            data_dir_in(exe_dir.path(), &MemReg::default()).unwrap(),
+            dane
+        );
+
+        let relative = MemReg(RefCell::new(HashMap::from([(
+            REG_VALUE.to_string(),
+            "C:dane".to_string(),
+        )])));
+        assert_eq!(data_dir_in(exe_dir.path(), &relative).unwrap(), dane);
+
+        // Brak samego folderu `dane` też daje domyślny `dane` obok programu.
+        let no_dane = tempfile::TempDir::new().unwrap();
+        assert_eq!(
+            data_dir_in(no_dane.path(), &MemReg::default()).unwrap(),
+            no_dane.path().join("dane")
+        );
     }
 
     #[test]
@@ -340,11 +461,12 @@ mod tests {
     #[test]
     fn set_then_get_data_dir_roundtrips() {
         let reg = MemReg::default();
+        let exe_dir = tempfile::TempDir::new().unwrap();
 
         set_data_dir_in(&reg, Path::new(r"D:\Dane DejaVuQueue")).unwrap();
 
         assert_eq!(
-            data_dir_from(&reg).unwrap(),
+            data_dir_in(exe_dir.path(), &reg).unwrap(),
             PathBuf::from(r"D:\Dane DejaVuQueue")
         );
     }
@@ -356,10 +478,11 @@ mod tests {
             REG_VALUE.to_string(),
             "C:dane".to_string(),
         )])));
+        let exe_dir = tempfile::TempDir::new().unwrap();
 
         assert_eq!(
-            data_dir_from(&relative).unwrap(),
-            default_data_dir().unwrap()
+            data_dir_in(exe_dir.path(), &relative).unwrap(),
+            exe_dir.path().join("dane")
         );
     }
 
