@@ -73,6 +73,9 @@ pub fn upsert_skeleton(conn: &Connection, rec: &MatchRecord) -> AppResult<()> {
     for player in &rec.players {
         write_match_player(&tx, rec.game_id, player)?;
     }
+    // Gracze wypadnięci z przyciętego składu mogli stracić ostatni występ — sprzątamy
+    // po wstawieniu bieżącego składu, żeby nie usunąć graczy właśnie zapisanych.
+    cleanup_orphan_players(&tx)?;
     tx.commit()?;
     Ok(())
 }
@@ -86,6 +89,7 @@ pub fn upsert_full(conn: &Connection, rec: &MatchRecord) -> AppResult<()> {
     for player in &rec.players {
         write_match_player(&tx, rec.game_id, player)?;
     }
+    cleanup_orphan_players(&tx)?;
     tx.commit()?;
     Ok(())
 }
@@ -153,6 +157,18 @@ pub fn count_matches(conn: &Connection) -> AppResult<u32> {
     Ok(conn.query_row(r#"SELECT count(*) FROM "match""#, [], |row| row.get(0))?)
 }
 
+/// Usuwa graczy-sieroty: wiersze `player` bez żadnego występu w `match_player` i bez notatki
+/// w `note`. Gracz z meczem albo z notatką zostaje, a notatki nie są kasowane.
+pub fn cleanup_orphan_players(conn: &Connection) -> AppResult<usize> {
+    let deleted = conn.execute(
+        r#"DELETE FROM player
+           WHERE NOT EXISTS (SELECT 1 FROM match_player mp WHERE mp.puuid = player.puuid)
+             AND NOT EXISTS (SELECT 1 FROM note n WHERE n.puuid = player.puuid)"#,
+        [],
+    )?;
+    Ok(deleted)
+}
+
 /// Usuwa mecz bez statystyk (unik w wyborze postaci). Mecz ze statystykami zostaje;
 /// podaje, czy coś usunięto.
 pub fn delete_unfinished(conn: &Connection, game_id: i64) -> AppResult<bool> {
@@ -160,6 +176,9 @@ pub fn delete_unfinished(conn: &Connection, game_id: i64) -> AppResult<bool> {
         r#"DELETE FROM "match" WHERE game_id = ?1 AND stats_fetched = 0"#,
         [game_id],
     )?;
+    if deleted > 0 {
+        cleanup_orphan_players(conn)?;
+    }
     Ok(deleted > 0)
 }
 
@@ -177,12 +196,16 @@ pub fn delete_synthetic_skeletons(conn: &Connection) -> AppResult<usize> {
              AND NOT EXISTS (SELECT 1 FROM note WHERE note.game_id = "match".game_id)"#,
         [],
     )?;
+    if deleted > 0 {
+        cleanup_orphan_players(conn)?;
+    }
     Ok(deleted)
 }
 
 /// Usuwa mecz; jego występy i notatki znikają razem z nim (klucze obce).
 pub fn delete_match(conn: &Connection, game_id: i64) -> AppResult<()> {
     conn.execute(r#"DELETE FROM "match" WHERE game_id = ?1"#, [game_id])?;
+    cleanup_orphan_players(conn)?;
     Ok(())
 }
 
@@ -404,7 +427,9 @@ mod tests {
         let conn = db.lock().unwrap();
 
         upsert_skeleton(&conn, &record(-42, 1000, None, &five_vs_five_skeleton())).unwrap();
-        upsert_skeleton(&conn, &record(1, 1000, None, &five_vs_five_skeleton())).unwrap();
+        let mut roster = five_vs_five_skeleton().to_vec();
+        roster.push(spec("obcy", 100, false, 7));
+        upsert_skeleton(&conn, &record(1, 1000, None, &roster)).unwrap();
         upsert_skeleton(&conn, &record(3, 1000, None, &five_vs_five_skeleton())).unwrap();
         upsert_full(&conn, &record(2, 1000, Some(true), &five_vs_five())).unwrap();
         conn.execute(
@@ -419,6 +444,23 @@ mod tests {
         assert!(!has_match(&conn, 1).unwrap());
         assert!(has_match(&conn, 2).unwrap());
         assert!(has_match(&conn, 3).unwrap());
+        // Gracz tylko z usuniętego szkieletu nie zostaje w `player`; gracz z notatką zostaje.
+        let orphan: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM player WHERE puuid = 'obcy'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(orphan, 0);
+        let noted: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM player WHERE puuid = 'p1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(noted, 1);
         assert_eq!(delete_synthetic_skeletons(&conn).unwrap(), 0);
     }
 
@@ -628,6 +670,15 @@ mod tests {
         let saved = get_match(&conn, 1).unwrap().expect("szkielet");
         assert_eq!(saved.players.len(), 9);
         assert!(saved.players.iter().all(|player| player.puuid != "p1"));
+        // Gracz wypadnięty z jedynego meczu i bez notatki znika też z `player`.
+        let p1: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM player WHERE puuid = 'p1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(p1, 0);
     }
 
     #[test]
@@ -749,10 +800,123 @@ mod tests {
             .query_row("SELECT count(*) FROM note", [], |row| row.get(0))
             .unwrap();
         assert_eq!(notes, 0);
-        // Sami gracze zostają — grają w innych meczach.
+        // Wszyscy gracze byli tylko w tym meczu i bez notatek — sprzątanie usuwa sieroty.
         let players: i64 = conn
             .query_row("SELECT count(*) FROM player", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(players, 10);
+        assert_eq!(players, 0);
+    }
+
+    fn player_exists(conn: &Connection, puuid: &str) -> bool {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM player WHERE puuid = ?1)",
+            [puuid],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn cleanup_orphan_players_keeps_players_with_matches_or_notes() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        upsert_full(&conn, &record(1, 1000, Some(true), &five_vs_five())).unwrap();
+        // `p1`: bez meczu, ale z notatką — zostaje. `p2`: bez meczu i bez notatki — sierota.
+        conn.execute(
+            "INSERT INTO note (puuid, game_id, text, created_at_ms, updated_at_ms)
+             VALUES ('p1', 1, 'notatka', 1, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "DELETE FROM match_player WHERE game_id = 1 AND puuid IN ('p1', 'p2')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO player (puuid, game_name, tag_line, first_seen_ms, last_seen_ms)
+             VALUES ('duch', '', '', 1, 1)",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(cleanup_orphan_players(&conn).unwrap(), 2);
+
+        assert!(player_exists(&conn, "p1"), "gracz z notatką zostaje");
+        assert!(
+            !player_exists(&conn, "p2"),
+            "gracz bez meczu i notatki znika"
+        );
+        assert!(!player_exists(&conn, "duch"));
+        assert!(player_exists(&conn, OWNER));
+        assert!(player_exists(&conn, "e1"));
+        let notes: i64 = conn
+            .query_row("SELECT count(*) FROM note WHERE puuid = 'p1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(notes, 1, "notatka nie jest kasowana");
+        assert_eq!(cleanup_orphan_players(&conn).unwrap(), 0);
+    }
+
+    #[test]
+    fn deleting_an_unfinished_match_cleans_only_its_orphaned_players() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        upsert_full(&conn, &record(2, 2000, Some(true), &five_vs_five())).unwrap();
+        conn.execute(
+            "INSERT INTO note (puuid, game_id, text, created_at_ms, updated_at_ms)
+             VALUES ('p1', 2, 'notatka', 1, 1)",
+            [],
+        )
+        .unwrap();
+        let skeleton = [
+            spec(OWNER, 100, true, 0),
+            spec("p1", 100, false, 0),
+            spec("obcy", 100, false, 0),
+            spec("e1", 200, false, 0),
+        ];
+        upsert_skeleton(&conn, &record(1, 1000, None, &skeleton)).unwrap();
+
+        assert!(delete_unfinished(&conn, 1).unwrap());
+
+        assert!(!player_exists(&conn, "obcy"), "sierota z usuniętego meczu");
+        assert!(player_exists(&conn, OWNER), "gra też w meczu 2");
+        assert!(player_exists(&conn, "e1"), "gra też w meczu 2");
+        assert!(player_exists(&conn, "p1"), "ma notatkę");
+    }
+
+    #[test]
+    fn deleting_a_match_keeps_a_player_with_a_note_in_another_match() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        upsert_full(&conn, &record(1, 1000, Some(true), &five_vs_five())).unwrap();
+        upsert_full(&conn, &record(2, 2000, Some(true), &five_vs_five())).unwrap();
+        conn.execute(
+            "INSERT INTO note (puuid, game_id, text, created_at_ms, updated_at_ms)
+             VALUES ('p1', 2, 'notatka', 1, 1)",
+            [],
+        )
+        .unwrap();
+        // Drugi mecz traci wystąpienie `p1` — zostaje tylko notatka.
+        conn.execute(
+            "DELETE FROM match_player WHERE game_id = 2 AND puuid = 'p1'",
+            [],
+        )
+        .unwrap();
+
+        delete_match(&conn, 1).unwrap();
+
+        assert!(
+            player_exists(&conn, "p1"),
+            "notatka w meczu 2 trzyma gracza"
+        );
+        assert!(player_exists(&conn, "e1"), "występuje w meczu 2");
+        let notes: i64 = conn
+            .query_row("SELECT count(*) FROM note WHERE puuid = 'p1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(notes, 1);
     }
 }

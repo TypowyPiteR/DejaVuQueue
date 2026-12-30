@@ -2,6 +2,7 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::db::matches::cleanup_orphan_players;
 use crate::error::{AppError, AppResult};
 use crate::journal::now_ms;
 use crate::model::NoteRecord;
@@ -29,12 +30,16 @@ pub fn save_note(
     })
 }
 
-/// Usuwa notatkę; `true`, gdy istniała.
+/// Usuwa notatkę; `true`, gdy istniała. Po usunięciu sprząta gracza, który nie ma już
+/// żadnego meczu ani notatki (wiersz `player` bez nich byłby sierotą).
 pub fn delete_note(conn: &Connection, puuid: &str, game_id: i64) -> AppResult<bool> {
     let removed = conn.execute(
         "DELETE FROM note WHERE puuid = ?1 AND game_id = ?2",
         params![puuid, game_id],
     )?;
+    if removed > 0 {
+        cleanup_orphan_players(conn)?;
+    }
     Ok(removed > 0)
 }
 
@@ -167,6 +172,39 @@ mod tests {
             Some("c".into())
         );
         assert!(!delete_note(&conn, "p1", 1).unwrap());
+    }
+
+    #[test]
+    fn deleting_the_last_note_cleans_an_orphaned_player_but_keeps_others() {
+        let db = two_matches();
+        let conn = db.lock().unwrap();
+        // `p2` i `p3` są tylko w meczu 1; odbieramy im wystąpienie, zostaje sam wiersz `player`.
+        conn.execute(
+            "DELETE FROM match_player WHERE game_id = 1 AND puuid IN ('p2', 'p3')",
+            [],
+        )
+        .unwrap();
+        save_note(&conn, "p2", 1, "ostatnia notatka p2").unwrap();
+        save_note(&conn, "p3", 1, "notatka p3").unwrap();
+
+        assert!(delete_note(&conn, "p2", 1).unwrap());
+
+        let exists = |puuid: &str| -> bool {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM player WHERE puuid = ?1)",
+                [puuid],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert!(!exists("p2"), "gracz bez meczu i bez notatki znika");
+        assert!(exists("p3"), "gracz z inną notatką zostaje");
+        assert!(exists(OWNER), "gra w meczach");
+        assert!(exists("p1"), "gra w meczu 2");
+        assert_eq!(
+            note_for(&conn, "p3", 1).unwrap().map(|n| n.text),
+            Some("notatka p3".into())
+        );
     }
 
     #[test]

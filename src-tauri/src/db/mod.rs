@@ -77,6 +77,9 @@ fn prepare(mut conn: Connection) -> AppResult<Db> {
             tx.commit()?;
         }
     }
+    // Sprzątanie osieroconych graczy po migracjach (tabele już istnieją) — m.in. tych, które
+    // zostały po dawnych usunięciach meczów.
+    matches::cleanup_orphan_players(&conn)?;
 
     Ok(Db(Mutex::new(conn)))
 }
@@ -320,6 +323,55 @@ mod tests {
             .pragma_query_value(None, "foreign_keys", |row| row.get(0))
             .unwrap();
         assert_eq!(foreign_keys, 1);
+    }
+
+    #[test]
+    fn open_cleans_existing_orphan_players_and_keeps_notes_and_match_players() {
+        let dir = tempfile::TempDir::new().unwrap();
+        {
+            let db = open(dir.path()).unwrap();
+            let conn = db.lock().unwrap();
+            upsert_full(&conn, &record(1, 1000, Some(true), &five_vs_five())).unwrap();
+            conn.execute(
+                "INSERT INTO note (puuid, game_id, text, created_at_ms, updated_at_ms)
+                 VALUES ('p1', 1, 'notatka', 1, 1)",
+                [],
+            )
+            .unwrap();
+            // `p1` bez meczu, ale z notatką; `p2` bez meczu i notatki; `duch` w ogóle bez niczego.
+            conn.execute(
+                "DELETE FROM match_player WHERE game_id = 1 AND puuid IN ('p1', 'p2')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO player (puuid, game_name, tag_line, first_seen_ms, last_seen_ms)
+                 VALUES ('duch', '', '', 1, 1)",
+                [],
+            )
+            .unwrap();
+        }
+
+        let db = open(dir.path()).unwrap();
+        let conn = db.lock().unwrap();
+        let exists = |puuid: &str| -> bool {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM player WHERE puuid = ?1)",
+                [puuid],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert!(exists(OWNER));
+        assert!(exists("p1"), "gracz z notatką zostaje");
+        assert!(!exists("p2"), "osierocony gracz znika przy otwarciu bazy");
+        assert!(!exists("duch"));
+        let notes: i64 = conn
+            .query_row("SELECT count(*) FROM note WHERE puuid = 'p1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(notes, 1);
     }
 
     #[test]
