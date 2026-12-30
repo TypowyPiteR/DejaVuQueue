@@ -671,6 +671,11 @@ button.m-row {
   width: 26px;
 }
 
+/* Zaklęcia przywoływacza są kółkami (jak runy), a nie kwadratami jak przedmioty */
+.history .mx-spells .it .ic {
+  border-radius: 50%;
+}
+
 /* Runy w dwóch liniach kółek (cztery ścieżki głównej, dwie dodatkowe), w rozmiarze przedmiotów;
    kamień szczytowy ma złoty pierścień — w grze jest większy, tu miejsce jest jedno */
 .history .mx-runes .mx-line {

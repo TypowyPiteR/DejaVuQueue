@@ -56,9 +56,14 @@ export function MatchDetail({ gameId, puuid }: { gameId: number; puuid: string }
   // Krótsza albo brakująca lista to puste sloty, żeby `undefined` nie trafiło do ikon ani do rdzenia.
   const items = detail.items ?? [];
   const spells = [detail.spells?.[0] ?? null, detail.spells?.[1] ?? null];
+  // Puste sloty idą na koniec (jak w kliencie): pierwsze sześć slotów to przedmioty,
+  // niepuste zachowują kolejność, brakujące dopełniamy pustymi; indeks 6 to przedmiot dodatkowy.
+  const bag = Array.from({ length: 6 }, (_, index) => items[index] ?? null);
+  const compact: (number | null)[] = bag.filter((id): id is number => id !== null);
+  while (compact.length < 6) compact.push(null);
   // Wyposażenie jak w grze: trzy przedmioty | przedmiot dodatkowy, pod spodem trzy przedmioty.
-  const firstRow = [items[0] ?? null, items[1] ?? null, items[2] ?? null];
-  const secondRow = [items[3] ?? null, items[4] ?? null, items[5] ?? null];
+  const firstRow = compact.slice(0, 3);
+  const secondRow = compact.slice(3, 6);
   // Runy w dwóch liniach kółek: kamień szczytowy z trzema runami ścieżki głównej, potem dwie dodatkowe.
   const runes = detail.perks;
   const firstBlood = s.firstBloodKill === true;

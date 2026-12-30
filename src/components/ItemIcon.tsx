@@ -1,4 +1,4 @@
-// Ikony z dymkiem: przedmioty i zaklęcia w kwadratach, runy w kółkach (dymek zawiera samą
+// Ikony z dymkiem: przedmioty w kwadratach, zaklęcia i runy w kółkach (dymek zawiera samą
 // nazwę). Nazwa jest też etykietą dostępności — dymek widzi tylko ten, kto widzi i ma mysz.
 // Pusty slot ma klasę `vacant`, nie `empty`: `.history .empty` to odstęp komunikatów
 // „nic nie znaleziono” i slot łapał go zamiast mieć rozmiar ikony.

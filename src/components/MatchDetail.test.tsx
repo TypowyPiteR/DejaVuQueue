@@ -62,7 +62,7 @@ describe("MatchDetail", () => {
     expect(items[0]).toHaveAttribute("data-tip", "Buty berserkera");
     expect(items[1]).toHaveAttribute("data-tip", "Przedmiot");
     expect(items[3]).toHaveAttribute("data-tip", "Przedmiot dodatkowy");
-    // Zaklęcia w rozmiarze przedmiotów: ikona kwadratowa jak przedmiot, w kółku.
+    // Zaklęcia w rozmiarze przedmiotów: okrągłe kółka jak runy (kształt sprawdza test niżej).
     const spells = container.querySelectorAll(".mx-spells .it");
     expect(spells).toHaveLength(2);
     expect(container.querySelector('.mx-spells .it[data-tip="Błysk"]')).not.toBeNull();
@@ -254,6 +254,65 @@ describe("MatchDetail", () => {
         return `${style.padding} | ${style.width} | ${style.height}`;
       };
       for (const slot of vacant) expect(box(slot)).toBe(box(filled[0]));
+    } finally {
+      style.remove();
+    }
+  });
+
+  it("puste sloty przedmiotów trafiają na koniec, a przedmioty zachowują kolejność", async () => {
+    itemMeta.mockImplementation(async (id) =>
+      id === 3006 || id === 3072 || id === 3094
+        ? { id, name: `Przedmiot ${id}`, iconPath: "", priceTotal: 0 }
+        : null,
+    );
+    const container = setup({ ...detail, items: [3006, null, 3072, null, 3094, null, 3340] });
+
+    await screen.findByText("Obrażenia");
+    const slots = Array.from(container.querySelectorAll<HTMLElement>(".mx-eq .it"));
+    expect(slots).toHaveLength(7);
+    // Domknięte do sześciu: 3006, 3072, 3094 i trzy puste na końcu (bez dziur w środku).
+    expect(slots.map((slot) => slot.getAttribute("data-tip"))).toEqual([
+      "Przedmiot 3006",
+      "Przedmiot 3072",
+      "Przedmiot 3094",
+      "Przedmiot dodatkowy",
+      null,
+      null,
+      null,
+    ]);
+    // Puste sloty stoją dopiero na końcu drugiego rzędu.
+    expect(container.querySelectorAll(".mx-eq .items")[1].querySelectorAll(".ic.vacant")).toHaveLength(3);
+    // Przedmiot dodatkowy (indeks 6) zostaje osobnym slotem w pierwszym rzędzie.
+    expect(container.querySelector(".mx-eq .it.trinket")).toHaveAttribute("data-tip", "Przedmiot dodatkowy");
+  });
+
+  it("zaklęcia przywoływacza są kółkami, a przedmioty i runy zachowują swoje kształty", async () => {
+    const style = document.createElement("style");
+    style.textContent = readFileSync("src/styles/history.css", "utf8");
+    document.head.append(style);
+    try {
+      matchPlayerDetail.mockResolvedValue({ ...detail, perks: [8005] });
+      const { container } = render(
+        <div className="history">
+          <MatchDetail gameId={9} puuid="p1" />
+        </div>,
+      );
+      await screen.findByText("Obrażenia");
+      const spells = container.querySelectorAll<HTMLElement>(".mx-spells .it .ic");
+      expect(spells).toHaveLength(2);
+      for (const spell of Array.from(spells)) {
+        expect(getComputedStyle(spell).borderRadius).toBe("50%");
+      }
+      // Rozmiar i układ zaklęć bez zmian: 26 px, w jednym rzędzie.
+      const spellColumn = container.querySelector<HTMLElement>(".mx-spells")!;
+      expect(getComputedStyle(spellColumn).flexDirection).toBe("row");
+      expect(getComputedStyle(container.querySelector<HTMLElement>(".mx-spells .it")!).width).toBe("26px");
+      // Przedmioty zostają zaokrąglonymi kwadratami, runy kółkami.
+      const itemIcon = container.querySelector<HTMLElement>(".mx-eq .it .ic")!;
+      expect(getComputedStyle(itemIcon).borderRadius).toBe("6px");
+      expect(getComputedStyle(itemIcon).borderRadius).not.toBe("50%");
+      const runeIcon = container.querySelector<HTMLElement>(".mx-runes .it.rune .ic")!;
+      expect(getComputedStyle(runeIcon).borderRadius).toBe("50%");
     } finally {
       style.remove();
     }
