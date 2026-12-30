@@ -112,6 +112,55 @@ async fn the_stream_tells_how_long_the_client_has_been_silent() {
     }
 }
 
+/// W-6: przerwanie `next()` przez `tokio::select!` (krótkie tyknięcie) nie może liczyć prób ani
+/// gubić terminu ponowienia. Po powrocie klienta na tym samym porcie strumień ma odczekać odstęp
+/// i połączyć się ponownie, a potem oddać zdarzenie fazy.
+#[tokio::test]
+async fn a_cancelled_next_does_not_use_up_reconnect_attempts() {
+    let port = free_port().await;
+    let mock = MockLcu::start_on(port, vec![]).await;
+    let policy = ReconnectPolicy {
+        // Odstęp wyraźnie dłuższy niż tyknięcie selecta: każde oczekiwanie zostanie przerwane.
+        initial: Duration::from_millis(120),
+        max: Duration::from_millis(200),
+        max_failures: 2,
+    };
+    let mut stream = EventStream::connect_with_policy(&creds(&mock), policy)
+        .await
+        .expect("połączenie");
+    mock.wait_for_socket().await;
+    mock.send(&phase("ChampSelect")).await;
+    assert_eq!(
+        stream.next().await,
+        Some(LcuEvent::PhaseChanged("ChampSelect".into()))
+    );
+
+    // Klient znika i wraca na tym samym porcie; do podłączonych gniazd wysyła zdarzenie.
+    mock.stop().await;
+    let restarted = MockLcu::start_on(port, vec![]).await;
+    let sender = restarted.sender();
+    let chatter = tokio::spawn(async move {
+        loop {
+            sender.send(&phase("Lobby")).await;
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    });
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    let event = loop {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "strumień nie wrócił do zdarzeń po restarcie klienta"
+        );
+        tokio::select! {
+            event = stream.next() => break event,
+            _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+        }
+    };
+    chatter.abort();
+    assert_eq!(event, Some(LcuEvent::PhaseChanged("Lobby".into())));
+}
+
 #[tokio::test]
 async fn vanished_client_ends_the_stream() {
     let port = free_port().await;

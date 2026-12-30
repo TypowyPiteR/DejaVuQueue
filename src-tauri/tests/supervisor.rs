@@ -23,7 +23,7 @@ use dejavu_queue_lib::db::matches::{get_match, has_match, upsert_full, upsert_sk
 use dejavu_queue_lib::db::{Db, open_in_memory};
 use dejavu_queue_lib::flow::state::Input;
 use dejavu_queue_lib::flow::supervisor::{
-    ACCOUNT_RETRIES, InputSender, LOBBY_RETRIES, SESSION_RETRIES, Supervisor, Timing,
+    ACCOUNT_RETRIES, InputSender, LOBBY_RETRIES, NAME_RETRIES, SESSION_RETRIES, Supervisor, Timing,
 };
 use dejavu_queue_lib::lcu::finder::Credentials;
 use dejavu_queue_lib::lcu::ws::ReconnectPolicy;
@@ -34,6 +34,7 @@ const PHASE_PATH: &str = "/lol-gameflow/v1/gameflow-phase";
 const SESSION_PATH: &str = "/lol-gameflow/v1/session";
 const ME_PATH: &str = "/lol-summoner/v1/current-summoner";
 const FULL_MATCH_PATH: &str = "/lol-match-history/v1/games/2";
+const LOBBY_PATH: &str = "/lol-lobby/v2/lobby";
 
 /// Właściciel w próbkach testowych.
 const ME: &str = "fixture-puuid-4";
@@ -42,10 +43,22 @@ const OLD_GAME: i64 = 3_000_000_006;
 const NEW_GAME: i64 = 2;
 
 /// Sesja nowego meczu (nr 2) w danej fazie — te same drużyny co w próbce.
+/// W-11: `roster_known` wymaga znanych postaci u ludzi, więc poza wyborem postaci każdy gracz
+/// dostaje niezerową postać — inaczej sesja byłaby czytana ponownie aż do limitu. W wyborze
+/// postaci zostają zera: testy picków oczekują kart bez postaci.
 fn new_game_session(phase: &str) -> Vec<u8> {
     let mut session: Value = serde_json::from_slice(&fixture("session.json")).unwrap();
     session["phase"] = json!(phase);
     session["gameData"]["gameId"] = json!(NEW_GAME);
+    if phase != "ChampSelect" {
+        let mut index = 1;
+        for team in ["teamOne", "teamTwo"] {
+            for player in session["gameData"][team].as_array_mut().unwrap() {
+                player["championId"] = json!(index);
+                index += 1;
+            }
+        }
+    }
     serde_json::to_vec(&session).unwrap()
 }
 
@@ -274,6 +287,15 @@ fn saved(db: &Db, game_id: i64) -> Option<MatchRecord> {
 /// Czeka, aż klient-atrapa dostanie co najmniej `count` żądań od `prefix`.
 async fn wait_hits(harness: &Harness, prefix: &str, count: usize) {
     common::wait_hits(&harness.mock, prefix, count).await;
+}
+
+/// Chwile żądań o dokładnie podany cel (bez zapytania) w kolejności nadejścia.
+fn hit_times(mock: &MockLcu, target: &str) -> Vec<Instant> {
+    mock.hit_log()
+        .into_iter()
+        .filter(|hit| hit.target == target)
+        .map(|hit| hit.at)
+        .collect()
 }
 
 /// Stany aplikacji, w których zgłoszono jakikolwiek problem.
@@ -596,9 +618,18 @@ async fn champ_select_new_game_emits_now_with_nine_players() {
         .await;
     harness.mock.set_phase("ChampSelect").await;
 
+    // Nazwy graczy przychodzą z zadania w tle — czekamy na emisję z dociągniętymi nazwami [W-5].
     let now = harness
         .events
-        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .first("now", |now| {
+            now["gameId"] == json!(NEW_GAME)
+                && now["allies"]
+                    .as_array()
+                    .is_some_and(|allies| allies.first().is_some_and(|p| p["gameName"] == "Gracz0"))
+                && now["enemies"].as_array().is_some_and(|enemies| {
+                    enemies.get(4).is_some_and(|p| p["gameName"] == "Gracz8")
+                })
+        })
         .await;
 
     assert_eq!(now["queueName"], "ARAM: Chaos");
@@ -637,6 +668,310 @@ async fn champ_select_new_game_emits_now_with_nine_players() {
     let skeleton = saved(&harness.db, NEW_GAME).expect("szkielet");
     assert_eq!(skeleton.players.len(), 10);
     assert!(!skeleton.stats_fetched);
+    harness.task.abort();
+}
+
+/// [W-5] Pytania o nazwy graczy nie blokują szkieletu ani ekranu „Teraz”: pierwszy obraz
+/// przychodzi szybko (bez czekania na wolną nazwę), a pętla supervisora żyje w trakcie
+/// dociągania nazw. Po opóźnionej odpowiedzi nazwa dochodzi i odświeża ekran.
+#[tokio::test]
+async fn delayed_session_names_do_not_hold_the_now_screen() {
+    const SLOW: &str = "/lol-summoner/v1/summoners/1006";
+    let body = name_routes()
+        .into_iter()
+        .find(|(path, _)| path == SLOW)
+        .map(|(_, body)| body)
+        .expect("trasa nazwy");
+    let harness = start(true).await;
+    harness
+        .mock
+        .set_delayed(SLOW, body, Duration::from_millis(300))
+        .await;
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    let started = Instant::now();
+    harness.mock.set_phase("ChampSelect").await;
+
+    // Szkielet i ekran „Teraz” nie czekają na nazwę, której odpowiedź wisi 300 ms.
+    let first = harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+    assert!(
+        started.elapsed() < Duration::from_millis(150),
+        "pierwszy „Teraz” czekał na nazwy: {:?}",
+        started.elapsed()
+    );
+    assert_ne!(first["allies"][0]["gameName"], json!("Gracz0"));
+    assert!(
+        saved(&harness.db, NEW_GAME).is_some_and(|record| record.players.len() == 10),
+        "szkielet nie jest zapisany, zanim przyjdą nazwy"
+    );
+
+    // W trakcie czekania na nazwę pętla supervisora odpowiada na wejścia interfejsu.
+    let before = harness.events.count("app-state");
+    let sent = Instant::now();
+    harness.input.send(Input::LanguageChanged).unwrap();
+    harness.events.wait("app-state", before, |_| true).await;
+    assert!(
+        sent.elapsed() < Duration::from_millis(150),
+        "pętla nie odpowiada w trakcie pytań o nazwy: {:?}",
+        sent.elapsed()
+    );
+    assert!(
+        harness
+            .events
+            .matching("now", &|now: &Value| now["allies"][0]["gameName"]
+                == json!("Gracz0"))
+            .is_empty(),
+        "nazwa zdążyła dojść przed upływem opóźnienia"
+    );
+
+    // Po opóźnieniu nazwy dochodzą i odświeżają karty.
+    let named = harness
+        .events
+        .first("now", |now| {
+            now["gameId"] == json!(NEW_GAME) && now["allies"][0]["gameName"] == json!("Gracz0")
+        })
+        .await;
+    assert_eq!(named["me"]["gameName"], "fixture-name-3");
+    assert_eq!(named["enemies"][4]["gameName"], "Gracz8");
+    harness.task.abort();
+}
+
+/// [W-5] Nieudana nazwa w sesji nie jest zapamiętana do końca meczu: następny odczyt sesji
+/// ponawia pytanie i po sukcesie nazwa pojawia się na kartach; liczba pytań ma limit.
+#[tokio::test]
+async fn a_failed_session_name_is_tried_again_and_limited() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const MISSING: &str = "/lol-summoner/v1/summoners/1006";
+    let mut routes = base_routes();
+    routes.retain(|(path, _)| path != MISSING);
+    let mock = MockLcu::start(routes).await;
+    mock.set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    let body = name_routes()
+        .into_iter()
+        .find(|(path, _)| path == MISSING)
+        .map(|(_, body)| body)
+        .expect("trasa nazwy");
+    // Pierwsze pytanie o 1006 kończy się 404, kolejne już odpowiadają.
+    let calls = Arc::new(AtomicUsize::new(0));
+    mock.respond_with(MISSING, move |_| {
+        (calls.fetch_add(1, Ordering::SeqCst) > 0).then(|| body.clone())
+    })
+    .await;
+    let mut slow = timing();
+    // Dłuższy odstęp między odczytami sesji: pierwsza porażka jest widoczna, zanim przyjdzie
+    // kolejne odświeżenie wyboru.
+    slow.session_reload = Duration::from_millis(80);
+    let harness = start_timing_at(mock, true, slow, "ChampSelect").await;
+
+    let first = harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+    assert_eq!(first["allies"][0]["gameName"], json!(""));
+    wait_hits(&harness, MISSING, 1).await;
+
+    // Odświeżenie wyboru postaci ponawia pytanie; sukces odświeża karty z nazwą.
+    let named = harness
+        .events
+        .first("now", |now| {
+            now["gameId"] == json!(NEW_GAME) && now["allies"][0]["gameName"] == json!("Gracz0")
+        })
+        .await;
+    assert_eq!(named["allies"][0]["gameName"], json!("Gracz0"));
+    assert_eq!(named["allies"][1]["gameName"], json!("Gracz1"));
+    let asked = harness.mock.hit_count(MISSING);
+    assert!(
+        (2..=usize::from(NAME_RETRIES)).contains(&asked),
+        "pytania o nazwę 1006: {asked}"
+    );
+    harness.task.abort();
+}
+
+/// [W-5] Trasa nazwy zawsze odpowiada 404: pytania kończą się na limicie `NAME_RETRIES`,
+/// a reszta nazw i karty działają dalej.
+#[tokio::test]
+async fn a_session_name_that_keeps_failing_stops_at_the_limit() {
+    const MISSING: &str = "/lol-summoner/v1/summoners/1006";
+    let mut routes = base_routes();
+    routes.retain(|(path, _)| path != MISSING);
+    let mock = MockLcu::start(routes).await;
+    mock.set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    let reload = Duration::from_millis(80);
+    let mut slow = timing();
+    slow.session_reload = reload;
+    let harness = start_timing_at(mock, true, slow, "ChampSelect").await;
+
+    // Karty pojawiają się mimo brakującej nazwy; pozostali gracze mają swoje nazwy.
+    let now = harness
+        .events
+        .first("now", |now| {
+            now["gameId"] == json!(NEW_GAME)
+                && now["allies"][0]["gameName"] == json!("")
+                && now["allies"][1]["gameName"] == json!("Gracz1")
+        })
+        .await;
+    assert_eq!(now["enemies"][4]["gameName"], "Gracz8");
+
+    wait_hits(&harness, MISSING, usize::from(NAME_RETRIES)).await;
+    tokio::time::sleep(reload * 4).await;
+    assert_eq!(
+        harness.mock.hit_count(MISSING),
+        usize::from(NAME_RETRIES),
+        "pytania o nieudaną nazwę nie zatrzymują się na limicie"
+    );
+    let latest = harness
+        .events
+        .matching("now", &|now: &Value| now["gameId"] == json!(NEW_GAME))
+        .pop()
+        .expect("karta „Teraz”");
+    assert_eq!(latest["allies"][0]["gameName"], json!(""));
+    assert_eq!(latest["allies"][1]["gameName"], json!("Gracz1"));
+    harness.task.abort();
+}
+
+/// [W-5] Unik nie może zostać wskrzeszony w bazie przez spóźnione nazwy meczu: pytanie
+/// o nazwę wisi w tle, gdy przychodzi powrót do lobby, a po jego opóźnionej odpowiedzi
+/// szkieletu unikniętego meczu nie ma w bazie.
+#[tokio::test]
+async fn a_dodged_match_is_not_brought_back_by_late_names() {
+    const SLOW: &str = "/lol-summoner/v1/summoners/1006";
+    let body = name_routes()
+        .into_iter()
+        .find(|(path, _)| path == SLOW)
+        .map(|(_, body)| body)
+        .expect("trasa nazwy");
+    let harness = start(true).await;
+    harness
+        .mock
+        .set_delayed(SLOW, body, Duration::from_millis(250))
+        .await;
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+    harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+    // Pytanie o nazwę jest w locie, gdy klient wraca do lobby (unik).
+    wait_hits(&harness, SLOW, 1).await;
+    let left = |state: &Value| state["phase"] == json!("Lobby") && state["gameId"].is_null();
+    let seen_states = harness.events.matching("app-state", &left).len();
+    harness.mock.set_phase("Lobby").await;
+    harness.events.wait("app-state", seen_states, left).await;
+
+    // Spóźniona odpowiedź z nazwą nie może z powrotem zapisać szkieletu meczu.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !has_match(&harness.db.lock().unwrap(), NEW_GAME).unwrap(),
+        "spóźnione nazwy wskrzesiły szkielet unikniętego meczu"
+    );
+    harness.task.abort();
+}
+
+/// [W-2] Tryb odpytywania: faza `PreEndOfGame` bez `WaitingForStats` i `EndOfGame` wystarcza
+/// do pokazania ekranu „Koniec gry” w rozsądnym czasie.
+#[tokio::test]
+async fn pre_end_of_game_in_polling_shows_the_postgame_screen() {
+    let mock = MockLcu::start(base_routes()).await;
+    let harness = start_timing_at(mock, false, timing(), "Lobby").await;
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("InProgress"))
+        .await;
+    harness.mock.set_phase("InProgress").await;
+    harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+
+    let started = Instant::now();
+    harness.mock.set_phase_quiet("PreEndOfGame").await;
+    let state = harness
+        .events
+        .first("app-state", |state| state["view"] == json!("postgame"))
+        .await;
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "ekran „Koniec gry” po PreEndOfGame: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(state["phase"], json!("PreEndOfGame"));
+    assert_eq!(state["gameId"], json!(NEW_GAME));
+    harness.task.abort();
+}
+
+/// [W-9] Pominięty koniec gry (bez `WaitingForStats`/`PreEndOfGame`/`EndOfGame`) i powrót
+/// klienta do lobby: ekran „Teraz” pokazuje lobby, a stary mecz przestaje być bieżący.
+#[tokio::test]
+async fn a_missing_end_of_game_returns_to_the_lobby_without_old_cards() {
+    let mock = MockLcu::start(base_routes()).await;
+    mock.set(LOBBY_PATH, common::lobby_body(&[1006])).await;
+    let harness = start_timing_at(mock, true, timing(), "Lobby").await;
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("InProgress"))
+        .await;
+    harness.mock.set_phase("InProgress").await;
+    harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+
+    // Klient wraca do lobby bez żadnej fazy końca gry.
+    let left = |state: &Value| {
+        state["phase"] == json!("Lobby")
+            && state["view"] == json!("now")
+            && state["gameId"].is_null()
+            && state["inProgressGameId"].is_null()
+    };
+    let seen_states = harness.events.matching("app-state", &left).len();
+    let seen_lobbies = harness
+        .events
+        .matching("lobby", &|view: &Value| {
+            view["members"]
+                .as_array()
+                .is_some_and(|members| members.len() >= 2)
+        })
+        .len();
+    harness.mock.set_phase("Lobby").await;
+    let state = harness.events.wait("app-state", seen_states, left).await;
+    assert_eq!(state["phase"], json!("Lobby"));
+    assert_eq!(state["gameId"], json!(null));
+    assert_eq!(state["inProgressGameId"], json!(null));
+    let lobby = harness
+        .events
+        .wait("lobby", seen_lobbies, |view| {
+            view["members"]
+                .as_array()
+                .is_some_and(|members| members.len() >= 2)
+        })
+        .await;
+    assert_eq!(lobby["members"].as_array().unwrap().len(), 2);
+
+    // Stary mecz nie wraca później jako bieżący (żadnego nowego „Teraz” z jego kartami).
+    let nows = harness
+        .events
+        .matching("now", &|now: &Value| now["gameId"] == json!(NEW_GAME))
+        .len();
+    tokio::time::sleep(timing().tick * 2).await;
+    assert_eq!(
+        harness
+            .events
+            .matching("now", &|now: &Value| now["gameId"] == json!(NEW_GAME))
+            .len(),
+        nows,
+        "stary mecz wraca na ekran „Teraz”"
+    );
     harness.task.abort();
 }
 
@@ -1368,12 +1703,13 @@ async fn demo_scenario_drives_the_real_supervisor() {
     );
 
     // Przed pełnym meczem jest lobby [spec 2026-12-25]: trzy osoby, po chwili dołącza czwarta;
-    // nazwa kolejki to krótka nazwa trybu, użytkownik jest pierwszy.
+    // nazwa kolejki to krótka nazwa trybu, użytkownik jest pierwszy. Nazwy osób dociąga zadanie
+    // w tle — czekamy na obraz lobby z nazwą [W-5].
     let lobby = events
         .first("lobby", |lobby| {
-            lobby["members"]
-                .as_array()
-                .is_some_and(|members| members.len() == 3)
+            lobby["members"].as_array().is_some_and(|members| {
+                members.len() >= 3 && members.get(1).is_some_and(|m| m["gameName"] == "Fang")
+            })
         })
         .await;
     assert_eq!(
@@ -1390,13 +1726,22 @@ async fn demo_scenario_drives_the_real_supervisor() {
         })
         .await;
 
-    // Wybór postaci: karty dziewięciu graczy z nazwami.
+    // Wybór postaci: karty dziewięciu graczy z nazwami (dociągniętymi w tle [W-5]).
     let now = events
         .first("now", |now| {
             now["gameId"] != dodged
                 && now["allies"]
                     .as_array()
                     .is_some_and(|allies| allies.len() == 4)
+                && ["allies", "enemies"].iter().all(|side| {
+                    now[side].as_array().is_some_and(|players| {
+                        players.iter().all(|player| {
+                            player["gameName"]
+                                .as_str()
+                                .is_some_and(|name| !name.is_empty())
+                        })
+                    })
+                })
         })
         .await;
     let game_id = now["gameId"].as_i64().unwrap();
@@ -2555,7 +2900,13 @@ async fn an_ended_session_with_a_player_without_an_id_is_not_given_up() {
     let mock = MockLcu::start(routes).await;
     mock.set(SESSION_PATH, serde_json::to_vec(&undecided).unwrap())
         .await;
-    let harness = start_timing_at(mock, true, timing(), "EndOfGame").await;
+    // W-4: ponowienia odczytu idą w rytmie `session_reload`, nie tyknięcia — przerwa między
+    // próbami musi być dłuższa niż 150 ms, żeby po naprawie odpowiedzi sesja była jeszcze pytana.
+    let pacing = Timing {
+        session_reload: Duration::from_millis(250),
+        ..timing()
+    };
+    let harness = start_timing_at(mock, true, pacing, "EndOfGame").await;
 
     // Bez rozstrzygnięcia nic nie jest adoptowane, ale sesja nie jest też odpuszczana.
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -3034,4 +3385,467 @@ async fn a_replay_phase_stops_the_session_reads() {
         );
         harness.task.abort();
     }
+}
+
+/// W-1: pierwsze otwarcie gniazda zdarzeń odrzucone przez klienta (HTTP odpowiada) nie skazuje
+/// programu na stały polling — dziennik podaje przyczynę, a po powrocie gniazda supervisor sam
+/// otwiera strumień w tle i wraca do zdarzeń bez zrywania połączenia.
+#[tokio::test]
+async fn a_refused_event_stream_is_retried_in_the_background() {
+    let _turn = JournalTurn::take();
+    let journal_dir = journal_dir();
+    let mock = MockLcu::start(base_routes()).await;
+    mock.set_websocket_refused(true);
+    // Długie tyknięcie: po powrocie gniazda zdarzenie fazy ma dojść przed siatką pollu
+    // (inaczej test sprawdzałby wyścig, a nie powrót do zdarzeń).
+    let mut slow = timing();
+    slow.tick = Duration::from_millis(1000);
+    let harness = start_timing(mock, true, slow).await;
+    let disconnected_before = harness
+        .events
+        .matching("app-state", &|state| {
+            state["clientConnected"] == json!(false)
+        })
+        .len();
+
+    let text = wait_journal(&journal_dir, "client connected stream=polling").await;
+    assert!(
+        text.contains("stream connect-failed kind="),
+        "brak przyczyny nieudanego otwarcia gniazda:\n{text}"
+    );
+
+    harness.mock.set_websocket_refused(false);
+    wait_journal(&journal_dir, "stream connected").await;
+
+    // Po podłączeniu strumienia zmiana fazy idzie już zdarzeniem, a nie pollem. Faza unikalna
+    // w testach, żeby dziennik innego równoległego testu nie podstawił wpisu.
+    harness.mock.set_phase("CheckedIntoTournament").await;
+    wait_journal(&journal_dir, "phase CheckedIntoTournament source=event").await;
+    assert_eq!(
+        harness
+            .events
+            .matching("app-state", &|state| {
+                state["clientConnected"] == json!(false)
+            })
+            .len(),
+        disconnected_before,
+        "powrót strumienia nie może zerwać połączenia"
+    );
+    harness.task.abort();
+}
+
+/// W-6: wyczerpanie ponowień gniazda przy żywym HTTP nie jest końcem klienta — połączenie,
+/// lobby i zadania zostają, faza jest odpytywana (zmiana łapana pollem), a strumień wraca w tle.
+#[tokio::test]
+async fn a_lost_event_stream_keeps_the_connection_and_returns_to_events() {
+    let _turn = JournalTurn::take();
+    let journal_dir = journal_dir();
+    let mut routes = base_routes();
+    routes.push((LOBBY_PATH.to_string(), common::lobby_body(&[1006])));
+    let mock = MockLcu::start(routes).await;
+    // Długie tyknięcie: po powrocie gniazda zdarzenie fazy ma dojść przed siatką pollu.
+    let mut slow = timing();
+    slow.tick = Duration::from_millis(1000);
+    let harness = start_timing(mock, true, slow).await;
+    wait_journal(&journal_dir, "client connected stream=events").await;
+    // Lobby na ekranie z drugą osobą.
+    harness
+        .events
+        .first("lobby", |lobby| {
+            lobby["members"]
+                .as_array()
+                .is_some_and(|members| members.len() == 2)
+        })
+        .await;
+
+    let disconnected_before = harness
+        .events
+        .matching("app-state", &|state| {
+            state["clientConnected"] == json!(false)
+        })
+        .len();
+    let null_lobbies_before = harness
+        .events
+        .matching("lobby", &|lobby| lobby.is_null())
+        .len();
+
+    // Klient żyje po HTTP (faza i lobby odpowiadają), ale gniazdo zdarzeń przestaje przyjmować
+    // połączenia i zrywa to, które jest.
+    harness.mock.set_websocket_refused(true);
+    harness.mock.drop_sockets().await;
+    wait_journal(&journal_dir, "stream ended").await;
+
+    // Faza zmienia się bez zdarzenia: musi ją złapać odpytywanie.
+    harness.mock.set_phase_quiet("Matchmaking").await;
+    harness
+        .events
+        .first("app-state", |state| state["phase"] == json!("Matchmaking"))
+        .await;
+
+    // Połączenie trwa: bez stanu rozłączonego, lobby nie znika. Dziennik jest wspólny dla
+    // równoległych testów, więc brak „client gone” sprawdzamy po zdarzeniach tego supervisora.
+    assert_eq!(
+        harness
+            .events
+            .matching("app-state", &|state| {
+                state["clientConnected"] == json!(false)
+            })
+            .len(),
+        disconnected_before,
+        "stan „klient wyłączony” w trakcie awarii samego gniazda"
+    );
+    assert_eq!(
+        harness
+            .events
+            .matching("lobby", &|lobby| lobby.is_null())
+            .len(),
+        null_lobbies_before,
+        "lobby wyczyszczone w trakcie awarii samego gniazda"
+    );
+
+    // Gniazdo wraca: supervisor sam otwiera nowy strumień, a zmiana fazy idzie zdarzeniem.
+    harness.mock.set_websocket_refused(false);
+    wait_journal(&journal_dir, "stream connected").await;
+    harness.mock.set_phase("CheckedIntoTournament").await;
+    wait_journal(&journal_dir, "phase CheckedIntoTournament source=event").await;
+    harness.task.abort();
+}
+
+/// W-3: powtórzone zdarzenie fazy (i `Update` sesji z tą samą fazą) w trakcie bramki
+/// `session_reload` nie kasuje zaplanowanego odczytu sesji — drugi odczyt w wyborze postaci
+/// przychodzi po przerwie, przed tyknięciem (stary kod resetował liczniki i gubił `pending`).
+#[tokio::test]
+async fn a_duplicate_phase_event_does_not_cancel_a_scheduled_session_read() {
+    let mut timed = timing();
+    timed.tick = Duration::from_millis(3000);
+    timed.session_reload = Duration::from_millis(300);
+    let mock = MockLcu::start(base_routes()).await;
+    let harness = start_timing(mock, true, timed).await;
+
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+    harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+
+    // Duplikat fazy oraz `Update` sesji z tą samą fazą — jak przy zmianach wyboru postaci.
+    harness
+        .mock
+        .send(r#"{"uri":"/lol-gameflow/v1/gameflow-phase","eventType":"Update","data":"ChampSelect"}"#)
+        .await;
+    harness
+        .mock
+        .send(r#"{"uri":"/lol-gameflow/v1/session","eventType":"Update","data":{"phase":"ChampSelect"}}"#)
+        .await;
+
+    wait_hits(&harness, SESSION_PATH, 2).await;
+    let times = hit_times(&harness.mock, SESSION_PATH);
+    let gap = times[1] - times[0];
+    assert!(
+        gap >= Duration::from_millis(180),
+        "drugi odczyt przyszedł za wcześnie (duplikat zresetował bramkę): {gap:?}"
+    );
+    assert!(
+        gap < Duration::from_millis(1500),
+        "drugi odczyt czekał na tyknięcie zamiast na termin: {gap:?}"
+    );
+    harness.task.abort();
+}
+
+/// W-3: powtórzone zdarzenie `Phase("Lobby")` nie resetuje serii ponowień nieudanego odczytu
+/// lobby — odczyty ustają po `LOBBY_RETRIES` mimo fali duplikatów fazy.
+#[tokio::test]
+async fn duplicate_lobby_phase_events_do_not_reset_the_lobby_retry_series() {
+    let mock = MockLcu::start(base_routes()).await;
+    mock.set(LOBBY_PATH, b"not json".to_vec()).await;
+    let harness = start_timing_at(mock, true, common::retry_timing(), "Lobby").await;
+
+    let sender = harness.mock.sender();
+    let chatter = tokio::spawn(async move {
+        let mut step = 0u32;
+        loop {
+            if step.is_multiple_of(2) {
+                sender
+                    .send(r#"{"uri":"/lol-chat/v1/me","eventType":"Update","data":{}}"#)
+                    .await;
+            } else {
+                sender
+                    .send(r#"{"uri":"/lol-gameflow/v1/gameflow-phase","eventType":"Update","data":"Lobby"}"#)
+                    .await;
+            }
+            step += 1;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let tick = common::retry_timing().tick;
+    let reads = wait_hits_settle(&harness.mock, LOBBY_PATH, 0, tick * 3).await;
+    chatter.abort();
+    assert_eq!(
+        reads,
+        1 + usize::from(LOBBY_RETRIES),
+        "duplikaty fazy przedłużyły serię ponowień lobby"
+    );
+    harness.task.abort();
+}
+
+/// W-4: przy `tick` znacznie dłuższym niż `session_reload` drugi odczyt sesji w wyborze
+/// postaci wypada po `session_reload` (termin z `select!`), a nie dopiero na następnym tyknięciu.
+#[tokio::test]
+async fn the_session_reload_gate_reads_on_its_deadline_not_on_the_next_tick() {
+    let mut timed = timing();
+    timed.tick = Duration::from_millis(3000);
+    timed.session_reload = Duration::from_millis(100);
+    let mock = MockLcu::start(base_routes()).await;
+    let harness = start_timing(mock, true, timed).await;
+
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+    harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+
+    wait_hits(&harness, SESSION_PATH, 2).await;
+    let times = hit_times(&harness.mock, SESSION_PATH);
+    let gap = times[1] - times[0];
+    assert!(
+        gap >= Duration::from_millis(50),
+        "drugi odczyt przyszedł natychmiast: {gap:?}"
+    );
+    assert!(
+        gap < Duration::from_millis(1500),
+        "drugi odczyt czekał na tyknięcie, nie na bramkę: {gap:?}"
+    );
+    harness.task.abort();
+}
+
+/// W-4: zmiana fazy na grę czyta sesję od razu — `new_phase` zeruje bramkę `session_reload`,
+/// więc odczyt po `GameStart` nie czeka na termin ani na następne tyknięcie.
+#[tokio::test]
+async fn a_phase_change_reads_the_session_at_once_without_waiting_for_the_gate() {
+    let mut timed = timing();
+    timed.tick = Duration::from_millis(600);
+    timed.session_reload = Duration::from_millis(600);
+    let mock = MockLcu::start(base_routes()).await;
+    let harness = start_timing(mock, true, timed).await;
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+    harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+
+    let before = harness.mock.hit_count(SESSION_PATH);
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("GameStart"))
+        .await;
+    let started = Instant::now();
+    harness.mock.set_phase("GameStart").await;
+    wait_hits(&harness, SESSION_PATH, before + 1).await;
+    let waited = started.elapsed();
+    assert!(
+        waited < Duration::from_millis(300),
+        "odczyt sesji po zmianie fazy czekał na bramkę/tyknięcie: {waited:?}"
+    );
+    harness.task.abort();
+}
+
+/// W-8: zegar bezczynności „Koniec gry” ma własny termin w `select!` — ekran ustępuje „Teraz”
+/// po `postgame_idle`, wyraźnie przed następnym tyknięciem (tu: 120 ms przy tyknięciu 1000 ms).
+#[tokio::test]
+async fn the_postgame_idle_clock_ends_on_its_deadline_before_the_next_tick() {
+    let mut timed = timing();
+    timed.tick = Duration::from_millis(1000);
+    timed.postgame_idle = Duration::from_millis(120);
+    let mock = MockLcu::start(base_routes()).await;
+    let harness = prepare_start(mock, true, timed, "Lobby", |_| {}).await;
+
+    // Pierwsze żądanie fazy jest przy połączeniu, drugie to pierwsze tyknięcie — od niego liczymy
+    // następne tyknięcie za ~1000 ms.
+    wait_hits(&harness, PHASE_PATH, 2).await;
+    let tick_at = *hit_times(&harness.mock, PHASE_PATH)
+        .last()
+        .expect("chwila pierwszego tyknięcia");
+    reach_postgame(&harness).await;
+    let shown = Instant::now();
+    harness.events.first("app-state", left_postgame).await;
+    let left = Instant::now();
+    let since_shown = left.duration_since(shown);
+    let since_tick = left.duration_since(tick_at);
+    assert!(
+        since_shown < Duration::from_millis(500),
+        "„Koniec gry” zniknął dopiero na tyknięciu: {since_shown:?}"
+    );
+    assert!(
+        since_tick < Duration::from_millis(700),
+        "przejście na „Teraz” czekało na następne tyknięcie: {since_tick:?}"
+    );
+    harness.task.abort();
+}
+
+/// W-13: spóźniona odpowiedź błędu odczytu sesji z `ChampSelect` nie uzbraja ponowień, gdy faza
+/// wróciła do `Lobby` — po wejściu w `Lobby` liczba `GET /session` już nie rośnie.
+#[tokio::test]
+async fn a_late_session_error_from_champ_select_does_not_arm_reads_in_the_lobby() {
+    let mut timed = timing();
+    // Tyknięcie 500 ms mieści się w oknie obserwacji (1600 ms), żeby sprawdzić także ścieżkę
+    // tyknięcia, a nie tylko timer `pending_at`; fazy zmieniają zdarzenia (albo poll, bez różnicy).
+    timed.tick = Duration::from_millis(500);
+    timed.session_reload = Duration::from_millis(200);
+    let mock = MockLcu::start(base_routes()).await;
+    let harness = start_timing(mock, true, timed).await;
+    // Stan Lobby z połączenia musi już być — od niego liczymy kolejne wejście do Lobby.
+    harness
+        .events
+        .first("app-state", |state| state["phase"] == json!("Lobby"))
+        .await;
+    harness
+        .mock
+        .set_delayed(SESSION_PATH, b"not json", Duration::from_millis(120))
+        .await;
+
+    let lobby_states = harness
+        .events
+        .matching("app-state", &|state: &Value| {
+            state["phase"] == json!("Lobby")
+        })
+        .len();
+    let before = harness.mock.hit_count(SESSION_PATH);
+    harness.mock.set_phase("ChampSelect").await;
+    wait_hits(&harness, SESSION_PATH, before + 1).await;
+    // W trakcie spóźnionego odczytu klient wraca do Lobby.
+    harness.mock.set_phase("Lobby").await;
+    harness
+        .events
+        .wait("app-state", lobby_states, |state| {
+            state["phase"] == json!("Lobby")
+        })
+        .await;
+    let in_lobby = harness.mock.hit_count(SESSION_PATH);
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    assert_eq!(
+        harness.mock.hit_count(SESSION_PATH),
+        in_lobby,
+        "spóźniony błąd z ChampSelect uzbroił odczyty sesji w Lobby"
+    );
+    harness.task.abort();
+}
+
+/// W-12 (decyzja 2026-12-30, opcja A): przy cichym gnieździe siatka bezpieczeństwa §18 [D]
+/// sprawdza fazę raz na tyknięcie, a sesja ze znanym składem nie jest czytana bez powodu.
+/// Przy produkcyjnym `tick` = 5 s to najwyżej 12 żądań fazy na minutę — świadomy wyjątek od
+/// §11 („mniej niż 100 żądań na grę”), opisany w specyfikacji.
+#[tokio::test]
+async fn a_quiet_socket_game_checks_phase_at_most_once_per_tick() {
+    let mut routes = base_routes();
+    routes.push((
+        "/lol-game-queues/v1/queues".to_string(),
+        fixture("queues.json"),
+    ));
+    let mock = MockLcu::start(routes).await;
+    // Faza `None`: lobby nie jest odpytywane w tle.
+    let harness = start_timing_at(mock, true, timing(), "None").await;
+
+    // Ruch startowy (uzupełnianie braków i statyczne dane) poza pomiarem.
+    let non_phase = || harness.mock.hit_total() - harness.mock.hit_count(PHASE_PATH);
+    let mut settled = non_phase();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        let now = non_phase();
+        if now == settled {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "ruch do klienta na starcie nie ustaje: {now}"
+        );
+        settled = now;
+    }
+
+    // Gra w toku ze znanym składem (postacie niezerowe): sesja nie jest czytana bez powodu.
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+    harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("InProgress"))
+        .await;
+    harness.mock.set_phase("InProgress").await;
+    harness
+        .events
+        .first("app-state", |state| state["phase"] == json!("InProgress"))
+        .await;
+    tokio::time::sleep(timing().tick * 4).await;
+
+    let ticks: u32 = 25;
+    let phase_before = harness.mock.hit_count(PHASE_PATH);
+    let total_before = harness.mock.hit_total();
+    tokio::time::sleep(timing().tick * ticks).await;
+    let checks = harness.mock.hit_count(PHASE_PATH) - phase_before;
+    let others = (harness.mock.hit_total() - total_before) - checks;
+
+    assert!(
+        checks <= ticks as usize + 2,
+        "więcej niż jedno sprawdzenie fazy na tyknięcie: {checks}"
+    );
+    assert_eq!(others, 0, "inne żądania w spokojnej grze: {others}");
+    assert!(
+        checks >= ticks as usize / 2,
+        "siatka bezpieczeństwa nie sprawdza fazy: {checks}"
+    );
+    harness.task.abort();
+}
+
+/// W-7: faza podana zdarzeniem jest bieżąca dla sprawdzenia pollem — zgubione zdarzenie powrotu
+/// do Lobby zostaje zauważone przy najbliższym sprawdzeniu w ciszy (stary `polled_phase` zostałby
+/// na „Lobby” i automat tkwiłby w „ChampSelect”).
+#[tokio::test]
+async fn a_phase_changed_by_an_event_is_not_missed_by_the_next_poll() {
+    // Tyknięcie dłuższe niż odczyt sesji: między zdarzeniem a cichym sprawdzeniem nie wypada
+    // żaden tick, więc tylko porównanie z automatem zauważa powrót do Lobby.
+    let mut slow_tick = timing();
+    slow_tick.tick = Duration::from_millis(200);
+    let harness = start_timing(MockLcu::start(base_routes()).await, true, slow_tick).await;
+
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+    harness
+        .events
+        .first("app-state", |state| state["phase"] == json!("ChampSelect"))
+        .await;
+
+    let lobby_states_before = harness
+        .events
+        .matching("app-state", &|state| state["phase"] == json!("Lobby"))
+        .len();
+    // Klient wraca do Lobby, ale zdarzenie ginie: odpowiedź o fazę mówi już „Lobby”.
+    harness.mock.set_phase_quiet("Lobby").await;
+    harness
+        .events
+        .wait("app-state", lobby_states_before, |state| {
+            state["phase"] == json!("Lobby")
+        })
+        .await;
+    harness.task.abort();
 }

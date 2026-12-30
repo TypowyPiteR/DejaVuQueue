@@ -119,7 +119,23 @@ async fn session_name_lookups_are_spaced_and_bounded() {
     let mut spaced = timing();
     spaced.name_pause = Duration::from_millis(30);
     let harness = start_timing_at(mock, true, spaced, "ChampSelect").await;
-    harness.events.first("now", shows_synthetic_pick).await;
+    // Nazwy dociąga zadanie w tle — czekamy na karty „Teraz” z nazwami wszystkich dziewięciu
+    // pozostałych graczy [W-5].
+    harness
+        .events
+        .first("now", |now| {
+            shows_synthetic_pick(now)
+                && ["allies", "enemies"].iter().all(|side| {
+                    now[side].as_array().is_some_and(|players| {
+                        players.iter().all(|player| {
+                            player["gameName"]
+                                .as_str()
+                                .is_some_and(|name| !name.is_empty())
+                        })
+                    })
+                })
+        })
+        .await;
 
     let times = times.lock().unwrap().clone();
     assert_eq!(times.len(), 9, "pytania o nazwy pozostałych graczy");
@@ -1009,14 +1025,19 @@ async fn the_pick_skeleton_goes_once_the_real_game_arrives_after_a_stale_start()
         .await;
     mock.set(SESSION_PATH, previous_game_session("EndOfGame"))
         .await;
-    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
+    // W-4: odczyty sesji po zmianie fazy idą w rytmie `session_reload` (nie tyknięcia), więc
+    // przerwa dłuższa niż w `timing()` zostawia kilka ponowień na odpowiedź po naprawie sesji.
+    let mut pacing = timing();
+    pacing.session_reload = Duration::from_millis(150);
+    let harness = start_timing_at(mock, true, pacing, "ChampSelect").await;
     let first = harness.events.first("now", shows_synthetic_pick).await;
     let id = first["gameId"].as_i64().unwrap();
 
     // Gra startuje, a klient jeszcze odpowiada sesją poprzedniego meczu: odczyt jest ponawiany,
-    // karty wyboru zostają.
+    // karty wyboru zostają. Czekamy na odczyt nowej fazy i co najmniej jedno jego powtórzenie.
+    let reads = harness.mock.hit_count(SESSION_PATH);
     harness.mock.set_phase("GameStart").await;
-    tokio::time::sleep(timing().tick * 5).await;
+    wait_hits(&harness, SESSION_PATH, reads + 2).await;
     let reads = harness.mock.hit_count(SESSION_PATH);
     wait_hits(&harness, SESSION_PATH, reads + 1).await;
     assert!(saved(&harness.db, id).is_some());

@@ -66,13 +66,24 @@ async fn champselect_aram_scene_shows_the_aram_pick_in_now_and_saves_no_finished
             .all(|enemy| enemy["championId"].as_i64() == Some(0)),
         "przeciwnicy z postacią: {now}"
     );
-    // Nazwy sojuszników i przeciwników przyszły z pytań dema o przywoływaczy.
-    assert!(
-        allies.iter().chain(enemies).all(|player| player["gameName"]
-            .as_str()
-            .is_some_and(|name| !name.is_empty())),
-        "gracz bez nazwy: {now}"
-    );
+
+    // Nazwy sojuszników i przeciwników dociąga zadanie w tle i odświeża ekran „Teraz” [W-5].
+    let named = events
+        .first("now", |now| {
+            now["gameId"] == json!(game_id)
+                && ["allies", "enemies"].iter().all(|side| {
+                    now[side].as_array().is_some_and(|players| {
+                        players.iter().all(|player| {
+                            player["gameName"]
+                                .as_str()
+                                .is_some_and(|name| !name.is_empty())
+                        })
+                    })
+                })
+        })
+        .await;
+    assert_eq!(named["allies"].as_array().unwrap().len(), 4);
+    assert_eq!(named["enemies"].as_array().unwrap().len(), 5);
 
     // Zamiana postaci w sesji wyboru odświeża ekran „Teraz” (ten sam mecz, nowa postać).
     let refreshed = events

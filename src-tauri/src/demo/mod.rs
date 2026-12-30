@@ -1502,6 +1502,12 @@ impl Source for DemoSource {
         Ok((Self { demo }, feed))
     }
 
+    async fn open_events(&self, _reconnect: ReconnectPolicy) -> AppResult<Box<dyn EventFeed>> {
+        Ok(Box::new(DemoFeed {
+            receiver: self.demo.subscribe(),
+        }))
+    }
+
     fn for_background(&self) -> AppResult<Self> {
         Ok(self.clone())
     }

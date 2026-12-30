@@ -6,6 +6,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use crate::error::AppResult;
+use crate::journal;
 use crate::lcu::finder::Credentials;
 use crate::lcu::http::LcuClient;
 use crate::lcu::raw::{
@@ -43,6 +44,13 @@ pub trait Source: Send + Sync + Sized + 'static {
         reconnect: ReconnectPolicy,
         want_events: bool,
     ) -> impl Future<Output = AppResult<(Self, Option<Box<dyn EventFeed>>)>> + Send;
+
+    /// Otwiera nowy strumień zdarzeń dla już połączonego klienta — po tym, jak poprzedni się
+    /// skończył albo gdy pierwsze otwarcie gniazda się nie udało [W-1, W-6].
+    fn open_events(
+        &self,
+        reconnect: ReconnectPolicy,
+    ) -> impl Future<Output = AppResult<Box<dyn EventFeed>>> + Send;
 
     /// Kopia bez gniazda zdarzeń do zadań w tle (odpytywanie statystyk).
     fn for_background(&self) -> AppResult<Self>;
@@ -85,14 +93,19 @@ impl Source for LiveSource {
         want_events: bool,
     ) -> AppResult<(Self, Option<Box<dyn EventFeed>>)> {
         let http = LcuClient::new(creds)?;
-        let events = if want_events && WS_PHASE_EVENTS {
-            EventStream::connect_with_policy(creds, reconnect)
-                .await
-                .ok()
+        let events: Option<Box<dyn EventFeed>> = if want_events && WS_PHASE_EVENTS {
+            match EventStream::connect_with_policy(creds, reconnect).await {
+                Ok(stream) => Some(Box::new(stream)),
+                Err(error) => {
+                    // Gniazdo nie wyszło: dziennik ma powiedzieć dlaczego (sam rodzaj błędu,
+                    // bez tokenu i poświadczeń). Supervisor spróbuje otworzyć strumień w tle.
+                    journal::log("stream", format!("connect-failed kind={}", error.kind()));
+                    None
+                }
+            }
         } else {
             None
         };
-        let events = events.map(|stream| Box::new(stream) as Box<dyn EventFeed>);
         Ok((
             Self {
                 http,
@@ -100,6 +113,11 @@ impl Source for LiveSource {
             },
             events,
         ))
+    }
+
+    async fn open_events(&self, reconnect: ReconnectPolicy) -> AppResult<Box<dyn EventFeed>> {
+        let stream = EventStream::connect_with_policy(&self.creds, reconnect).await?;
+        Ok(Box::new(stream))
     }
 
     fn for_background(&self) -> AppResult<Self> {

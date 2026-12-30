@@ -365,6 +365,10 @@ mod tests {
             Err(unused())
         }
 
+        async fn open_events(&self, _reconnect: ReconnectPolicy) -> AppResult<Box<dyn EventFeed>> {
+            Err(unused())
+        }
+
         fn for_background(&self) -> AppResult<Self> {
             Ok(self.clone())
         }

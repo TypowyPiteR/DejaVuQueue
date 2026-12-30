@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::io::{self, Cursor};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -27,6 +28,9 @@ type WsSink = Arc<AsyncMutex<SplitSink<WebSocketStream<Prefixed>, Message>>>;
 /// Trasy zmienne w trakcie testu: ścieżka → bajty odpowiedzi.
 type Routes = Arc<AsyncMutex<HashMap<String, Vec<u8>>>>;
 
+/// Odpowiedzi z opóźnieniem: ścieżka → (bajty odpowiedzi, opóźnienie wysłania).
+type Delayed = Arc<AsyncMutex<HashMap<String, (Vec<u8>, Duration)>>>;
+
 /// Odpowiedź liczona z celu żądania (ścieżki z zapytaniem): ścieżka → funkcja.
 type Responders =
     Arc<AsyncMutex<HashMap<String, Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>>>>;
@@ -44,10 +48,13 @@ pub struct Hit {
 struct Server {
     token: String,
     routes: Routes,
+    delayed: Delayed,
     responders: Responders,
     hits: Arc<Mutex<Vec<Hit>>>,
     sockets: Arc<Mutex<Vec<WsSink>>>,
     connections: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+    /// Chwilowa odmowa uaktualnienia WebSocket (HTTP odpowiada dalej normalnie).
+    websocket_refused: Arc<AtomicBool>,
 }
 
 pub struct MockLcu {
@@ -73,18 +80,22 @@ impl MockLcu {
         let tls = TlsAcceptor::from(Arc::new(self_signed_tls()));
         let token = "mock-token".to_string();
         let routes: Routes = Arc::new(AsyncMutex::new(routes.into_iter().collect()));
+        let delayed: Delayed = Arc::new(AsyncMutex::new(HashMap::new()));
         let hits = Arc::new(Mutex::new(Vec::new()));
         let sockets = Arc::new(Mutex::new(Vec::new()));
         let responders: Responders = Arc::new(AsyncMutex::new(HashMap::new()));
         let connections = Arc::new(Mutex::new(Vec::new()));
+        let websocket_refused = Arc::new(AtomicBool::new(false));
         let (stop, stopped) = watch::channel(false);
         let server = Arc::new(Server {
             token: token.clone(),
             routes,
+            delayed,
             responders,
             hits: hits.clone(),
             sockets,
             connections,
+            websocket_refused,
         });
 
         let serve = tokio::spawn(serve(listener, tls, server.clone(), stopped));
@@ -108,6 +119,17 @@ impl MockLcu {
             .insert(path.to_string(), body.into());
     }
 
+    /// Ustawia odpowiedź ścieżki wysyłaną dopiero po `delay` — asynchronicznie, więc nie blokuje
+    /// runtime'u testu, a nagłówek żądania trafia do listy od razu (do sprawdzania spóźnionych
+    /// odczytów [W-4, W-13]).
+    pub async fn set_delayed(&self, path: &str, body: impl Into<Vec<u8>>, delay: Duration) {
+        self.server
+            .delayed
+            .lock()
+            .await
+            .insert(path.to_string(), (body.into(), delay));
+    }
+
     /// Odpowiada na ścieżkę funkcją pełnego celu żądania (np. strony indeksu wg `begIndex`);
     /// `None` oznacza 404. Funkcja ma pierwszeństwo przed odpowiedzią z [`Self::set`].
     pub async fn respond_with(
@@ -125,6 +147,14 @@ impl MockLcu {
     /// Usuwa ścieżkę — klient odpowiada wtedy 404.
     pub async fn remove(&self, path: &str) {
         self.server.routes.lock().await.remove(path);
+    }
+
+    /// Chwilowa odmowa uaktualnienia WebSocket (`503`): HTTP odpowiada dalej normalnie,
+    /// a próba upgrade'u (jak każda inna) trafia do listy żądań.
+    pub fn set_websocket_refused(&self, refused: bool) {
+        self.server
+            .websocket_refused
+            .store(refused, Ordering::Relaxed);
     }
 
     /// Zmienia fazę gry: podmienia odpowiedź `/lol-gameflow/v1/gameflow-phase`
@@ -359,15 +389,27 @@ async fn handle(
     }
 
     if upgrade {
-        return if authorized {
-            accept_websocket(stream, head, &server.sockets, stopped.clone()).await
-        } else {
+        return if !authorized {
             respond(&mut stream, "401 Unauthorized", br#""Unauthorized""#).await
+        } else if server.websocket_refused.load(Ordering::Relaxed) {
+            respond(
+                &mut stream,
+                "503 Service Unavailable",
+                br#"{"errorCode":"UNAVAILABLE","httpStatus":503,"message":"Service unavailable"}"#,
+            )
+            .await
+        } else {
+            accept_websocket(stream, head, &server.sockets, stopped.clone()).await
         };
     }
 
     if !authorized {
         return respond(&mut stream, "401 Unauthorized", br#""Unauthorized""#).await;
+    }
+    let delayed = server.delayed.lock().await.get(&path).cloned();
+    if let Some((body, delay)) = delayed {
+        tokio::time::sleep(delay).await;
+        return respond(&mut stream, "200 OK", &body).await;
     }
     if let Some(body) = server
         .responders

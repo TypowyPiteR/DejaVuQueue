@@ -32,12 +32,18 @@ async fn lobby_name_lookups_are_spaced_and_bounded() {
     let mut spaced = timing();
     spaced.name_pause = Duration::from_millis(30);
     let harness = start_timing_at(mock, true, spaced, "Lobby").await;
+    // Nazwy dociąga zadanie w tle — czekamy na obraz lobby z wszystkimi nazwami [W-5].
     harness
         .events
         .first("lobby", |view| {
-            view["members"]
-                .as_array()
-                .is_some_and(|members| members.len() == 5)
+            view["members"].as_array().is_some_and(|members| {
+                members.len() == 5
+                    && members.iter().skip(1).all(|member| {
+                        member["gameName"]
+                            .as_str()
+                            .is_some_and(|name| !name.is_empty())
+                    })
+            })
         })
         .await;
 
@@ -70,12 +76,15 @@ async fn the_lobby_is_shown_with_its_members() {
     })
     .await;
 
+    // Nazwy pozostałych osób dociąga zadanie w tle — czekamy na obraz lobby z nazwami [W-5].
     let lobby = harness
         .events
         .first("lobby", |view| {
-            view["members"]
-                .as_array()
-                .is_some_and(|members| members.len() == 3)
+            view["members"].as_array().is_some_and(|members| {
+                members.len() == 3
+                    && members.get(1).is_some_and(|m| m["gameName"] == "Gracz0")
+                    && members.get(2).is_some_and(|m| m["gameName"] == "Gracz7")
+            })
         })
         .await;
 
@@ -274,9 +283,9 @@ async fn the_lobby_is_read_every_two_ticks_without_a_socket() {
     let lobby = harness
         .events
         .first("lobby", |view| {
-            view["members"]
-                .as_array()
-                .is_some_and(|members| members.len() == 3)
+            view["members"].as_array().is_some_and(|members| {
+                members.len() == 3 && members.get(2).is_some_and(|m| m["gameName"] == "Gracz1")
+            })
         })
         .await;
     assert_eq!(lobby["members"][2]["gameName"], json!("Gracz1"));
@@ -464,6 +473,17 @@ async fn a_failed_name_lookup_is_tried_again() {
 
     let first = harness.events.first("lobby", |view| !view.is_null()).await;
     assert_eq!(first["members"][2]["gameName"], json!(""));
+    // Pierwsze pytania o nazwy muszą się skończyć (Gracz0 doszedł, 1007 odrzucone), zanim
+    // trasa zacznie odpowiadać — inaczej porażka nie zostałaby policzona do ponowienia [W-5].
+    let settled = harness
+        .events
+        .first("lobby", |view| {
+            view["members"].as_array().is_some_and(|members| {
+                members.len() == 3 && members.get(1).is_some_and(|m| m["gameName"] == "Gracz0")
+            })
+        })
+        .await;
+    assert_eq!(settled["members"][2]["gameName"], json!(""));
 
     let name = base_routes()
         .into_iter()
@@ -481,6 +501,61 @@ async fn a_failed_name_lookup_is_tried_again() {
         })
         .await;
     assert_eq!(again["members"][2]["gameName"], json!("Gracz1"));
+    harness.task.abort();
+}
+
+/// [W-5] Nowy mecz nie może przerwać zadania nazw lobby: pytanie o nazwę osoby z lobby
+/// rozpoczęte przed wejściem w wybór postaci nowego meczu dochodzi, a po powrocie do lobby
+/// ekran dostaje nazwę. Błąd przerywał wszystkie zadania nazw w `note_session_seen` i zostawiał
+/// `lobby.in_flight` z wpisem na stałe.
+#[tokio::test]
+async fn a_new_match_does_not_abandon_the_lobby_name_lookup() {
+    const SLOW: &str = "/lol-summoner/v1/summoners/1006";
+    let body = name_routes()
+        .into_iter()
+        .find(|(path, _)| path == SLOW)
+        .map(|(_, body)| body)
+        .expect("trasa nazwy");
+    let mut routes = base_routes();
+    routes.retain(|(path, _)| path != SLOW);
+    routes.push((
+        QUEUES_PATH.to_string(),
+        br#"[{"id":450,"description":"ARAM","mapId":12}]"#.to_vec(),
+    ));
+    let mock = MockLcu::start(routes).await;
+    mock.set(LOBBY_PATH, lobby_body(&[1006])).await;
+    mock.set_delayed(SLOW, body, Duration::from_millis(250))
+        .await;
+    let harness = start_timing_at(mock, true, timing(), "Lobby").await;
+
+    // Pierwsze lobby bez nazwy, a pytanie o nazwę wisi w tle (opóźniona odpowiedź).
+    let first = harness.events.first("lobby", |view| !view.is_null()).await;
+    assert_eq!(first["members"][1]["gameName"], json!(""));
+    wait_hits(&harness, SLOW, 1).await;
+
+    // Wejście w wybór postaci nowego meczu: nowy mecz czyści nazwy sesji, ale zadanie nazw
+    // lobby musi zostać nietknięte.
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+    harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+
+    // Powrót do lobby (unik): nazwa osoby z lobby musi dojść i pojawić się na ekranie.
+    harness.mock.set_phase("Lobby").await;
+    let lobby = harness
+        .events
+        .first("lobby", |view| {
+            view["members"].as_array().is_some_and(|members| {
+                members.len() == 2 && members.get(1).is_some_and(|m| m["gameName"] == "Gracz0")
+            })
+        })
+        .await;
+    assert_eq!(lobby["members"][1]["gameName"], json!("Gracz0"));
     harness.task.abort();
 }
 

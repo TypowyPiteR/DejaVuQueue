@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::{self, MissedTickBehavior};
 
@@ -24,7 +26,7 @@ use crate::lcu::raw::{
     ChampSelectPlayer, ChampSelectSession, CurrentSummoner, GameflowGameData, GameflowSession,
     Lobby, LobbyMember, QueueInfo, Summoner, TeamPlayer,
 };
-use crate::lcu::ws::{LcuEvent, ReconnectPolicy};
+use crate::lcu::ws::{LcuEvent, ReconnectPolicy, WS_PHASE_EVENTS};
 use crate::matches::{Saved, skeleton_from_session};
 use crate::model::{AppState, LobbyView, MatchRecord, Problem, ProblemKind};
 use crate::queues::display_name;
@@ -35,8 +37,8 @@ use super::now::build_now;
 use super::postgame::build_postgame;
 use super::source::{EventFeed, LiveSource, Source};
 use super::state::{
-    Effect, Input, Machine, PHASE_CHAMP_SELECT, View, is_end_phase, is_in_game_phase,
-    is_ongoing_phase,
+    Effect, Input, Machine, NamesLoaded, NamesTarget, PHASE_CHAMP_SELECT, View, is_end_phase,
+    is_in_game_phase, is_ongoing_phase,
 };
 
 /// Tryby gry klienta dla ARAM: `KIWI` (ARAM: Chaos) i `ARAM`.
@@ -126,6 +128,11 @@ pub const LOBBY_POLL_EVERY: u8 = 2;
 /// i powrót klienta licznik od nowa.
 pub const LOBBY_RETRIES: u8 = 5;
 
+/// Ile razy pytanie o nazwę gracza może się nie udać, zanim program odpuści: w sesji do końca
+/// meczu, w lobby póki ta osoba jest w składzie. Nieudane nazwy są ponawiane przy kolejnych
+/// odczytach sesji/lobby, z przerwą `name_pause` między pytaniami [W-5].
+pub const NAME_RETRIES: u8 = 3;
+
 /// Kanał, którym komendy interfejsu podają automatu wejścia (np. otwarcie „Historia”).
 pub type InputSender = UnboundedSender<Input>;
 
@@ -161,21 +168,57 @@ pub struct Supervisor<S: Source = LiveSource> {
     synthetic_game_id: AtomicI64,
 }
 
-/// Poznane nazwy graczy bieżącego meczu i gracze, których nie udało się pobrać.
+/// Poznane nazwy graczy bieżącego meczu, pytania w locie i nieudane próby (limit
+/// [`NAME_RETRIES`]) [W-5].
 #[derive(Default)]
 struct MatchNames {
     /// Nazwy (klucz: `puuid`).
     by_puuid: HashMap<String, Summoner>,
     /// Mecz, dla którego poznano nazwy.
     game: Option<i64>,
-    /// Gracze, których nazwy nie udało się pobrać.
-    misses: HashSet<String>,
+    /// Ile razy pytanie o nazwę danego gracza się nie udało (limit [`NAME_RETRIES`]).
+    attempts: HashMap<String, u8>,
+    /// Gracze, o których nazwę pytamy teraz w zadaniu w tle.
+    in_flight: HashSet<String>,
+    /// Ostatnia przyjęta sesja — migawka do ponownego zapisu szkieletu, gdy dojdą nazwy.
+    last_session: Option<GameflowSession>,
+}
+
+/// Kolejka pytań o nazwy graczy [W-5]: zadania w tle pytają po kolei, z przerwą `name_pause`
+/// przed każdym pytaniem — wspólną dla sesji i lobby, dzięki czemu pytania nie idą do klienta
+/// jednym ciągiem.
+struct NamePacer {
+    lock: AsyncMutex<()>,
+}
+
+impl NamePacer {
+    fn new() -> Self {
+        Self {
+            lock: AsyncMutex::new(()),
+        }
+    }
+
+    async fn summoner<S: Source>(
+        &self,
+        lcu: &S,
+        pause: Duration,
+        summoner_id: u64,
+    ) -> Option<Summoner> {
+        let _turn = self.lock.lock().await;
+        if !pause.is_zero() {
+            time::sleep(pause).await;
+        }
+        lcu.summoner(summoner_id).await.ok()
+    }
 }
 
 /// Stan odczytów sesji meczu: umówione ponowienie, liczniki i epoki.
 struct SessionReads {
-    /// Odczyt sesji umówiony na najbliższe tyknięcie.
+    /// Odczyt sesji umówiony na termin `pending_at` [W-4].
     pending: bool,
+    /// Termin umówionego odczytu sesji — `last_load + session_reload`, żeby bramka 2 s nie
+    /// czekała na następne tyknięcie; trzymany w stanie, więc przerwanie `select!` go nie gubi.
+    pending_at: Option<Instant>,
     /// Ponowne odczyty sesji z rzędu bez rezultatu (limit [`SESSION_RETRIES`]).
     retries: u8,
     /// Zmienia się przy każdym wejściu fazy: odczyt sesji rozpoczęty przed zmianą jest przestarzały.
@@ -192,6 +235,7 @@ impl SessionReads {
     fn new() -> Self {
         Self {
             pending: false,
+            pending_at: None,
             retries: 0,
             phase_epoch: 0,
             last_load: None,
@@ -200,11 +244,14 @@ impl SessionReads {
         }
     }
 
-    /// Nowa faza: odczyty sesji rozpoczęte przed nią są przestarzałe, licznik startuje od nowa.
+    /// Nowa faza: odczyty sesji rozpoczęte przed nią są przestarzałe, licznik startuje od nowa,
+    /// a odczyt nowej fazy idzie od razu (bez czekania na bramkę `session_reload`) [W-4].
     fn new_phase(&mut self) {
         self.phase_epoch += 1;
         self.retries = 0;
         self.pending = false;
+        self.pending_at = None;
+        self.last_load = None;
         self.slow_ticks = 0;
     }
 }
@@ -232,8 +279,15 @@ struct LobbyReads {
     /// Nieudany odczyt lobby umówił ponowienie: następne tyknięcie czyta lobby jeszcze raz.
     retrying: bool,
     /// Poznane nazwy osób z lobby (klucz: `puuid`). Nieudane zapytanie nie jest zapamiętywane —
-    /// przy następnym odczycie lobby jest próbowane znów.
+    /// przy następnym odczycie lobby jest próbowane znów, z limitem [`NAME_RETRIES`] na osobę.
     names: HashMap<String, (String, String)>,
+    /// Ile razy pytanie o nazwę danej osoby z lobby się nie udało (limit [`NAME_RETRIES`]).
+    attempts: HashMap<String, u8>,
+    /// Osoby, o których nazwę pytamy teraz w zadaniu w tle.
+    in_flight: HashSet<String>,
+    /// Ostatnie lobby z klienta — skład i konfiguracja do przebudowy obrazu po dojściu nazw
+    /// [W-5]. Czyszczone razem z obrazem lobby.
+    last_lobby: Option<Lobby>,
     /// Identyfikator kolejki → opis z klienta, czytany raz na połączenie (to duża odpowiedź;
     /// pusta mapa — nie udało się).
     queue_names: Option<HashMap<i64, String>>,
@@ -255,6 +309,9 @@ impl LobbyReads {
             retries: LOBBY_RETRIES,
             retrying: false,
             names: HashMap::new(),
+            attempts: HashMap::new(),
+            in_flight: HashSet::new(),
+            last_lobby: None,
             queue_names: None,
             session_queue: None,
             session_queue_asked: false,
@@ -292,6 +349,10 @@ struct Live<S> {
     skeletons: HashMap<i64, MatchRecord>,
     session: SessionReads,
     stats_tasks: Vec<StatsTask>,
+    /// Zadania pytań o nazwy graczy (sesja i lobby) [W-5].
+    names_tasks: Vec<NamesTask>,
+    /// Wspólna kolejka pytań o nazwy — przerwa `name_pause` między każdymi dwoma pytaniami.
+    name_pacer: Arc<NamePacer>,
     /// Czy uzupełnianie braków właśnie działa w tle (naraz jedno).
     backfill_running: bool,
     /// Zadanie uzupełniania braków i jego znacznik przerwania: czekanie na konto klienta trwa
@@ -316,9 +377,6 @@ struct Live<S> {
     unreachable: Throttle,
     /// Nieudane sprawdzenie fazy żądaniem — licznik do wpisu w dzienniku jak wyżej.
     phase_check_failed: Throttle,
-    /// Ostatnia faza odczytana żądaniem (nie zdarzeniem): kolejny odczyt trafia do automatu
-    /// tylko przy zmianie.
-    polled_phase: Option<String>,
     /// Kiedy faza była ostatnio sprawdzana żądaniem.
     last_phase_check: Option<Instant>,
     /// Czy gniazdo zdarzeń milczało przy ostatnim tyknięciu (do wpisu w dzienniku o zmianie).
@@ -339,6 +397,13 @@ struct Live<S> {
 
 struct StatsTask {
     game_id: i64,
+    handle: JoinHandle<()>,
+}
+
+/// Zadanie pytań o nazwy z celem: po zmianie meczu przerywamy tylko pytania sesji starego
+/// meczu, a pytania lobby zostawiamy nietknięte [W-5].
+struct NamesTask {
+    target: NamesTarget,
     handle: JoinHandle<()>,
 }
 
@@ -400,6 +465,8 @@ impl<S> Live<S> {
             skeletons: HashMap::new(),
             session: SessionReads::new(),
             stats_tasks: Vec::new(),
+            names_tasks: Vec::new(),
+            name_pacer: Arc::new(NamePacer::new()),
             backfill_running: false,
             backfill_task: None,
             backfill_cancelled: Arc::new(AtomicBool::new(false)),
@@ -410,7 +477,6 @@ impl<S> Live<S> {
             restoring: false,
             unreachable: Throttle::default(),
             phase_check_failed: Throttle::default(),
-            polled_phase: None,
             last_phase_check: None,
             stream_silent: false,
             unusable_since: None,
@@ -561,7 +627,6 @@ impl<S: Source> Supervisor<S> {
                         continue;
                     }
                 };
-            let polling = events.is_none();
             let source = Arc::new(source);
 
             // Pierwsze zapytanie jeszcze przed połączeniem: klient, który nie odpowiada albo
@@ -600,12 +665,15 @@ impl<S: Source> Supervisor<S> {
             live.lcu = Some(source.clone());
             live.account = None;
             live.connected_at = Some(Instant::now());
-            live.polled_phase = phase.as_ref().ok().cloned();
             journal::log(
                 "client",
                 format!(
                     "connected stream={}",
-                    if polling { "polling" } else { "events" }
+                    if events.is_some() {
+                        "events"
+                    } else {
+                        "polling"
+                    }
                 ),
             );
             self.apply(&mut live, Input::Connected).await;
@@ -619,17 +687,88 @@ impl<S: Source> Supervisor<S> {
                 }
             }
 
-            let mut ended = "stream-ended";
+            // Strumień zdarzeń bywa wymieniany: po zakończeniu [W-6] albo po nieudanym pierwszym
+            // otwarciu [W-1] pętla odpytywania działa dalej, a nowy feed otwierało w tle zadanie
+            // z odstępem od `initial` do `max` — handshake nie może blokować pętli.
+            let mut open_backoff = self.timing.reconnect.initial;
+            let mut open_retry_at = (self.websocket && WS_PHASE_EVENTS && events.is_none())
+                .then(|| time::Instant::now() + open_backoff);
+            let mut opening: Option<Opening> = None;
+            let mut open_failed = Throttle::default();
+
+            // Powód zakończenia połączenia, gdy zrywa je coś innego niż zniknięcie procesu.
+            let ended: &'static str;
             loop {
+                let want_events = self.websocket && WS_PHASE_EVENTS && events.is_none();
+                // Termin zegara bezczynności „Koniec gry”: liczony od ostatniej aktywności
+                // (pokazanie ekranu, zapis statystyk, akcja przy notatce), a otwarte pole notatki
+                // wstrzymuje zegar [W-8]. Wyliczany na nowo w każdej iteracji, więc każda zmiana
+                // `postgame_active_since` przesuwa termin.
+                let postgame_deadline =
+                    if live.machine.view() == View::Postgame && !live.postgame_editing {
+                        live.postgame_active_since
+                            .map(|since| since + self.timing.postgame_idle)
+                    } else {
+                        None
+                    };
                 tokio::select! {
                     input = receiver.recv() => {
-                        let Some(input) = input else { return };
+                        let Some(input) = input else {
+                            if let Some(opening) = opening.take() {
+                                opening.task.abort();
+                            }
+                            return;
+                        };
                         self.apply(&mut live, input).await;
+                    }
+                    // Termin kolejnej próby otwarcia strumienia — otwiera je zadanie w tle.
+                    _ = wait_open_deadline(open_retry_at), if want_events && opening.is_none() => {
+                        let (sender, result) = oneshot::channel();
+                        let source = source.clone();
+                        let policy = self.timing.reconnect;
+                        let task = tokio::spawn(async move {
+                            let opened = S::open_events(&source, policy).await;
+                            let _ = sender.send(opened);
+                        });
+                        open_retry_at = None;
+                        opening = Some(Opening { task, result });
+                    }
+                    // Wynik próby otwarcia strumienia w tle.
+                    result = wait_opening(&mut opening), if opening.is_some() => {
+                        if let Some(opening) = opening.take() {
+                            let _ = opening.task.await;
+                        }
+                        match result {
+                            Some(Ok(feed)) => {
+                                journal::log("stream", "connected");
+                                events = Some(feed);
+                                open_failed = Throttle::default();
+                                open_backoff = self.timing.reconnect.initial;
+                                open_retry_at = None;
+                            }
+                            Some(Err(error)) => {
+                                if open_failed.tick() {
+                                    journal::log(
+                                        "stream",
+                                        format!("retry-failed kind={}", error.kind()),
+                                    );
+                                }
+                                open_backoff = open_backoff
+                                    .saturating_mul(2)
+                                    .min(self.timing.reconnect.max);
+                                open_retry_at = Some(time::Instant::now() + open_backoff);
+                            }
+                            None => {}
+                        }
                     }
                     event = next_event(events.as_mut()), if events.is_some() => {
                         match event {
                             Some(LcuEvent::PhaseChanged(phase)) => {
-                                journal::log("phase", format!("{phase} source=event"));
+                                // Dziennik tylko przy prawdziwej zmianie fazy: duplikat zdarzenia
+                                // nie zaśmieca wpisów, ale i tak idzie do automatu [W-3].
+                                if live.machine.phase() != Some(phase.as_str()) {
+                                    journal::log("phase", format!("{phase} source=event"));
+                                }
                                 self.apply(&mut live, Input::Phase(phase)).await;
                             }
                             // Ktoś wszedł do lobby albo z niego wyszedł: lobby czytane od nowa,
@@ -639,16 +778,43 @@ impl<S: Source> Supervisor<S> {
                                     self.load_lobby(&mut live).await;
                                 }
                             }
-                            // Strumień sam pomija zdarzenia innych typów; `None` znaczy, że klient
-                            // zniknął na tyle długo, że poświadczenia trzeba poszukać od nowa.
                             Some(LcuEvent::Other) => {}
-                            None => break,
+                            // Strumień wyczerpał własne ponowienia gniazda: to nie jest koniec
+                            // klienta. Przechodzimy na odpytywanie fazy (co tyknięcie), połączenie,
+                            // lobby i zadania zostają, a nowy feed spróbujemy otworzyć w tle [W-6].
+                            None => {
+                                journal::log("stream", "ended");
+                                events = None;
+                                open_backoff = self.timing.reconnect.initial;
+                                open_retry_at = Some(time::Instant::now() + open_backoff);
+                            }
                         }
+                    }
+                    // Termin umówionego odczytu sesji — bramka `session_reload` z terminem,
+                    // nie dopiero na tyknięciu [W-4]. Termin siedzi w stanie, więc przerwanie
+                    // `select!` go nie gubi.
+                    _ = wait_state_deadline(live.session.pending_at) => {
+                        live.session.pending_at = None;
+                        if live.session.pending {
+                            live.session.pending = false;
+                            live.session.slow_ticks = 0;
+                            // Spóźniony termin z fazy gry, która już się skończyła, nie może
+                            // uzbroić odczytu w Lobby [W-13].
+                            if live.machine.phase().is_some_and(is_in_game_phase) {
+                                live.session.last_load = Some(Instant::now());
+                                self.load_session(&mut live).await;
+                            }
+                        }
+                    }
+                    // Termin zegara bezczynności „Koniec gry” [W-8].
+                    _ = wait_state_deadline(postgame_deadline) => {
+                        self.check_postgame_idle(&mut live).await;
                     }
                     _ = tick.tick() => {
                         // „Koniec gry” nie zostaje ciągle [zgłoszenie 9, pkt 8]: po czasie
                         // bezczynności ustępuje ekranowi „Teraz”; akcja gracza przy polu notatki
-                        // startuje zegar od nowa.
+                        // startuje zegar od nowa. Termin w connected leci też w gałęzi wyżej;
+                        // sprawdzenie na tyknięciu zostaje jako siatka bezpieczeństwa.
                         self.check_postgame_idle(&mut live).await;
                         // Klient zniknął albo zmienił poświadczenia (restart): to połączenie
                         // jest nieaktualne.
@@ -678,6 +844,7 @@ impl<S: Source> Supervisor<S> {
                                 if quiet_socket { "silent" } else { "active" },
                             );
                         }
+                        let polling = events.is_none();
                         let silent = polling || quiet_socket;
                         let checked_lately = live
                             .last_phase_check
@@ -687,10 +854,10 @@ impl<S: Source> Supervisor<S> {
                             match source.phase().await {
                                 Ok(phase) => {
                                     // Odczytana faza trafia do automatu tylko przy zmianie — inaczej
-                                    // przez cały mecz sesja byłaby czytana co tyknięcie.
-                                    let changed = live.polled_phase.as_deref() != Some(phase.as_str());
-                                    live.polled_phase = Some(phase.clone());
-                                    if changed && live.machine.phase() != Some(phase.as_str()) {
+                                    // przez cały mecz sesja byłaby czytana co tyknięcie. Porównanie
+                                    // z automatem (nie z poprzednim odczytem): faza podana zdarzeniem
+                                    // też liczy się jako bieżąca [W-7].
+                                    if live.machine.phase() != Some(phase.as_str()) {
                                         journal::log("phase", format!("{phase} source=poll"));
                                         let before = live.machine.phase().map(str::to_string);
                                         self.apply(&mut live, Input::Phase(phase)).await;
@@ -748,12 +915,7 @@ impl<S: Source> Supervisor<S> {
                         let end_phase = live.machine.phase().is_some_and(is_end_phase);
                         let read_in_this_phase =
                             end_phase && live.session.session_epoch == Some(live.session.phase_epoch);
-                        if live.session.pending {
-                            live.session.pending = false;
-                            live.session.slow_ticks = 0;
-                            live.session.last_load = Some(Instant::now());
-                            self.load_session(&mut live).await;
-                        } else if !read_in_this_phase
+                        if !read_in_this_phase
                             && live
                                 .machine
                                 .phase()
@@ -776,6 +938,10 @@ impl<S: Source> Supervisor<S> {
                 }
             }
 
+            // Próba otwarcia nowego strumienia nie przeżywa tego połączenia.
+            if let Some(opening) = opening.take() {
+                opening.task.abort();
+            }
             if live.connected {
                 live.connected = false;
                 // Zniknięcie procesu klienta to własny powód wpisu (ścieżka strumienia i żądania
@@ -860,6 +1026,12 @@ impl<S: Source> Supervisor<S> {
         if Self::is_stale_after_reset(live, &input) {
             return;
         }
+        // Wyniki pytań o nazwy z zadania w tle [W-5]: scalanie z pamięcią i odświeżenie ekranu
+        // bez wołania automatu i bez czekania na klienta.
+        if let Input::NamesLoaded(outcome) = &input {
+            self.on_names_loaded(live, outcome.as_ref());
+            return;
+        }
         // Zgłoszenie z zadania w tle: błąd działania trafia tylko do stanu, nie do automatu.
         if let Input::Problem(text) = &input {
             self.set_problem(live, Some(Problem::failure(text.clone())));
@@ -885,6 +1057,10 @@ impl<S: Source> Supervisor<S> {
         }
         Self::note_postgame_saved(live, &input);
         self.before_machine(live, &input).await;
+        let phase_changed = matches!(
+            &input,
+            Input::Phase(phase) if live.machine.phase() != Some(phase.as_str())
+        );
         let lobby_phase = match &input {
             Input::Phase(phase) if is_lobby_phase(phase) => Some(true),
             Input::Phase(_) => Some(false),
@@ -904,8 +1080,10 @@ impl<S: Source> Supervisor<S> {
         }
         if let Some(in_lobby) = lobby_phase {
             // Faza przedgry meczu (`ChampSelect`, `GameStart`) nie czyści danych lobby.
+            // Powtórzone zdarzenie tej samej fazy nie czyta lobby od nowa [W-3]: zmiany lobby
+            // niesie własne zdarzenie `LobbyChanged`, a siatką jest odczyt co `phase_check`.
             if in_lobby {
-                if !leaving_postgame_to_lobby {
+                if phase_changed && !leaving_postgame_to_lobby {
                     self.load_lobby(live).await;
                 }
             } else if !live.machine.phase().is_some_and(lobby_stays) {
@@ -969,7 +1147,7 @@ impl<S: Source> Supervisor<S> {
         match input {
             Input::ClientGone => self.on_client_gone(live).await,
             Input::SetupReset => self.reset_all_data(live).await,
-            Input::Phase(_) => {
+            Input::Phase(phase) => {
                 if live.account_pending {
                     // Klient loguje się później, niż czekało uzupełnianie braków: zmiana fazy to
                     // znak, że konto już jest.
@@ -978,9 +1156,13 @@ impl<S: Source> Supervisor<S> {
                 // Nowa faza: odczyty sesji rozpoczęte przed nią są przestarzałe, a licznik prób
                 // startuje od nowa — także seria ponowień odczytu lobby. Umówiony odczyt sesji
                 // z poprzedniej fazy przepada: inaczej w Lobby odpalałby się jeszcze raz
-                // (i ponawiał) [CI: session_reads_stop_in_the_lobby].
-                live.session.new_phase();
-                Self::reset_lobby_retries(live);
+                // (i ponawiał) [CI: session_reads_stop_in_the_lobby]. Powtórzone zdarzenie tej
+                // samej fazy (także `Update` sesji z tą samą fazą) nie może kasować zaplanowanego
+                // odczytu ani liczników [W-3]: liczy się wyłącznie prawdziwa zmiana fazy.
+                if live.machine.phase() != Some(phase.as_str()) {
+                    live.session.new_phase();
+                    Self::reset_lobby_retries(live);
+                }
             }
             Input::AccountMissing => live.account_pending = true,
             Input::BackfillDone => live.backfill_running = false,
@@ -999,6 +1181,7 @@ impl<S: Source> Supervisor<S> {
     async fn on_client_gone(&self, live: &mut Live<S>) {
         self.stop_background_tasks(live).await;
         live.session.pending = false;
+        live.session.pending_at = None;
         live.session.slow_ticks = 0;
     }
 
@@ -1016,6 +1199,15 @@ impl<S: Source> Supervisor<S> {
             task.handle.abort();
             let _ = task.handle.await;
         }
+        // Pytania o nazwy z tego połączenia też są przerywane, a ślad pytań w locie znika —
+        // po powrocie klienta (albo resecie) brakujące nazwy znów można pobrać [W-5].
+        let names_tasks = std::mem::take(&mut live.names_tasks);
+        for task in names_tasks {
+            task.handle.abort();
+            let _ = task.handle.await;
+        }
+        live.names.in_flight.clear();
+        live.lobby.in_flight.clear();
     }
 
     /// Zeruje pamięć związaną z meczami, sesją i lobby (bez emisji zdarzeń i bez dotykania
@@ -1023,12 +1215,16 @@ impl<S: Source> Supervisor<S> {
     fn reset_cached_state(&self, live: &mut Live<S>) {
         live.skeletons.clear();
         live.session.pending = false;
+        live.session.pending_at = None;
         live.session.retries = 0;
         live.session.slow_ticks = 0;
         live.session.last_load = None;
         live.lobby.ticks = 0;
         live.lobby.view = None;
         live.lobby.names.clear();
+        live.lobby.attempts.clear();
+        live.lobby.in_flight.clear();
+        live.lobby.last_lobby = None;
         live.lobby.queue_names = None;
         live.lobby.session_queue = None;
         live.lobby.session_queue_asked = false;
@@ -1038,8 +1234,10 @@ impl<S: Source> Supervisor<S> {
         live.lobby.last_load = None;
         Self::reset_lobby_retries(live);
         live.names.by_puuid.clear();
-        live.names.misses.clear();
+        live.names.attempts.clear();
+        live.names.in_flight.clear();
         live.names.game = None;
+        live.names.last_session = None;
     }
 
     /// „Usuń wszystkie dane” [recenzja pełna]: zadania w tle nie mogą dopisać wierszy
@@ -1068,6 +1266,7 @@ impl<S: Source> Supervisor<S> {
     async fn begin_restore(&self, live: &mut Live<S>) {
         self.stop_background_tasks(live).await;
         live.session.pending = false;
+        live.session.pending_at = None;
         live.session.slow_ticks = 0;
         live.lobby.pending = false;
         live.restoring = true;
@@ -1103,6 +1302,9 @@ impl<S: Source> Supervisor<S> {
     /// Po zniknięciu klienta lobby, kolejki i nazwy z tego połączenia znikają.
     fn forget_client_connection(&self, live: &mut Live<S>) {
         live.lobby.names.clear();
+        live.lobby.attempts.clear();
+        live.lobby.in_flight.clear();
+        live.lobby.last_lobby = None;
         live.lobby.queue_names = None;
         live.lobby.session_queue = None;
         live.lobby.session_queue_asked = false;
@@ -1111,6 +1313,9 @@ impl<S: Source> Supervisor<S> {
         live.lobby.last_load = None;
         live.lobby.pending = false;
         Self::reset_lobby_retries(live);
+        // Po powrocie klienta nieudane pytania o nazwy sesji znów mają szansę [W-5].
+        live.names.attempts.clear();
+        live.names.in_flight.clear();
         self.clear_lobby(live);
     }
 
@@ -1175,6 +1380,24 @@ impl<S: Source> Supervisor<S> {
                 }
             }
             Effect::ForgetGame(game_id) => {
+                // Unik zamyka mecz: pytania o nazwy tej sesji i stan nazw tego meczu znikają,
+                // żeby spóźnione `NamesLoaded` nie wskrzesiło szkieletu w bazie [W-5].
+                live.names_tasks.retain(|task| match task.target {
+                    NamesTarget::Session { game_id: id } if id == game_id => {
+                        task.handle.abort();
+                        false
+                    }
+                    _ => true,
+                });
+                if live.names.game == Some(game_id) {
+                    live.names.by_puuid.clear();
+                    live.names.attempts.clear();
+                    live.names.in_flight.clear();
+                    live.names.last_session = None;
+                    live.names.game = None;
+                }
+                // Szkielet czekający na efekt `SaveSkeleton` też nie może zostać zapisany.
+                live.skeletons.remove(&game_id);
                 journal::log("game", "forgotten reason=dodge");
                 let forgotten = self
                     .db
@@ -1207,15 +1430,28 @@ impl<S: Source> Supervisor<S> {
                 }
             }
             Effect::LoadSession => {
+                let now = Instant::now();
                 let due = live
                     .session
                     .last_load
-                    .is_none_or(|at| at.elapsed() >= self.timing.session_reload);
+                    .is_none_or(|at| now.duration_since(at) >= self.timing.session_reload);
                 if due {
-                    live.session.last_load = Some(Instant::now());
+                    live.session.pending = false;
+                    live.session.pending_at = None;
+                    live.session.last_load = Some(now);
                     self.load_session(live).await;
                 } else {
+                    // Odczyt umówiony na najwcześniejszy termin `last_load + session_reload`:
+                    // termin liczy `select!`, nie następne tyknięcie [W-4].
                     live.session.pending = true;
+                    let deadline = live
+                        .session
+                        .last_load
+                        .map_or(now, |at| at + self.timing.session_reload);
+                    live.session.pending_at = Some(match live.session.pending_at {
+                        Some(existing) => existing.min(deadline),
+                        None => deadline,
+                    });
                 }
             }
             Effect::StartStats(game_id) => self.start_stats(live, game_id),
@@ -1302,12 +1538,34 @@ impl<S: Source> Supervisor<S> {
         }));
     }
 
-    /// Umawia kolejną próbę odczytu sesji przy następnym tyknięciu — najwyżej
+    /// Umawia kolejną próbę odczytu sesji na termin `last_load + session_reload` — najwyżej
     /// [`SESSION_RETRIES`] razy z rzędu, żeby pytania do klienta nigdy nie szły bez końca.
     /// Udany odczyt (nawet jeśli program nic z niego nie dostał) zamyka w fazie po meczu wolne
     /// odczyty: obowiązuje jeden odczyt na zmianę fazy.
-    fn retry_later(live: &mut Live<S>, epoch: u64, read_ok: bool) {
-        live.session.pending = live.session.retries < SESSION_RETRIES;
+    fn retry_later(&self, live: &mut Live<S>, epoch: u64, read_ok: bool) {
+        // Spóźniony odczyt z poprzedniej fazy nie może uzbroić ponowienia w nowej fazie [W-13].
+        if epoch != live.session.phase_epoch {
+            return;
+        }
+        let retry = live.session.retries < SESSION_RETRIES;
+        live.session.pending = retry;
+        if retry {
+            // Odczyt, który trwał dłużej niż przerwa, nie może od razu ponowić się z terminem
+            // w przeszłości: pełna przerwa od teraz zostawia tyknięciu szansę na sprawdzenie
+            // klienta (bez tego ponowienia potrafiły zagłodzić wykrycie zniknięcia klienta).
+            let now = Instant::now();
+            let deadline = live
+                .session
+                .last_load
+                .map_or(now, |at| at + self.timing.session_reload)
+                .max(now + self.timing.session_reload);
+            live.session.pending_at = Some(match live.session.pending_at {
+                Some(existing) => existing.min(deadline),
+                None => deadline,
+            });
+        } else {
+            live.session.pending_at = None;
+        }
         live.session.retries = live.session.retries.saturating_add(1);
         if read_ok {
             live.session.session_epoch = Some(epoch);
@@ -1504,7 +1762,7 @@ impl<S: Source> Supervisor<S> {
             PickOutcome::NotPicking => None,
             PickOutcome::Picked(pick) => Some(pick),
         };
-        let Some(session) = Self::session_from_reads(live, pick, read, epoch, read_ok) else {
+        let Some(session) = self.session_from_reads(live, pick, read, epoch, read_ok) else {
             return;
         };
         if live.session.phase_epoch != epoch {
@@ -1531,7 +1789,7 @@ impl<S: Source> Supervisor<S> {
         let finished = self.has_finished(game_id);
         if let Some(reason) = Self::session_blocker(live, &session, after_end, finished) {
             journal::log("session", format!("retry reason={reason}"));
-            Self::retry_later(live, epoch, read_ok);
+            self.retry_later(live, epoch, read_ok);
             return;
         }
         Self::remember_session_queue(live, &session);
@@ -1542,7 +1800,7 @@ impl<S: Source> Supervisor<S> {
             // Chwilowa porażka odczytu konta: spróbuj ponownie, bo bez niej nie ma ani szkieletu,
             // ani ekranu „Koniec gry”.
             journal::log("session", "retry reason=account");
-            Self::retry_later(live, epoch, read_ok);
+            self.retry_later(live, epoch, read_ok);
             return;
         };
         // Mecz adoptowany po swoim końcu [zgłoszenie 9, pkt 13] musi być meczem użytkownika: sesja
@@ -1550,24 +1808,27 @@ impl<S: Source> Supervisor<S> {
         // konto. Niczego nie adoptuje i nie jest pytana ponownie w tej fazie. O własnej sesji
         // program nie może zdecydować bez składu albo gdy ktoś na liście nie ma identyfikatora —
         // wtedy czeka i pyta dalej.
-        if after_end && !Self::accept_ended_session(live, &session, &account.puuid, epoch, read_ok)
-        {
+        if after_end && !self.accept_ended_session(live, &session, &account.puuid, epoch, read_ok) {
             return;
         }
-        self.look_up_session_names(live, lcu.as_ref(), &session, &account.puuid)
-            .await;
-        // Pytania o nazwy trwają do ok. 1,2 s: faza mogła się w tym czasie zmienić — wtedy
-        // odczyt jest przestarzały i nie może trafić do automatu ani zostawić szkieletu w pamięci
+        // Konto było dociągane żądaniem: faza mogła się w tym czasie zmienić — wtedy odczyt
+        // jest przestarzały i nie może trafić do automatu ani zostawić szkieletu w pamięci
         // [recenzja pełna].
         if live.session.phase_epoch != epoch {
             return;
         }
+        // Migawka ostatniej przyjętej sesji: po dojściu nazw szkielet i ekran są z niej budowane
+        // od nowa [W-5].
+        live.names.last_session = Some(session.clone());
         self.save_session_skeleton(live, &session, &account, game_id);
         // Licznik szybkich prób startuje od nowa dopiero przy odczycie, z którym program może coś
         // zrobić. Odczyt, który z niczym nie wraca (brak konta, pusty albo nierozstrzygnięty
         // skład), liczy się jak nieudany — inaczej pytania szłyby co tyknięcie do końca fazy.
         live.session.retries = 0;
         live.session.session_epoch = Some(epoch);
+        // Nazw nie czekamy: szkielet jest już zapisany, ekran rusza od razu, a brakujące nazwy
+        // dociąga zadanie w tle i odświeża widok [W-5].
+        self.enqueue_session_names(live, &session, &account.puuid, game_id);
         let _ = self.input.send(Input::Session(Box::new(session)));
     }
 
@@ -1602,7 +1863,7 @@ impl<S: Source> Supervisor<S> {
         }
         if self.ensure_account(live, lcu).await.is_none() {
             journal::log("session", "retry reason=account");
-            Self::retry_later(live, epoch, read_ok);
+            self.retry_later(live, epoch, read_ok);
             return PickOutcome::Retry;
         }
         PickOutcome::Picked(self.champ_select_session(live, lcu).await)
@@ -1611,6 +1872,7 @@ impl<S: Source> Supervisor<S> {
     /// Zamienia wynik odczytu i ewentualny skład z wyboru postaci na sesję do przyjęcia;
     /// `None`, gdy odczyt jest ponawiany (dziennik podaje powód).
     fn session_from_reads(
+        &self,
         live: &mut Live<S>,
         pick: Option<ChampPick>,
         read: AppResult<GameflowSession>,
@@ -1631,7 +1893,7 @@ impl<S: Source> Supervisor<S> {
         }
         let retry = |live: &mut Live<S>, why: String| {
             journal::log("session", format!("retry {why}"));
-            Self::retry_later(live, epoch, read_ok);
+            self.retry_later(live, epoch, read_ok);
         };
         match pick {
             Some(ChampPick::Aram(session)) => Some(session),
@@ -1720,8 +1982,21 @@ impl<S: Source> Supervisor<S> {
                     after_end && is_end_phase(&session.phase)
                 ),
             );
+            // Pytania o nazwy starego meczu nie mają już czego uzupełniać — przerywamy je, żeby
+            // nie zajmowały kolejki pytań nowego meczu [W-5]. Pytania o nazwy lobby zostają:
+            // ich wyniki nadal są przydatne, a `on_lobby_names_loaded` filtruje po obecnych
+            // członkach `last_lobby`.
+            live.names_tasks.retain(|task| match task.target {
+                NamesTarget::Session { .. } => {
+                    task.handle.abort();
+                    false
+                }
+                NamesTarget::Lobby => true,
+            });
             live.names.by_puuid.clear();
-            live.names.misses.clear();
+            live.names.attempts.clear();
+            live.names.in_flight.clear();
+            live.names.last_session = None;
             live.names.game = Some(game_id);
         }
     }
@@ -1729,6 +2004,7 @@ impl<S: Source> Supervisor<S> {
     /// Sprawdza, czy mecz adoptowany po końcu (bez bieżącego meczu) jest meczem użytkownika.
     /// `false` znaczy, że ten odczyt jest końcem albo ponowieniem — odczyt nic nie robi.
     fn accept_ended_session(
+        &self,
         live: &mut Live<S>,
         session: &GameflowSession,
         account_puuid: &str,
@@ -1743,13 +2019,13 @@ impl<S: Source> Supervisor<S> {
         let unidentified = session_players(session).any(|member| member.puuid.is_empty());
         if listed == 0 {
             journal::log("session", "retry reason=empty-roster");
-            Self::retry_later(live, epoch, read_ok);
+            self.retry_later(live, epoch, read_ok);
             return false;
         }
         if !session_lists(session, account_puuid) {
             if unidentified {
                 journal::log("session", "retry reason=roster-undecided");
-                Self::retry_later(live, epoch, read_ok);
+                self.retry_later(live, epoch, read_ok);
             } else {
                 journal::log("session", "skip reason=ended-game-not-ours");
                 live.session.session_epoch = Some(epoch);
@@ -1759,52 +2035,194 @@ impl<S: Source> Supervisor<S> {
         true
     }
 
-    /// Dociąga nazwy graczy sesji (oprócz konta), znane już pomijając.
-    async fn look_up_session_names(
+    /// Gracze sesji (oprócz konta), których nazw jeszcze nie znamy, nie pytamy o nie w tej chwili
+    /// i nie wyczerpali limitu prób — do zadania w tle [W-5]. Pusty wynik nic nie robi.
+    fn enqueue_session_names(
         &self,
         live: &mut Live<S>,
-        lcu: &S,
         session: &GameflowSession,
         account_puuid: &str,
+        game_id: i64,
     ) {
         let requests: Vec<(String, u64)> = session_players(session)
             .filter(|member| !member.puuid.is_empty() && member.puuid != account_puuid)
+            .filter(|member| !live.names.by_puuid.contains_key(&member.puuid))
+            .filter(|member| !live.names.in_flight.contains(&member.puuid))
             .filter(|member| {
-                !live.names.by_puuid.contains_key(&member.puuid)
-                    && !live.names.misses.contains(&member.puuid)
+                live.names.attempts.get(&member.puuid).copied().unwrap_or(0) < NAME_RETRIES
             })
             .map(|member| (member.puuid.clone(), member.summoner_id))
             .collect();
-        for (puuid, looked) in self.look_up_names(lcu, &requests).await {
-            match looked {
-                Some(summoner) => {
-                    live.names.by_puuid.insert(puuid, summoner);
-                }
-                None => {
-                    live.names.misses.insert(puuid);
+        self.spawn_name_lookup(live, NamesTarget::Session { game_id }, requests);
+    }
+
+    /// Uruchamia pytania o nazwy `requests` w tle [W-5]: po kolei, przez wspólną kolejkę z przerwą
+    /// `name_pause`; wyniki wracają wejściem [`Input::NamesLoaded`]. Pytani gracze są oznaczeni
+    /// jako w locie, żeby kolejny odczyt sesji/lobby nie wysłał drugiego pytania o tę samą osobę.
+    fn spawn_name_lookup(
+        &self,
+        live: &mut Live<S>,
+        target: NamesTarget,
+        requests: Vec<(String, u64)>,
+    ) {
+        if requests.is_empty() || live.restoring {
+            return;
+        }
+        let Some(lcu) = live
+            .lcu
+            .as_ref()
+            .and_then(|source| source.for_background().ok())
+        else {
+            return;
+        };
+        live.names_tasks.retain(|task| !task.handle.is_finished());
+        match &target {
+            NamesTarget::Session { .. } => {
+                for (puuid, _) in &requests {
+                    live.names.in_flight.insert(puuid.clone());
                 }
             }
+            NamesTarget::Lobby => {
+                for (puuid, _) in &requests {
+                    live.lobby.in_flight.insert(puuid.clone());
+                }
+            }
+        }
+        let pacer = Arc::clone(&live.name_pacer);
+        let pause = self.timing.name_pause;
+        let input = self.input.clone();
+        let handle = tokio::spawn(async move {
+            let mut results = Vec::with_capacity(requests.len());
+            for (puuid, summoner_id) in requests {
+                let looked = pacer.summoner(&lcu, pause, summoner_id).await;
+                results.push((puuid, looked));
+            }
+            let _ = input.send(Input::NamesLoaded(Box::new(NamesLoaded {
+                target,
+                results,
+            })));
+        });
+        live.names_tasks.push(NamesTask { target, handle });
+    }
+
+    /// Wyniki pytań o nazwy z zadania w tle [W-5]: scalenie z pamięcią i odświeżenie ekranu.
+    /// Spóźnione wyniki (po resecie, zmianie meczu, restore) są ignorowane.
+    fn on_names_loaded(&self, live: &mut Live<S>, outcome: &NamesLoaded) {
+        match outcome.target {
+            NamesTarget::Session { game_id } => {
+                self.on_session_names_loaded(live, game_id, &outcome.results);
+            }
+            NamesTarget::Lobby => self.on_lobby_names_loaded(live, &outcome.results),
         }
     }
 
-    /// Pyta o nazwy przywoływaczy po kolei z przerwą między pytaniami: dla każdej pary
-    /// `(puuid, summoner_id)` zwraca wynik (albo `None`, gdy pytanie się nie udało).
-    async fn look_up_names(
+    /// Nazwy graczy sesji: sukces trafia do pamięci, porażka podnosi licznik prób (limit
+    /// [`NAME_RETRIES`]); oba zdejmują gracza z pytań w locie. Jeśli to bieżący mecz, szkielet
+    /// jest zapisywany od nowa z nowymi nazwami i ekran się odświeża.
+    fn on_session_names_loaded(
         &self,
-        lcu: &S,
-        requests: &[(String, u64)],
-    ) -> Vec<(String, Option<Summoner>)> {
-        let mut looked = Vec::with_capacity(requests.len());
-        let mut asked = false;
-        for (puuid, summoner_id) in requests {
-            // Pytania o nazwy nie idą do klienta jednym ciągiem — między kolejnymi jest przerwa.
-            if asked {
-                time::sleep(self.timing.name_pause).await;
-            }
-            asked = true;
-            looked.push((puuid.clone(), lcu.summoner(*summoner_id).await.ok()));
+        live: &mut Live<S>,
+        game_id: i64,
+        results: &[(String, Option<Summoner>)],
+    ) {
+        // Spóźnione wyniki po resecie/restore/zmianie meczu niczego nie zmieniają [W-5].
+        if live.restoring || live.names.game != Some(game_id) {
+            return;
         }
-        looked
+        for (puuid, looked) in results {
+            live.names.in_flight.remove(puuid);
+            match looked {
+                Some(summoner) => {
+                    live.names.by_puuid.insert(puuid.clone(), summoner.clone());
+                    live.names.attempts.remove(puuid);
+                }
+                None => {
+                    let attempts = live.names.attempts.entry(puuid.clone()).or_insert(0);
+                    *attempts = attempts.saturating_add(1);
+                }
+            }
+        }
+        let (Some(session), Some(account)) =
+            (live.names.last_session.as_ref(), live.account.as_ref())
+        else {
+            return;
+        };
+        let Some(record) = skeleton_from_session(session, account, &live.names.by_puuid) else {
+            return;
+        };
+        if live.machine.current_game() == Some(game_id) {
+            // Bieżący mecz na ekranie: zapis i odświeżenie „Teraz”/„Koniec gry”.
+            let saved = save_skeleton(&self.db, &record).map(|_| ());
+            self.note_write(live, saved);
+            let _ = self.input.send(Input::SkeletonSaved(game_id));
+        } else if let Some(pending) = live.skeletons.get_mut(&game_id) {
+            // Szkielet czeka na efekt `SaveSkeleton` — podmieniamy go, żeby zapisał się już z nazwami.
+            *pending = record;
+        } else if game_id > 0 {
+            // Mecz bez efektu zapisu (np. po powrocie do bieżącego meczu w trakcie): zapis od razu.
+            let saved = save_skeleton(&self.db, &record).map(|_| ());
+            self.note_write(live, saved);
+        }
+    }
+
+    /// Nazwy osób lobby: scalenie z pamięcią, przebudowa obrazu z zapamiętanego lobby i emisja,
+    /// gdy obraz się zmienił. Bez żadnych nowych pytań do klienta i bez resetu serii ponowień
+    /// odczytu lobby (to nie jest odczyt lobby) [W-5].
+    fn on_lobby_names_loaded(&self, live: &mut Live<S>, results: &[(String, Option<Summoner>)]) {
+        for (puuid, _) in results {
+            live.lobby.in_flight.remove(puuid);
+        }
+        if live.restoring {
+            return;
+        }
+        let (Some(lobby), Some(account)) = (live.lobby.last_lobby.clone(), live.account.clone())
+        else {
+            return;
+        };
+        let present: HashSet<&str> = lobby
+            .members
+            .iter()
+            .filter(|member| !member.puuid.is_empty() && !member.is_bot && !member.is_spectator)
+            .map(|member| member.puuid.as_str())
+            .collect();
+        for (puuid, looked) in results {
+            if !present.contains(puuid.as_str()) {
+                continue;
+            }
+            match looked {
+                Some(summoner) => {
+                    live.lobby.names.insert(
+                        puuid.clone(),
+                        (summoner.game_name.clone(), summoner.tag_line.clone()),
+                    );
+                    live.lobby.attempts.remove(puuid);
+                }
+                None => {
+                    let attempts = live.lobby.attempts.entry(puuid.clone()).or_insert(0);
+                    *attempts = attempts.saturating_add(1);
+                }
+            }
+        }
+        let (Some(persons), _) = Self::lobby_persons(live, &lobby, &account) else {
+            return;
+        };
+        let Some(view) = live.lobby.view.as_ref() else {
+            return;
+        };
+        let (queue_name, capacity) = (view.queue_name.clone(), view.capacity);
+        match build_lobby(&self.db, &account.puuid, &queue_name, capacity, &persons) {
+            Ok(view) => {
+                // Niezmieniony obraz nie jest wysyłany powtórnie.
+                if live.lobby.view.as_ref() != Some(&view) {
+                    journal::log("lobby", format!("shown members={}", view.members.len()));
+                    self.emitter.emit("lobby", &json(&view));
+                }
+                live.lobby.view = Some(view);
+            }
+            Err(error) => {
+                journal::log("lobby", format!("failed kind={}", error.kind()));
+            }
+        }
     }
 
     /// Zapisuje szkielet odczytu: znany mecz od razu do bazy, nowy czeka na efekt automatu;
@@ -1903,16 +2321,17 @@ impl<S: Source> Supervisor<S> {
             self.retry_lobby(live, "reason=account");
             return;
         };
-        let Some(persons) = self
-            .lobby_persons(live, lcu.as_ref(), &lobby, &account)
-            .await
-        else {
+        let (persons, missing) = Self::lobby_persons(live, &lobby, &account);
+        let Some(persons) = persons else {
             // Lobby bez graczy (użytkownik zawsze jest graczem swojego lobby) to brak lobby.
             journal::log("lobby", "none");
             Self::reset_lobby_retries(live);
             self.clear_lobby(live);
             return;
         };
+        // Surowe lobby zostaje w pamięci: po dojściu nazw obraz jest z niego budowany od nowa
+        // [W-5].
+        live.lobby.last_lobby = Some(lobby.clone());
         // Kolejka i tryb zapamiętane na wybór postaci ARAM: sesja wyboru ich nie niesie
         // [zgłoszenie 19, 20]. Dopiero po sprawdzeniu, że lobby ma graczy — pusta odpowiedź
         // klienta nie może skasować znanego trybu [zgłoszenie 21, recenzja]. Pojedyncze puste
@@ -1957,17 +2376,19 @@ impl<S: Source> Supervisor<S> {
                 journal::log("lobby", format!("failed kind={}", error.kind()));
             }
         }
+        // Brakujących nazw nie czekamy — obraz lobby już poszedł, a nazwy dociąga zadanie w tle
+        // [W-5].
+        self.spawn_name_lookup(live, NamesTarget::Lobby, missing);
     }
 
-    /// Osoby z lobby z nazwami: użytkownik z konta, pozostali z pamięci nazw albo pytania
-    /// o przywoływacza (z przerwą między pytaniami). `None`, gdy lobby nie ma graczy.
-    async fn lobby_persons(
-        &self,
+    /// Osoby z lobby z już znanymi nazwami (użytkownik z konta, pozostali z pamięci nazw) oraz
+    /// brakujące pary `(puuid, summoner_id)` do zadania w tle [W-5]: bez nazwy, nie w locie
+    /// i z liczbą nieudanych prób poniżej [`NAME_RETRIES`]. `None`, gdy lobby nie ma graczy.
+    fn lobby_persons(
         live: &mut Live<S>,
-        lcu: &S,
         lobby: &Lobby,
         account: &CurrentSummoner,
-    ) -> Option<Vec<LobbyPerson>> {
+    ) -> (Option<Vec<LobbyPerson>>, Vec<(String, u64)>) {
         // Boty (puste `puuid`) i widzowie nie są graczami lobby.
         let members: Vec<&LobbyMember> = lobby
             .members
@@ -1977,25 +2398,32 @@ impl<S: Source> Supervisor<S> {
         let is_me = |member: &LobbyMember| {
             member.puuid == account.puuid || member.puuid == lobby.local_member.puuid
         };
-        let puuids: Vec<String> = members.iter().map(|member| member.puuid.clone()).collect();
-        let requests: Vec<(String, u64)> = members
+        let puuids: Vec<&str> = members.iter().map(|member| member.puuid.as_str()).collect();
+        // Osób, których już nie ma w lobby, nazwy i próby nie są potrzebne.
+        live.lobby
+            .names
+            .retain(|puuid, _| puuids.contains(&puuid.as_str()));
+        live.lobby
+            .attempts
+            .retain(|puuid, _| puuids.contains(&puuid.as_str()));
+        let missing: Vec<(String, u64)> = members
             .iter()
             .copied()
             .filter(|member| !is_me(member))
             .filter(|member| !live.lobby.names.contains_key(member.puuid.as_str()))
+            .filter(|member| !live.lobby.in_flight.contains(member.puuid.as_str()))
+            .filter(|member| {
+                live.lobby
+                    .attempts
+                    .get(member.puuid.as_str())
+                    .copied()
+                    .unwrap_or(0)
+                    < NAME_RETRIES
+            })
             .map(|member| (member.puuid.clone(), member.summoner_id))
             .collect();
-        for (puuid, looked) in self.look_up_names(lcu, &requests).await {
-            if let Some(summoner) = looked {
-                live.lobby
-                    .names
-                    .insert(puuid, (summoner.game_name, summoner.tag_line));
-            }
-        }
-        // Osób, których już nie ma w lobby, nazwy nie są potrzebne.
-        live.lobby.names.retain(|puuid, _| puuids.contains(puuid));
         if members.is_empty() {
-            return None;
+            return (None, missing);
         }
         let persons = members
             .iter()
@@ -2020,7 +2448,7 @@ impl<S: Source> Supervisor<S> {
                 }
             })
             .collect();
-        Some(persons)
+        (Some(persons), missing)
     }
 
     /// Nazwa kolejki lobby: z listy kolejek klienta (czytanej raz na połączenie), inaczej z opisu
@@ -2064,6 +2492,9 @@ impl<S: Source> Supervisor<S> {
 
     /// Lobby zniknęło: interfejs dostaje pusty obraz, a stary nie zostaje w pamięci.
     fn clear_lobby(&self, live: &mut Live<S>) {
+        // Spóźnione wyniki pytań o nazwy z tego lobby nie mogą odbudować starego obrazu [W-5].
+        live.lobby.last_lobby = None;
+        live.lobby.in_flight.clear();
         if live.lobby.view.take().is_some() {
             self.emitter.emit("lobby", "null");
         }
@@ -2323,6 +2754,43 @@ async fn next_event(feed: Option<&mut Box<dyn EventFeed>>) -> Option<LcuEvent> {
     match feed {
         Some(feed) => feed.next_event().await,
         None => None,
+    }
+}
+
+/// Próba otwarcia nowego strumienia zdarzeń w tle: zadanie i kanał jego wyniku.
+struct Opening {
+    task: JoinHandle<()>,
+    result: oneshot::Receiver<AppResult<Box<dyn EventFeed>>>,
+}
+
+/// Czeka do terminu ponowienia otwarcia strumienia; bez terminu gałąź `select!` jest nieaktywna.
+async fn wait_open_deadline(at: Option<time::Instant>) {
+    match at {
+        Some(at) => time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Czeka do terminu trzymanego w stanie (odczyt sesji, zegar „Końca gry”); bez terminu gałąź
+/// `select!` jest nieaktywna, a sam termin zostaje w stanie — przerwanie go nie gubi [W-4, W-8].
+async fn wait_state_deadline(at: Option<Instant>) {
+    match at {
+        Some(at) => time::sleep_until(time::Instant::from_std(at)).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Czeka na wynik próby otwarcia strumienia w tle; bez próby gałąź `select!` jest nieaktywna.
+async fn wait_opening(opening: &mut Option<Opening>) -> Option<AppResult<Box<dyn EventFeed>>> {
+    match opening.as_mut() {
+        // `Pin::new` zamiast `.await` na odbiorniku: odbiornika nie wolno przenosić, bo
+        // przerwanie gałęzi przez `select!` musi zostawić go w strukturze.
+        Some(opening) => Some(match std::pin::Pin::new(&mut opening.result).await {
+            Ok(result) => result,
+            // Zadanie zniknęło, zanim podało wynik (np. panika): traktujemy jak nieudaną próbę.
+            Err(_) => Err(AppError::Message("stream open task stopped".into())),
+        }),
+        None => std::future::pending().await,
     }
 }
 

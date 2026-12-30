@@ -4,6 +4,8 @@
 //! łączy się wyłącznie z `127.0.0.1`, więc nic to nie otwiera.
 
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -13,7 +15,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
 use tokio::net::TcpStream;
-use tokio::time::{sleep, timeout};
+use tokio::time::{sleep_until, timeout};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::error::Error as WsError;
@@ -80,6 +82,10 @@ pub fn parse_event(text: &str) -> LcuEvent {
     if envelope["uri"].as_str() == Some(LOBBY_URI) {
         return LcuEvent::LobbyChanged;
     }
+    // Usunięcie sesji albo fazy nie jest zmianą fazy (nową fazę niesie `Update`) [W-3].
+    if envelope["eventType"].as_str() == Some("Delete") {
+        return LcuEvent::Other;
+    }
     let phase = match (envelope["uri"].as_str(), &envelope["data"]) {
         (Some(PHASE_URI), data) => data.as_str(),
         (Some(SESSION_URI), data) => data["phase"].as_str(),
@@ -95,6 +101,10 @@ pub async fn connect(creds: &Credentials) -> AppResult<EventStream> {
 }
 
 /// Gniazdo zdarzeń klienta; samego ponownie łączy się po zerwaniu.
+///
+/// `next()` można przerywać przez `tokio::select!`: termin następnej próby i rozpoczęty
+/// handshake żyją w strukturze, więc porzucenie przyszłości nie gubi próby ani nie zlicza jej
+/// do limitu [W-6].
 pub struct EventStream {
     creds: Credentials,
     policy: ReconnectPolicy,
@@ -103,6 +113,10 @@ pub struct EventStream {
     backoff: Duration,
     /// Kiedy ostatnio klient przysłał jakąkolwiek wiadomość — miara ciszy dla supervisora.
     last_message: Instant,
+    /// Termin następnej próby połączenia; zostaje w strukturze, dopóki próba nie dojdzie do skutku.
+    next_attempt: Option<tokio::time::Instant>,
+    /// Rozpoczęty handshake — wznawiany przy każdym `next()`, więc anulowanie go nie zrywa.
+    attempt: Option<Pin<Box<dyn Future<Output = AppResult<Socket>> + Send>>>,
 }
 
 enum Received {
@@ -126,6 +140,8 @@ impl EventStream {
             failures: 0,
             backoff: policy.initial,
             last_message: Instant::now(),
+            next_attempt: None,
+            attempt: None,
         })
     }
 
@@ -136,7 +152,8 @@ impl EventStream {
     }
 
     /// Czeka na następną zmianę fazy gry; zdarzenia innych typów są pomijane.
-    /// `None` — klient zniknął na tyle długo, że poświadczenia trzeba poszukać od nowa.
+    /// `None` — strumień wyczerpał limit ponowień gniazda; supervisor przechodzi wtedy na
+    /// odpytywanie i otwiera nowy strumień w tle (to nie jest koniec klienta) [W-6].
     pub async fn next(&mut self) -> Option<LcuEvent> {
         loop {
             match self.read().await? {
@@ -153,44 +170,71 @@ impl EventStream {
 
     async fn read(&mut self) -> Option<Received> {
         loop {
-            let Some(socket) = self.socket.as_mut() else {
-                if self.failures >= self.policy.max_failures {
-                    return None;
-                }
-                self.reconnect().await;
-                continue;
-            };
-            match socket.next().await {
-                // Pożegnanie, zerwanie i koniec strumienia: to połączenie jest martwe.
-                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
-                    self.socket = None;
-                    return Some(Received::Closed);
-                }
-                Some(Ok(message)) => {
-                    // Dopiero dane od klienta dowodzą, że połączenie działa: wtedy licznik prób
-                    // i cisza startują od nowa.
-                    self.failures = 0;
-                    self.backoff = self.policy.initial;
-                    self.last_message = Instant::now();
-                    return Some(match message {
-                        Message::Text(text) => Received::Text(text.to_string()),
-                        _ => Received::Skipped,
-                    });
+            if let Some(socket) = self.socket.as_mut() {
+                match socket.next().await {
+                    // Pożegnanie, zerwanie i koniec strumienia: to połączenie jest martwe.
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
+                        self.socket = None;
+                        self.schedule_attempt();
+                        return Some(Received::Closed);
+                    }
+                    Some(Ok(message)) => {
+                        // Dopiero dane od klienta dowodzą, że połączenie działa: wtedy licznik prób
+                        // i cisza startują od nowa.
+                        self.failures = 0;
+                        self.backoff = self.policy.initial;
+                        self.last_message = Instant::now();
+                        return Some(match message {
+                            Message::Text(text) => Received::Text(text.to_string()),
+                            _ => Received::Skipped,
+                        });
+                    }
                 }
             }
+            if self.failures >= self.policy.max_failures {
+                return None;
+            }
+            self.reconnect().await;
         }
     }
 
-    /// Odczekuje odstęp i próbuje się połączyć; każda próba liczy się do limitu — także po
-    /// gnieździe, które zostało przyjęte i zaraz zerwane. Odstęp rośnie do następnej próby.
+    /// Zerwane gniazdo: następna próba wypada po odstępie `backoff` (pierwsza po `initial`).
+    fn schedule_attempt(&mut self) {
+        self.next_attempt = Some(tokio::time::Instant::now() + self.backoff);
+        self.attempt = None;
+    }
+
+    /// Czeka do terminu próby i podejmuje (albo wznawia przerwany) handshake. Termin i przyszłość
+    /// otwarcia zostają w strukturze, więc przerwanie przez `tokio::select!` niczego nie gubi
+    /// ani nie zlicza do limitu — liczy się wyłącznie zakończona próba (także gniazdo przyjęte
+    /// i zaraz zerwane). Odstęp do następnej próby rośnie ×2 do `policy.max`.
     async fn reconnect(&mut self) {
+        let deadline = match self.next_attempt {
+            Some(deadline) => deadline,
+            None => {
+                let deadline = tokio::time::Instant::now() + self.backoff;
+                self.next_attempt = Some(deadline);
+                deadline
+            }
+        };
+        sleep_until(deadline).await;
+        if self.attempt.is_none() {
+            let creds = self.creds.clone();
+            self.attempt = Some(Box::pin(async move { open(&creds).await }));
+        }
+        let result = self
+            .attempt
+            .as_mut()
+            .expect("próba otwarcia jest rozpoczęta")
+            .await;
+        self.attempt = None;
+        self.next_attempt = None;
         self.failures += 1;
-        sleep(self.backoff).await;
-        if let Ok(socket) = open(&self.creds).await {
+        self.backoff = self.backoff.saturating_mul(2).min(self.policy.max);
+        if let Ok(socket) = result {
             self.socket = Some(socket);
             self.last_message = Instant::now();
         }
-        self.backoff = self.backoff.saturating_mul(2).min(self.policy.max);
     }
 }
 
@@ -364,5 +408,34 @@ mod tests {
             parse_event(r#"{"uri":"/lol-gameflow/v1/session","data":{"gameData":{}}}"#),
             LcuEvent::Other
         );
+    }
+
+    #[test]
+    fn parse_event_ignores_deleted_session_or_phase() {
+        // W-3: usunięcie sesji albo fazy nie jest zmianą fazy — nową fazę niesie `Update`.
+        // Usunięcie lobby nadal znaczy „przeczytaj lobby od nowa”.
+        for uri in [PHASE_URI, SESSION_URI] {
+            let text = format!(
+                r#"[8,"OnJsonApiEvent",{{"uri":"{uri}","eventType":"Delete","data":{{"phase":"ChampSelect"}}}}]"#
+            );
+            assert_eq!(parse_event(&text), LcuEvent::Other, "{uri}");
+        }
+        let phase_delete = r#"{"uri":"/lol-gameflow/v1/gameflow-phase","eventType":"Delete","data":"ChampSelect"}"#;
+        assert_eq!(parse_event(phase_delete), LcuEvent::Other);
+
+        let session_update = r#"{"uri":"/lol-gameflow/v1/session","eventType":"Update","data":{"phase":"ChampSelect"}}"#;
+        assert_eq!(
+            parse_event(session_update),
+            LcuEvent::PhaseChanged("ChampSelect".into())
+        );
+        let phase_update =
+            r#"{"uri":"/lol-gameflow/v1/gameflow-phase","eventType":"Update","data":"Lobby"}"#;
+        assert_eq!(
+            parse_event(phase_update),
+            LcuEvent::PhaseChanged("Lobby".into())
+        );
+        let lobby_delete =
+            r#"[8,"OnJsonApiEvent",{"uri":"/lol-lobby/v2/lobby","eventType":"Delete","data":{}}]"#;
+        assert_eq!(parse_event(lobby_delete), LcuEvent::LobbyChanged);
     }
 }

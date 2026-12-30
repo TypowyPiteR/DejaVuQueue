@@ -2,7 +2,7 @@
 //! Supervisor (zadanie 9) podaje wejścia i wykonuje efekty.
 
 use super::lobby::is_lobby_phase;
-use crate::lcu::raw::GameflowSession;
+use crate::lcu::raw::{GameflowSession, Summoner};
 use crate::matches::{Outside, is_arena, is_recorded_game, outside_of};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -19,17 +19,19 @@ pub const PHASE_GAME_START: &str = "GameStart";
 pub const PHASE_IN_PROGRESS: &str = "InProgress";
 pub const PHASE_RECONNECT: &str = "Reconnect";
 pub const PHASE_WAITING_FOR_STATS: &str = "WaitingForStats";
+pub const PHASE_PRE_END_OF_GAME: &str = "PreEndOfGame";
 pub const PHASE_END_OF_GAME: &str = "EndOfGame";
 pub const PHASE_REPLAY: &str = "Replay";
 pub const PHASE_WATCHING: &str = "Watching";
 
 /// Fazy, w których sesja opisuje mecz, który naprawdę trwa lub się odbył.
-const IN_GAME_PHASES: [&str; 6] = [
+const IN_GAME_PHASES: [&str; 7] = [
     PHASE_CHAMP_SELECT,
     PHASE_GAME_START,
     PHASE_RECONNECT,
     PHASE_IN_PROGRESS,
     PHASE_WAITING_FOR_STATS,
+    PHASE_PRE_END_OF_GAME,
     PHASE_END_OF_GAME,
 ];
 
@@ -39,14 +41,24 @@ const IN_GAME_PHASES: [&str; 6] = [
 /// trzyma jedną grę w budżecie żądań do klienta.
 pub const ROSTER_RELOAD_CAP: u8 = 30;
 
-/// Czy obie drużyny mają już któregoś gracza — po końcu wyboru postaci klient bywa ujawnia
-/// przeciwników z opóźnieniem. W Arenie wszyscy są na pierwszej liście, druga jest pusta
-/// z założenia — bez wyjątku każdy mecz Areny przeładowywałby sesję 30 razy [recenzja pełna].
+/// Czy drużyna jest już znana: ma co najmniej jednego człowieka (niepuste `puuid`) i wszyscy jej
+/// ludzie mają postać (`champion_id != 0`). Boty z pustym `puuid` się nie liczą — po końcu wyboru
+/// postaci klient bywa ujawnia przeciwników z opóźnieniem, a w ARAM: Chaos postacie przychodzą
+/// dopiero na ekranie ładowania [W-11].
+fn team_known(team: &[crate::lcu::raw::TeamPlayer]) -> bool {
+    let mut humans = team.iter().filter(|player| !player.puuid.is_empty());
+    let Some(first) = humans.next() else {
+        return false;
+    };
+    first.champion_id != 0 && humans.all(|player| player.champion_id != 0)
+}
+
+/// Czy obie drużyny są już znane — po końcu wyboru postaci klient bywa ujawnia przeciwników
+/// z opóźnieniem. W Arenie wszyscy są na pierwszej liście, druga jest pusta z założenia — bez
+/// wyjątku każdy mecz Areny przeładowywałby sesję 30 razy [recenzja pełna].
 fn roster_known(session: &GameflowSession) -> bool {
     let game = &session.game_data;
-    let someone =
-        |team: &[crate::lcu::raw::TeamPlayer]| team.iter().any(|player| !player.puuid.is_empty());
-    someone(&game.team_one) && (is_arena(session) || someone(&game.team_two))
+    team_known(&game.team_one) && (is_arena(session) || team_known(&game.team_two))
 }
 
 /// Czy w tej fazie sesja opisuje mecz, który naprawdę trwa lub się odbył.
@@ -55,8 +67,14 @@ pub fn is_in_game_phase(phase: &str) -> bool {
 }
 
 /// Czy w tej fazie gra już się skończyła: klient czeka na statystyki albo pokazuje ekran po meczu.
+/// `PreEndOfGame` trwa u klienta od ułamka sekundy do kilkudziesięciu sekund i w trybie odpytywania
+/// `WaitingForStats` (0,13–0,42 s) bywa pomijane — bez tej fazy „Koniec gry” czekałby na `EndOfGame`
+/// albo ginął całkiem [W-2].
 pub fn is_end_phase(phase: &str) -> bool {
-    matches!(phase, PHASE_WAITING_FOR_STATS | PHASE_END_OF_GAME)
+    matches!(
+        phase,
+        PHASE_WAITING_FOR_STATS | PHASE_PRE_END_OF_GAME | PHASE_END_OF_GAME
+    )
 }
 
 /// Czy w tej fazie gra trwa (wybór postaci, ładowanie, gra, ponowne połączenie) — bez faz końca.
@@ -71,6 +89,23 @@ pub enum View {
     Now,
     Postgame,
     History,
+}
+
+/// Cel pytań o nazwy graczy w tle [W-5].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamesTarget {
+    /// Sesja meczu o podanym identyfikatorze.
+    Session { game_id: i64 },
+    /// Osoby z lobby.
+    Lobby,
+}
+
+/// Wynik pytań o nazwy graczy z zadania w tle [W-5]: kogo dotyczy i co udało się pobrać
+/// (`None` — pytanie się nie udało).
+#[derive(Debug)]
+pub struct NamesLoaded {
+    pub target: NamesTarget,
+    pub results: Vec<(String, Option<Summoner>)>,
 }
 
 pub enum Input {
@@ -92,6 +127,9 @@ pub enum Input {
     /// Zadanie w tle nie powiodło się (komunikat). Supervisor zapamiętuje je w stanie
     /// aplikacji i nie podaje automatu.
     Problem(String),
+    /// Wyniki pytań o nazwy graczy, które przyszły z zadania w tle [W-5]. Supervisor scala je
+    /// z pamięcią i odświeża widok; automat go nie widzi (jak `Problem`).
+    NamesLoaded(Box<NamesLoaded>),
     OpenHistory,
     CloseHistory,
     /// Minął czas bezczynności na ekranie „Koniec gry” [zgłoszenie 9, pkt 8]: ma ustąpić ekranowi
@@ -155,9 +193,12 @@ pub struct Machine {
     last_game: Option<i64>,
     /// Czy bieżący mecz naprawdę się rozpoczął (a nie był unikiem w wyborze postaci).
     game_started: bool,
-    /// Ponowne odczyty sesji tego samego meczu: odświeżenia wyboru postaci, składu po jego końcu
-    /// i sesji pozostającej w tyle za końcem gry (patrz ROSTER_RELOAD_CAP).
-    session_reloads: u8,
+    /// Ponowne odczyty sesji w wyborze postaci (własny limit, żeby wybór nie wyczerpał limitu
+    /// dociągania składu po starcie gry) [W-10].
+    pick_reloads: u8,
+    /// Ponowne odczyty sesji dociągające skład po wyborze i nadganiające sesję za końcem gry
+    /// (patrz ROSTER_RELOAD_CAP) [W-10].
+    roster_reloads: u8,
     /// Ekran „Koniec gry” należny meczowi, którego koniec przyszedł w trakcie pierwszego
     /// uruchomienia: pokazujemy go po `SetupCompleted`, nie w tle.
     postgame_pending: bool,
@@ -184,7 +225,8 @@ impl Machine {
             current_game: None,
             last_game: None,
             game_started: false,
-            session_reloads: 0,
+            pick_reloads: 0,
+            roster_reloads: 0,
             postgame_pending: false,
             stats_running: None,
             stats_done: false,
@@ -264,6 +306,7 @@ impl Machine {
             // Aktywność przy polu notatki tylko startuje zegar w supervisorze; ekran się nie zmienia.
             Input::PostgameActivity => Vec::new(),
             Input::PostgameEditing(_) => Vec::new(),
+            Input::NamesLoaded(_) => Vec::new(),
             Input::Phase(phase) => self.on_phase(phase),
             Input::Session(session) => self.on_session(*session),
             Input::SkeletonSaved(game_id) => {
@@ -337,7 +380,8 @@ impl Machine {
                 self.current_game = None;
                 self.last_game = None;
                 self.game_started = false;
-                self.session_reloads = 0;
+                self.pick_reloads = 0;
+                self.roster_reloads = 0;
                 self.postgame_pending = false;
                 self.stats_running = None;
                 self.stats_done = false;
@@ -360,7 +404,8 @@ impl Machine {
         self.current_game = None;
         self.last_game = None;
         self.game_started = false;
-        self.session_reloads = 0;
+        self.pick_reloads = 0;
+        self.roster_reloads = 0;
         self.postgame_pending = false;
         self.stats_running = None;
         self.stats_done = false;
@@ -394,16 +439,33 @@ impl Machine {
             // tle czytał sesję w kółko, a licznik prób rósłby bez końca [recenzja pełna].
             PHASE_REPLAY | PHASE_WATCHING => {
                 let changed = self.remember_phase(&phase);
-                if changed {
-                    vec![Effect::EmitState]
-                } else {
-                    Vec::new()
+                let mut effects = Vec::new();
+                // Powtórka i oglądanie to nie gra bieżąca: rozpoczęty mecz schodzi z kart jak
+                // w spoczynku, inaczej zasłaniałby ekran [W-9].
+                if self.current_game.is_some_and(|id| id > 0) && self.game_started {
+                    self.current_game = None;
+                    self.game_started = false;
+                    self.postgame_pending = false;
+                    // Zamknięty mecz nie jest już „ostatnio widzianym” — gdyby ta sama gra wróciła
+                    // jako faza gry (np. fałszywy spoczynek w trakcie meczu), ma znów wejść na ekran
+                    // [W-9, recenzja]. Drugi sygnał „znaleziono grę” blokuje `announced`.
+                    self.last_game = None;
+                    if self.view == View::Postgame {
+                        self.view = View::Now;
+                        return vec![Effect::ShowView(View::Now)];
+                    }
                 }
+                if changed {
+                    effects.push(Effect::EmitState);
+                }
+                effects
             }
 
             PHASE_CHAMP_SELECT => {
                 let changed = self.remember_phase(&phase);
-                if changed || self.view != View::Now || self.current_game.is_none() {
+                // Bez bieżącego meczu powtórzone zdarzenie fazy nadal czyta sesję: nieudany
+                // odczyt wyboru nie może zostać bez odpowiedzi [W-3].
+                if changed || self.current_game.is_none() {
                     vec![Effect::LoadSession]
                 } else {
                     Vec::new()
@@ -412,14 +474,20 @@ impl Machine {
 
             // „Teraz” bez zmian; sesję czytamy od nowa — także dla znanego meczu, bo klient może
             // właśnie teraz ujawnić drużynę przeciwną. `Reconnect` to faza trwającej gry (klient
-            // łączy się ponownie w trakcie meczu) — nie spoczynek i nie unik.
+            // łączy się ponownie w trakcie meczu) — nie spoczynek i nie unik. Powtórzona ta sama
+            // faza nie czyta sesji ponownie: odświeżenia w trakcie gry wywołuje sesja, a duplikat
+            // zdarzenia nie może kasować zaplanowanego odczytu [W-3].
             PHASE_GAME_START | PHASE_IN_PROGRESS | PHASE_RECONNECT => {
-                self.remember_phase(&phase);
+                let changed = self.remember_phase(&phase);
                 self.game_started = true;
-                vec![Effect::LoadSession]
+                if changed {
+                    vec![Effect::LoadSession]
+                } else {
+                    Vec::new()
+                }
             }
 
-            PHASE_WAITING_FOR_STATS | PHASE_END_OF_GAME => {
+            PHASE_WAITING_FOR_STATS | PHASE_PRE_END_OF_GAME | PHASE_END_OF_GAME => {
                 let changed = self.remember_phase(&phase);
                 // Syntetyczny wybór ARAM (ujemny identyfikator) nie jest rozegranym meczem: faza
                 // końca bez prawdziwej sesji nie może pokazać „Koniec gry” ani pytać o statystyki
@@ -472,6 +540,23 @@ impl Machine {
                         return vec![Effect::ForgetGame(dodged), Effect::ShowView(View::Now)];
                     }
                     return vec![Effect::ForgetGame(dodged), Effect::EmitState];
+                }
+                // Powrót do spoczynku bez złapanego końca gry (np. pominięty `PreEndOfGame`/`EndOfGame`)
+                // zamyka rozpoczęty mecz: inaczej stare karty wisiałyby na „Teraz” i zasłaniały
+                // lobby/kolejkę [W-9]. Szkielet zostaje w bazie, a pytania o statystyki mogą biec
+                // dalej w tle.
+                if self.current_game.is_some_and(|id| id > 0) && self.game_started {
+                    self.current_game = None;
+                    self.game_started = false;
+                    self.postgame_pending = false;
+                    // Jak przy `Replay`/`Watching`: zamknięty mecz nie jest „ostatnio widziany”,
+                    // żeby ta sama gra wracająca jako faza gry znów pokazała karty [W-9, recenzja].
+                    self.last_game = None;
+                    if self.view == View::Postgame {
+                        self.view = View::Now;
+                        return vec![Effect::ShowView(View::Now)];
+                    }
+                    return vec![Effect::EmitState];
                 }
                 // Wejście do lobby albo kolejki kończy ekran „Koniec gry” [zgłoszenie 9, pkt 9;
                 // zgłoszenie 22]: użytkownik gra dalej, a zakończony mecz przestaje być bieżący —
@@ -545,9 +630,10 @@ impl Machine {
                     effects.extend(self.show_end_of_game());
                 } else if session.phase == PHASE_CHAMP_SELECT {
                     // Wybór postaci trwa: sesja zmienia się (postacie, zamiany). Twardy limit
-                    // odczytów trzyma wybór w budżecie żądań do klienta.
-                    if self.session_reloads < ROSTER_RELOAD_CAP {
-                        self.session_reloads += 1;
+                    // odczytów trzyma wybór w budżecie żądań do klienta; ma go osobno od
+                    // dociągania składu, żeby wybór nie wyczerpał limitu po starcie gry [W-10].
+                    if self.pick_reloads < ROSTER_RELOAD_CAP {
+                        self.pick_reloads += 1;
                         effects.push(Effect::LoadSession);
                     }
                 } else if self.phase.as_deref().is_some_and(is_end_phase)
@@ -558,8 +644,8 @@ impl Machine {
                     // nie został jeszcze pokazany: ten odczyt jest przestarzały — czytamy dalej, aż
                     // sesja nadgoni albo skończy się limit odczytów. Gdy ekran „Koniec gry” już
                     // jest, nie ma czego czytać.
-                    if self.session_reloads < ROSTER_RELOAD_CAP {
-                        self.session_reloads += 1;
+                    if self.roster_reloads < ROSTER_RELOAD_CAP {
+                        self.roster_reloads += 1;
                         effects.push(Effect::LoadSession);
                     } else {
                         // Limit się skończył, a sesja nadal nie wie o końcu gry: koniec jest znany
@@ -568,11 +654,11 @@ impl Machine {
                     }
                 } else if is_in_game_phase(&session.phase)
                     && !roster_known(&session)
-                    && self.session_reloads < ROSTER_RELOAD_CAP
+                    && self.roster_reloads < ROSTER_RELOAD_CAP
                 {
                     // Po końcu wyboru postaci skład bywa niepełny: czytamy dalej, aż obie drużyny
                     // się pojawią albo skończy się limit odczytów.
-                    self.session_reloads += 1;
+                    self.roster_reloads += 1;
                     effects.push(Effect::LoadSession);
                 }
                 effects.push(Effect::EmitState);
@@ -585,7 +671,8 @@ impl Machine {
         let replaced_synthetic = self.current_game.is_some_and(|id| id < 0);
         self.last_game = Some(game_id);
         self.current_game = Some(game_id);
-        self.session_reloads = 0;
+        self.pick_reloads = 0;
+        self.roster_reloads = 0;
         self.postgame_pending = false;
         self.stats_running = None;
         self.stats_done = false;
@@ -639,7 +726,7 @@ impl Machine {
             }
         }
         // W wyborze postaci dane się zmieniają — supervisor dociąga sesję ponownie (pierwszy
-        // odczyt nowego meczu; dalsze odświeżenia liczy `session_reloads`).
+        // odczyt nowego meczu; dalsze odświeżenia liczy `pick_reloads` / `roster_reloads`).
         if session.phase == PHASE_CHAMP_SELECT || lagging_end {
             // Także gdy sesja nie wie jeszcze o końcu gry, który klient już zgłosił: czytamy dalej.
             effects.push(Effect::LoadSession);
@@ -667,7 +754,8 @@ impl Machine {
         self.postgame_pending = false;
         self.stats_running = None;
         self.stats_done = false;
-        self.session_reloads = 0;
+        self.pick_reloads = 0;
+        self.roster_reloads = 0;
         if self.view == View::Postgame {
             // Samo przejście na „Teraz” wysyła stan (bez meczu): karty „Koniec gry” znikają.
             self.view = View::Now;
@@ -2060,5 +2148,313 @@ mod tests {
         assert!(machine.step(Input::RestoreBegin(ack)).is_empty());
         assert_eq!(machine.view(), View::Postgame);
         assert_eq!(machine.current_game(), Some(1));
+    }
+
+    #[test]
+    fn pre_end_of_game_is_an_end_phase_inside_games() {
+        // W-2: `PreEndOfGame` trwa u klienta dłużej niż `WaitingForStats` (0,13–0,42 s), więc
+        // w trybie odpytywania to zwykle ona jest pierwszą fazą końca, jaką automat widzi.
+        assert!(is_in_game_phase("PreEndOfGame"));
+        assert!(is_end_phase("PreEndOfGame"));
+        assert!(!is_ongoing_phase("PreEndOfGame"));
+    }
+
+    #[test]
+    fn pre_end_of_game_shows_postgame_and_starts_stats() {
+        // W-2: faza końca z bieżącym meczem pokazuje „Koniec gry” od razu, bez czekania na
+        // `EndOfGame`, i nie kasuje meczu jak unik.
+        let mut machine = in_game();
+        machine.step(Input::Phase("GameStart".into()));
+
+        let effects = machine.step(Input::Phase("PreEndOfGame".into()));
+
+        assert!(
+            effects.contains(&Effect::ShowView(View::Postgame)),
+            "{effects:?}"
+        );
+        assert!(effects.contains(&Effect::StartStats(1)), "{effects:?}");
+        assert!(!effects.contains(&Effect::ForgetGame(1)), "{effects:?}");
+        assert_eq!(machine.view(), View::Postgame);
+        assert_eq!(machine.phase(), Some("PreEndOfGame"));
+        assert_eq!(machine.current_game(), Some(1));
+        // Powtórzone powiadomienie o tej samej fazie nie uruchamia pytań drugi raz.
+        assert!(machine.step(Input::Phase("PreEndOfGame".into())).is_empty());
+    }
+
+    #[test]
+    fn an_ended_game_in_pre_end_of_game_is_adopted_from_the_session() {
+        // W-2: start aplikacji w trakcie `PreEndOfGame` — sesja z tą fazą jest przyjmowana
+        // i pokazuje „Koniec gry” bez sygnału nowej gry.
+        let mut machine = Machine::new(true);
+        assert_eq!(
+            machine.step(Input::Phase("PreEndOfGame".into())),
+            [Effect::LoadSession]
+        );
+
+        let effects = machine.step(session("PreEndOfGame", 7));
+
+        assert!(effects.contains(&Effect::SaveSkeleton(7)), "{effects:?}");
+        assert_eq!(show_views(&effects), [View::Postgame]);
+        assert!(effects.contains(&Effect::StartStats(7)), "{effects:?}");
+        assert!(!effects.contains(&Effect::GameFound), "{effects:?}");
+        assert!(!effects.contains(&Effect::LoadSession), "{effects:?}");
+        assert_eq!(machine.view(), View::Postgame);
+        assert_eq!(machine.current_game(), Some(7));
+        assert_eq!(machine.phase(), Some("PreEndOfGame"));
+    }
+
+    #[test]
+    fn pre_end_of_game_then_lobby_ends_the_postgame_screen() {
+        // W-2: faza `PreEndOfGame` bez `EndOfGame`, a potem powrót do lobby — ekran „Koniec gry”
+        // ustępuje „Teraz” i mecz przestaje być bieżący.
+        let mut machine = in_game();
+        machine.step(Input::Phase("GameStart".into()));
+        assert_eq!(
+            machine.step(Input::Phase("PreEndOfGame".into())),
+            [Effect::ShowView(View::Postgame), Effect::StartStats(1)]
+        );
+
+        assert_eq!(
+            machine.step(Input::Phase("Lobby".into())),
+            [Effect::ShowView(View::Now)]
+        );
+        assert_eq!(machine.view(), View::Now);
+        assert_eq!(machine.current_game(), None);
+        assert_eq!(machine.phase(), Some("Lobby"));
+    }
+
+    #[test]
+    fn resting_after_a_started_game_closes_it_without_the_postgame_screen() {
+        // W-9: koniec gry pominięty (żadna faza końca nie przyszła), a klient wraca do spoczynku —
+        // rozpoczęty mecz przestaje być bieżący, inaczej stare karty zasłaniają lobby/kolejkę.
+        for phase in [
+            "Lobby",
+            "Matchmaking",
+            "ReadyCheck",
+            "CheckedIntoTournament",
+            "None",
+            "TerminatedInError",
+        ] {
+            let mut machine = in_game();
+            machine.step(Input::Phase("GameStart".into()));
+            machine.step(session("GameStart", 1));
+            assert_eq!(machine.current_game(), Some(1), "{phase}");
+
+            assert_eq!(
+                machine.step(Input::Phase(phase.into())),
+                [Effect::EmitState],
+                "{phase}"
+            );
+            assert_eq!(machine.current_game(), None, "{phase}");
+            assert_eq!(machine.last_game(), None, "{phase}");
+            assert_eq!(machine.view(), View::Now, "{phase}");
+            assert_eq!(machine.phase(), Some(phase), "{phase}");
+        }
+    }
+
+    #[test]
+    fn replay_or_watching_after_a_started_game_closes_it() {
+        // W-9: powtórka i oglądanie też nie są bieżącą grą — rozpoczęty mecz schodzi z kart.
+        for phase in ["Replay", "Watching"] {
+            let mut machine = in_game();
+            machine.step(Input::Phase("GameStart".into()));
+            machine.step(session("GameStart", 1));
+
+            assert_eq!(
+                machine.step(Input::Phase(phase.into())),
+                [Effect::EmitState],
+                "{phase}"
+            );
+            assert_eq!(machine.current_game(), None, "{phase}");
+            assert_eq!(machine.last_game(), None, "{phase}");
+            assert_eq!(machine.view(), View::Now, "{phase}");
+            assert_eq!(machine.phase(), Some(phase), "{phase}");
+        }
+    }
+
+    #[test]
+    fn a_game_closed_in_rest_returns_from_a_session_without_a_second_game_signal() {
+        // W-9 (LOW z recenzji): po zamknięciu rozpoczętego meczu w spoczynku ta sama gra, która
+        // wróci jako faza gry (np. fałszywy spoczynek w trakcie meczu), znów pokazuje karty —
+        // bez drugiego sygnału „znaleziono grę”.
+        let mut machine = in_game();
+        machine.step(Input::Phase("GameStart".into()));
+        machine.step(session("InProgress", 1));
+        assert_eq!(
+            machine.step(Input::Phase("Lobby".into())),
+            [Effect::EmitState]
+        );
+        assert_eq!(machine.current_game(), None);
+        assert_eq!(machine.last_game(), None);
+
+        assert_eq!(
+            machine.step(Input::Phase("InProgress".into())),
+            [Effect::LoadSession]
+        );
+        let effects = machine.step(session("InProgress", 1));
+        assert!(
+            effects.contains(&Effect::ShowView(View::Now)),
+            "{effects:?}"
+        );
+        assert!(!effects.contains(&Effect::GameFound), "{effects:?}");
+        assert_eq!(machine.current_game(), Some(1));
+        assert_eq!(machine.view(), View::Now);
+    }
+
+    #[test]
+    fn resting_or_replay_from_postgame_gives_way_to_now() {
+        // W-9: ekran „Koniec gry” ustępuje „Teraz” także wtedy, gdy spoczynek nie jest kolejką.
+        for phase in ["Replay", "Watching", "None"] {
+            let mut machine = finished_game();
+
+            assert_eq!(
+                machine.step(Input::Phase(phase.into())),
+                [Effect::ShowView(View::Now)],
+                "{phase}"
+            );
+            assert_eq!(machine.view(), View::Now, "{phase}");
+            assert_eq!(machine.current_game(), None, "{phase}");
+        }
+    }
+
+    #[test]
+    fn a_started_game_closed_in_rest_clears_the_pending_postgame_in_setup() {
+        // W-9: pierwsze uruchomienie w trakcie gry — powrót do spoczynku zamyka mecz i jego
+        // „Koniec gry” nie wyskakuje po dokończeniu pierwszego uruchomienia.
+        let mut machine = Machine::new(false);
+        machine.step(Input::Phase("InProgress".into()));
+        machine.step(session("InProgress", 7));
+        assert_eq!(machine.current_game(), Some(7));
+
+        assert_eq!(
+            machine.step(Input::Phase("Lobby".into())),
+            [Effect::EmitState]
+        );
+        assert_eq!(machine.current_game(), None);
+        assert_eq!(machine.view(), View::Setup);
+        assert_eq!(machine.step(Input::SetupCompleted), [Effect::EmitState]);
+        assert_eq!(machine.view(), View::Now);
+    }
+
+    #[test]
+    fn a_closed_game_does_not_come_back_from_a_stale_session_and_its_failure_still_backfills() {
+        // W-9: po zamknięciu meczu spóźniona sesja nie przywraca go jako bieżącego, a nieudane
+        // pytania o statystyki nadal uruchamiają uzupełnianie braków [D15].
+        let mut machine = in_game();
+        machine.step(Input::Phase("GameStart".into()));
+        machine.step(session("GameStart", 1));
+        machine.step(Input::Phase("Lobby".into()));
+        assert_eq!(machine.current_game(), None);
+
+        assert!(machine.step(session("InProgress", 1)).is_empty());
+        assert_eq!(machine.current_game(), None);
+        assert_eq!(machine.step(Input::StatsFailed(1)), [Effect::StartBackfill]);
+    }
+
+    #[test]
+    fn exhausted_champ_select_reloads_do_not_block_the_roster_reload_after_game_start() {
+        // W-10: licznik odświeżeń wyboru postaci ma osobny limit od dociągania składu po starcie
+        // gry — wyczerpanie go w wyborze nie może zablokować ponownego odczytu przeciwników.
+        let mut machine = in_game();
+        for _ in 0..u16::from(ROSTER_RELOAD_CAP) + 5 {
+            machine.step(session("ChampSelect", 1));
+        }
+        assert!(
+            !machine
+                .step(session("ChampSelect", 1))
+                .contains(&Effect::LoadSession)
+        );
+
+        machine.step(Input::Phase("GameStart".into()));
+        let Input::Session(mut hidden) = session("GameStart", 1) else {
+            unreachable!()
+        };
+        for opponent in &mut hidden.game_data.team_two {
+            opponent.champion_id = 0;
+        }
+
+        let effects = machine.step(Input::Session(hidden));
+
+        assert!(effects.contains(&Effect::LoadSession), "{effects:?}");
+        assert!(effects.contains(&Effect::EmitState), "{effects:?}");
+
+        let effects = machine.step(session("GameStart", 1));
+
+        assert!(!effects.contains(&Effect::LoadSession), "{effects:?}");
+        assert!(effects.contains(&Effect::EmitState), "{effects:?}");
+        assert_eq!(machine.current_game(), Some(1));
+        assert_eq!(machine.view(), View::Now);
+    }
+
+    #[test]
+    fn opponents_without_champions_are_read_again_until_their_champions_are_known() {
+        // W-11: w ARAM: Chaos przeciwnicy mają niepuste `puuid`, ale `championId: 0` do ekranu
+        // ładowania — sesja jest czytana dalej, aż postacie się pojawią.
+        let mut machine = in_game();
+        machine.step(Input::Phase("InProgress".into()));
+        let Input::Session(mut hidden) = session("InProgress", 1) else {
+            unreachable!()
+        };
+        for opponent in &mut hidden.game_data.team_two {
+            opponent.champion_id = 0;
+        }
+
+        let effects = machine.step(Input::Session(hidden));
+
+        assert!(effects.contains(&Effect::LoadSession), "{effects:?}");
+        assert!(effects.contains(&Effect::EmitState), "{effects:?}");
+
+        let effects = machine.step(session("InProgress", 1));
+
+        assert!(!effects.contains(&Effect::LoadSession), "{effects:?}");
+        assert!(effects.contains(&Effect::EmitState), "{effects:?}");
+        assert_eq!(machine.current_game(), Some(1));
+        assert_eq!(machine.view(), View::Now);
+    }
+
+    #[test]
+    fn an_arena_team_with_known_champions_is_not_read_again() {
+        // W-11: w Arenie druga lista jest pusta z założenia — znane postacie w pierwszej
+        // wystarczają, bez ponownego odczytu.
+        let mut machine = Machine::new(true);
+        machine.step(Input::Phase("ChampSelect".into()));
+        machine.step(game(
+            "ChampSelect",
+            "CHERRY",
+            1700,
+            30,
+            vec![member("ja"), member("a")],
+        ));
+        machine.step(Input::Phase("GameStart".into()));
+
+        let effects = machine.step(game(
+            "GameStart",
+            "CHERRY",
+            1700,
+            30,
+            vec![member("ja"), member("a")],
+        ));
+
+        assert!(!effects.contains(&Effect::LoadSession), "{effects:?}");
+        assert!(effects.contains(&Effect::EmitState), "{effects:?}");
+    }
+
+    #[test]
+    fn bots_without_a_puuid_do_not_keep_the_roster_unknown() {
+        // W-11: bot (puste `puuid`, brak postaci) nie jest człowiekiem i nie blokuje uznania składu.
+        let mut machine = in_game();
+        let Input::Session(mut with_bot) = session("InProgress", 1) else {
+            unreachable!()
+        };
+        with_bot.game_data.team_two.push(TeamPlayer {
+            puuid: String::new(),
+            summoner_id: 2,
+            champion_id: 0,
+        });
+
+        let effects = machine.step(Input::Session(with_bot));
+
+        assert!(!effects.contains(&Effect::LoadSession), "{effects:?}");
+        assert!(effects.contains(&Effect::EmitState), "{effects:?}");
     }
 }
