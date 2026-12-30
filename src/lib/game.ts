@@ -3,18 +3,17 @@
 import { api } from "../api";
 import i18n from "../i18n";
 import type { ItemMeta } from "../types";
+import { createLazyNames } from "./assets";
 
 const itemMeta = new Map<number, ItemMeta | null>();
 const itemPending = new Set<number>();
 const itemListeners = new Set<() => void>();
 
-let spells: ReadonlyMap<number, string> | null = null;
-let perks: ReadonlyMap<number, string> | null = null;
-let namesLoading: Promise<void> | null = null;
-let namesVersion = 0;
-// Numer generacji: odpowiedź sprzed zmiany języka nie może nadpisać nazw w nowym języku.
-let namesGeneration = 0;
-const nameListeners = new Set<() => void>();
+const spells = createLazyNames<ReadonlyMap<number, string>>();
+const perks = createLazyNames<ReadonlyMap<number, string>>();
+
+const nonEmpty = (loaded: ReadonlyMap<number, string> | null) =>
+  loaded && loaded.size > 0 ? loaded : null;
 
 /** Metadane przedmiotu, jeśli już pobrane. */
 export function itemMetaCached(id: number): ItemMeta | null {
@@ -45,46 +44,31 @@ export function subscribeItemMeta(listener: () => void): () => void {
 }
 
 export function spellName(id: number): string | null {
-  return spells?.get(id) ?? null;
+  return spells.get()?.get(id) ?? null;
 }
 
 export function perkName(id: number): string | null {
-  return perks?.get(id) ?? null;
+  return perks.get()?.get(id) ?? null;
 }
 
 /** Numer zmieniany po załadowaniu nazw — snapshot do przerysowania. */
 export function gameNamesVersion(): number {
-  return namesVersion;
+  return spells.version() + perks.version();
 }
+
+const fetchSpells = () => api.spellNames().then(nonEmpty, () => null);
+const fetchPerks = () => api.perkNames().then(nonEmpty, () => null);
 
 /** Ładuje nazwy zaklęć i run. Pusta lista (klient League nie działa) nie jest zapamiętywana —
  * następne zamontowanie spróbuje ponownie. */
 export function loadGameNames(): Promise<void> {
-  namesLoading ??= (async () => {
-    const generation = namesGeneration;
-    const [spellList, perkList] = await Promise.all([
-      api.spellNames().catch(() => null),
-      api.perkNames().catch(() => null),
-    ]);
-    // Zmiana języka w trakcie odczytu: ta odpowiedź jest nieaktualna i niczego nie nadpisuje.
-    if (generation !== namesGeneration) return;
-    spells = spellList && spellList.size > 0 ? spellList : null;
-    perks = perkList && perkList.size > 0 ? perkList : null;
-    if (spells === null || perks === null) namesLoading = null;
-    namesVersion += 1;
-    nameListeners.forEach((listener) => listener());
-  })();
-  return namesLoading;
+  return Promise.all([spells.load(fetchSpells), perks.load(fetchPerks)]).then(() => {});
 }
 
 /** Czyści zapamiętane nazwy i ładuje je od nowa: po zmianie języka (runy mają nazwy
  * w języku interfejsu) albo gdy poprzednie wczytanie nie dało nazw. */
-export async function invalidateGameNames(): Promise<void> {
-  namesGeneration += 1;
-  namesLoading = null;
-  spells = null;
-  perks = null;
-  await loadGameNames();
+export function invalidateGameNames(): Promise<void> {
+  return Promise.all([spells.reload(fetchSpells), perks.reload(fetchPerks)]).then(() => {});
 }
 
 // Zmiana języka interfejsu zmienia nazwy run.
@@ -93,9 +77,11 @@ i18n.on("languageChanged", () => {
 });
 
 export function subscribeGameNames(listener: () => void): () => void {
-  nameListeners.add(listener);
+  const unsubscribeSpells = spells.subscribe(listener);
+  const unsubscribePerks = perks.subscribe(listener);
   return () => {
-    nameListeners.delete(listener);
+    unsubscribeSpells();
+    unsubscribePerks();
   };
 }
 
@@ -103,9 +89,6 @@ export function subscribeGameNames(listener: () => void): () => void {
 export function resetGameCache(): void {
   itemMeta.clear();
   itemPending.clear();
-  spells = null;
-  perks = null;
-  namesLoading = null;
-  namesVersion = 0;
-  namesGeneration += 1;
+  spells.reset();
+  perks.reset();
 }

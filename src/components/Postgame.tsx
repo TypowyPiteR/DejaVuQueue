@@ -1,19 +1,19 @@
 // Ekran „Koniec gry”: dane zakończonego meczu i szybkie notatki do graczy.
-// Enter zapisuje i przechodzi do pola następnego gracza, Tab pomija, Esc zamyka pole bez zapisu,
-// haczyk zapisuje, kosz czyści nowy wpis albo usuwa zapisaną notatkę, ołówek edytuje.
+// Enter zapisuje i przechodzi do następnego gracza, Tab pomija (przechodzi dalej bez zapisu),
+// Esc zamyka pole bez zapisu, haczyk zapisuje, kosz czyści nowy wpis albo usuwa zapisaną notatkę,
+// ołówek edytuje.
 
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
-import { message } from "../lib/errors";
 import { formatDuration, formatKda, formatMatches, formatOlderNotes } from "../lib/format";
-import { nextFieldIndex } from "../lib/notes";
 import { playerName } from "../lib/players";
 import type { NoteRecord, PostgamePlayer, PostgameView } from "../types";
+import { AddNoteButton, NoteArea, NoteField, SavedNote } from "./NoteArea";
 import { Chip, resultChip } from "./ui/Chip";
-import { IconCheck, IconEdit, IconTrash } from "./ui/Icons";
-import { IconButton } from "./ui/IconButton";
+import { Kda } from "./ui/Kda";
 import { Portrait } from "./ui/Portrait";
+import { useNoteEditing } from "./useNoteEditing";
 
 type Drafts = Map<string, string>;
 
@@ -43,9 +43,13 @@ export function Postgame({
   const { t } = useTranslation();
   const players = view.players;
   // Notatki znane ekranowi: z widoku, potem aktualizowane po zapisie i usunięciu.
-  const [notes, setNotes] = useState<Map<string, NoteRecord>>(
-    () => new Map(players.filter((player) => player.note).map((player) => [player.puuid, player.note as NoteRecord])),
-  );
+  const { notes, errors, commit, trash } = useNoteEditing<string>({
+    initialNotes: new Map(
+      players.filter((player) => player.note).map((player) => [player.puuid, player.note as NoteRecord]),
+    ),
+    save: (puuid, text) => saveNote(puuid, text),
+    remove: (puuid) => deleteNote(puuid),
+  });
   const [drafts, setDrafts] = useState<Drafts>(() => new Map(initialDrafts));
   // Pola w trybie edycji istniejącej notatki (złote).
   const [editing, setEditing] = useState<ReadonlySet<string>>(new Set());
@@ -53,8 +57,6 @@ export function Postgame({
   // Miejsca pól notatek: gdy pole się zamyka, fokus przechodzi na to, co je zastąpiło.
   const areas = useRef(new Map<string, HTMLDivElement>());
   const focusAfterRender = useRef<string | null>(null);
-  // Nieudany zapis albo usunięcie: komunikat przy polu gracza.
-  const [errors, setErrors] = useState<Map<string, string>>(new Map());
   const report = useRef(onDraftsChange);
   report.current = onDraftsChange;
 
@@ -99,9 +101,6 @@ export function Postgame({
     focusAfterRender.current = null;
   }, [editing, notes]);
 
-  const fail = (puuid: string, problem: unknown) =>
-    setErrors((current) => new Map(current).set(puuid, message(problem)));
-
   const setDraft = (puuid: string, text: string) =>
     setDrafts((current) => new Map(current).set(puuid, text));
   const dropDraft = (puuid: string) =>
@@ -128,46 +127,29 @@ export function Postgame({
   };
   const present = players.map((player, index) => (isOpen(player) ? index : -1)).filter((index) => index >= 0);
 
-  // Fokus na pole następnego otwartego gracza; gdy takiego nie ma, po zamknięciu tego pola fokus
-  // wraca na element, który go zastąpi (ramka „Dodaj notatkę” albo ołówek).
-  const focusRelative = (index: number, direction: 1 | -1) => {
-    const next = nextFieldIndex(index, present, direction);
-    if (next !== null) inputs.current.get(players[next].puuid)?.focus();
-    else focusAfterRender.current = players[index].puuid;
+  // Fokus na pole/ramkę gracza: otwarte pole dostaje kursor na końcu, zamknięte — swój
+  // przycisk („Dodaj notatkę” albo „Edytuj”), żeby Enter/Tab prowadziły do następnego gracza.
+  const focusPlayer = (index: number) => {
+    const player = players[index];
+    const input = inputs.current.get(player.puuid);
+    if (input) {
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    } else {
+      areas.current.get(player.puuid)?.querySelector<HTMLElement>("button")?.focus();
+    }
   };
 
-  const commit = async (puuid: string, text: string) => {
-    try {
-      const record = await saveNote(puuid, text);
-      setErrors((current) => {
-        const next = new Map(current);
-        next.delete(puuid);
-        return next;
-      });
-      setNotes((current) => new Map(current).set(puuid, record));
-      dropDraft(puuid);
-      stopEditing(puuid);
-    } catch (problem) {
-      // Nieudany zapis: komunikat przy polu, a tekst zostaje w polu.
-      fail(puuid, problem);
-    }
+  const commitField = async (puuid: string, text: string) => {
+    if (!(await commit(puuid, text))) return;
+    dropDraft(puuid);
+    stopEditing(puuid);
   };
 
   // Kosz: przy edycji usuwa zapisaną notatkę, przy nowym wpisie zamyka pole.
-  const trash = async (player: PostgamePlayer) => {
-    if (notes.has(player.puuid)) {
-      try {
-        await deleteNote(player.puuid);
-      } catch (problem) {
-        fail(player.puuid, problem);
-        return;
-      }
-      setNotes((current) => {
-        const next = new Map(current);
-        next.delete(player.puuid);
-        return next;
-      });
-    }
+  const trashField = async (player: PostgamePlayer) => {
+    const outcome = await trash(player.puuid);
+    if (outcome === "failed") return;
     focusAfterRender.current = player.puuid;
     dropDraft(player.puuid);
     stopEditing(player.puuid);
@@ -176,15 +158,18 @@ export function Postgame({
   const handleKeys = (player: PostgamePlayer, index: number) => (event: React.KeyboardEvent<HTMLInputElement>) => {
     const input = event.currentTarget;
     if (event.key === "Enter") {
-      // Enter zapisuje i przechodzi do pola następnego gracza.
+      // Enter zapisuje i przechodzi do następnego gracza (design §8.3).
       event.preventDefault();
       const text = input.value;
+      const next = index + 1 < players.length ? index + 1 : null;
       if (text.trim() !== "") {
-        focusRelative(index, 1);
-        void commit(player.puuid, text);
+        if (next !== null) focusPlayer(next);
+        else focusAfterRender.current = player.puuid;
+        void commitField(player.puuid, text);
       } else {
-        // Puste pole się zamyka (wraca ramka), a kursor idzie do następnego otwartego pola.
-        focusRelative(index, 1);
+        // Puste pole się zamyka (wraca ramka), a kursor idzie do następnego gracza.
+        if (next !== null) focusPlayer(next);
+        else focusAfterRender.current = player.puuid;
         dropDraft(player.puuid);
         stopEditing(player.puuid);
       }
@@ -195,11 +180,12 @@ export function Postgame({
       dropDraft(player.puuid);
       stopEditing(player.puuid);
     } else if (event.key === "Tab") {
-      // Tab przechodzi do pola następnego gracza tylko wtedy, gdy takie jest otwarte;
-      // w przeciwnym razie przeglądarka prowadzi dalej (na „Zapisz”).
-      if (nextFieldIndex(index, present, event.shiftKey ? -1 : 1) === null) return;
+      // Tab pomija pole: przechodzi do następnego/poprzedniego gracza bez zapisywania tekstu.
+      // Za skrajnym graczem fokus idzie dalej domyślnym zachowaniem przeglądarki.
+      const next = event.shiftKey ? index - 1 : index + 1;
+      if (next < 0 || next >= players.length) return;
       event.preventDefault();
-      focusRelative(index, event.shiftKey ? -1 : 1);
+      focusPlayer(next);
     }
   };
 
@@ -209,11 +195,9 @@ export function Postgame({
     return <Chip kind={chip.kind}>{chip.label}</Chip>;
   };
   const kda = (player: PostgamePlayer) =>
-    player.kills === null || player.deaths === null || player.assists === null ? (
-      <span>—</span>
-    ) : (
-      <span>{formatKda({ kills: player.kills, deaths: player.deaths, assists: player.assists })}</span>
-    );
+    player.kills === null || player.deaths === null || player.assists === null
+      ? null
+      : formatKda({ kills: player.kills, deaths: player.deaths, assists: player.assists });
   const third = (player: PostgamePlayer) =>
     view.ownerWin === null ? (
       <span className="val">—</span>
@@ -235,8 +219,7 @@ export function Postgame({
       <div className="cell">{result(player.win)}</div>
       <div className="cell">
         <span className="val kda">
-          <span className="tag">K/D/A</span>
-          {kda(player)}
+          <Kda value={kda(player)} />
         </span>
       </div>
       <div className="cell">{last}</div>
@@ -245,86 +228,64 @@ export function Postgame({
 
   const noteArea = (player: PostgamePlayer, index: number) => {
     const saved = notes.get(player.puuid);
-    const area = (content: React.ReactNode) => (
-      <div
-        className="notearea"
-        data-testid={`note-field-${player.puuid}`}
-        ref={(element) => {
+    let content;
+    if (!saved && !isOpen(player)) {
+      content = (
+        <AddNoteButton
+          label={t("notes.addForPlayer", { name: playerName(player) })}
+          testId={`note-add-${player.puuid}`}
+          onClick={() => openNew(player)}
+        />
+      );
+    } else if (saved && !editing.has(player.puuid)) {
+      content = (
+        <SavedNote
+          note={saved}
+          onEdit={() => {
+            setDraft(player.puuid, saved.text);
+            focusAfterRender.current = player.puuid;
+            setEditing((current) => new Set(current).add(player.puuid));
+          }}
+        />
+      );
+    } else {
+      const value = drafts.get(player.puuid) ?? "";
+      const editingThis = editing.has(player.puuid);
+      content = (
+        <NoteField
+          value={value}
+          saved={editingThis}
+          placeholder={t("notes.placeholder")}
+          ariaLabel={t("notes.forPlayer", { name: playerName(player) })}
+          inputRef={(element) => {
+            if (element) inputs.current.set(player.puuid, element);
+            else inputs.current.delete(player.puuid);
+          }}
+          // Kursor od razu w pierwszym polu.
+          autoFocus={index === present[0]}
+          onChange={(text) => setDraft(player.puuid, text)}
+          onKeyDown={handleKeys(player, index)}
+          onSave={() => void commitField(player.puuid, value)}
+          onDelete={() => void trashField(player)}
+        />
+      );
+    }
+    const error = errors.get(player.puuid);
+    return (
+      <NoteArea
+        testId={`note-field-${player.puuid}`}
+        areaRef={(element) => {
           if (element) areas.current.set(player.puuid, element);
           else areas.current.delete(player.puuid);
         }}
       >
         {content}
-        {errors.get(player.puuid) !== undefined && (
+        {error !== undefined && (
           <p className="note-error" role="alert">
-            {errors.get(player.puuid)}
+            {error}
           </p>
         )}
-      </div>
-    );
-    if (!saved && !isOpen(player)) {
-      return area(
-        <button
-          type="button"
-          className="addnote"
-          data-testid={`note-add-${player.puuid}`}
-          aria-label={t("notes.addForPlayer", { name: playerName(player) })}
-          onClick={() => openNew(player)}
-        >
-          {t("notes.add")}
-        </button>,
-      );
-    }
-    if (saved && !editing.has(player.puuid)) {
-      return area(
-        <div className="saved">
-          <span className="txt">📝 „{saved.text}”</span>
-          <IconButton
-            label={t("common.edit")}
-            onClick={() => {
-              setDraft(player.puuid, saved.text);
-              focusAfterRender.current = player.puuid;
-              setEditing((current) => new Set(current).add(player.puuid));
-            }}
-          >
-            <IconEdit />
-          </IconButton>
-        </div>,
-      );
-    }
-    const value = drafts.get(player.puuid) ?? "";
-    const editingThis = editing.has(player.puuid);
-    return area(
-      <div className={`field${editingThis ? " edit" : ""}`}>
-        <input
-          ref={(element) => {
-            if (element) inputs.current.set(player.puuid, element);
-            else inputs.current.delete(player.puuid);
-          }}
-          value={value}
-          placeholder={t("notes.placeholder")}
-          aria-label={t("notes.forPlayer", { name: playerName(player) })}
-          // Kursor od razu w pierwszym polu.
-          autoFocus={index === present[0]}
-          onChange={(event) => setDraft(player.puuid, event.target.value)}
-          onKeyDown={handleKeys(player, index)}
-        />
-        <IconButton
-          label={t("common.save")}
-          kind="btn"
-          disabled={value.trim() === ""}
-          onClick={() => void commit(player.puuid, value)}
-        >
-          <IconCheck />
-        </IconButton>
-        <IconButton
-          label={t("common.delete")}
-          kind="btn danger"
-          onClick={() => void trash(player)}
-        >
-          <IconTrash />
-        </IconButton>
-      </div>,
+      </NoteArea>
     );
   };
 

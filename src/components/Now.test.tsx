@@ -1,38 +1,9 @@
 import { readFileSync } from "node:fs";
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { LobbyView, MatchLine, NowPlayer, NowView, Summary } from "../types";
+import { historyFixture as history } from "../test/fixtures";
+import type { LobbyView, MatchLine, NowPlayer, NowView } from "../types";
 import { Now } from "./Now";
-
-const history: { summary: Summary; lastMatch: MatchLine } = {
-  summary: {
-    matches: 3,
-    allies: 3,
-    enemies: 0,
-    wins: 2,
-    losses: 1,
-    avgKda: [7.3, 3.5, 9],
-    firstAtMs: 1,
-    lastAtMs: 2,
-    gamesSinceLast: 0,
-    champions: [],
-    notesCount: 0,
-  },
-  lastMatch: {
-    gameId: 9,
-    createdAtMs: 2,
-    gamesSince: 0,
-    queueName: "Szybka Gra",
-    isAlly: true,
-    ownerWin: false,
-    championId: 18,
-    kills: 7,
-    deaths: 9,
-    assists: 2,
-    statsFetched: true,
-    durationS: 1200,
-  },
-};
 
 function player(puuid: string, gameName: string, isAlly: boolean, known: boolean): NowPlayer {
   return {

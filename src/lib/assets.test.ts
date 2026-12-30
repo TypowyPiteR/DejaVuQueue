@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api";
+import { applyLanguage } from "../i18n";
 import { championInitial, championName, invalidateChampionNames, loadChampionNames, loadIcon, resetAssetCache } from "./assets";
 
 const assetUrl = vi.mocked(api.assetUrl);
@@ -51,6 +52,10 @@ describe("nazwy postaci", () => {
     championNames.mockReset();
   });
 
+  afterEach(async () => {
+    await applyLanguage("pl");
+  });
+
   it("ładowane raz; litera nazwy zamiast znaku zapytania", async () => {
     expect(championInitial(1)).toBe("?");
     championNames.mockResolvedValue(
@@ -83,7 +88,7 @@ describe("nazwy postaci", () => {
     expect(championInitial(1)).toBe("A");
   });
 
-  it("spóźniona odpowiedź w starym języku nie nadpisuje nazw po zmianie języka", async () => {
+  it("spóźniona odpowiedź sprzed unieważnienia nie nadpisuje nowszych nazw", async () => {
     let resolveOld: (value: Map<number, string>) => void = () => {};
     championNames.mockImplementationOnce(
       () =>
@@ -100,5 +105,18 @@ describe("nazwy postaci", () => {
     await stale;
 
     expect(championName(1)).toBe("Annie EN");
+  });
+
+  it("zmiana języka interfejsu nie czyta nazw postaci od nowa — przychodzą z klienta w jego języku", async () => {
+    championNames.mockResolvedValue(new Map([[1, "Annie"]]));
+    await loadChampionNames();
+    expect(championName(1)).toBe("Annie");
+    championNames.mockClear();
+
+    await applyLanguage("en");
+
+    // Rdzeń podaje nazwy postaci z listy klienta, niezależnie od języka interfejsu.
+    expect(championNames).not.toHaveBeenCalled();
+    expect(championName(1)).toBe("Annie");
   });
 });

@@ -26,23 +26,28 @@ function inQueue(phase: string | null | undefined): boolean {
   return phase === "Matchmaking" || phase === "ReadyCheck";
 }
 
-/** Który ekran stanu pokazać: błąd działania, klient niedostępny, klient wyłączony, mecz poza
- *  zakresem, kolejka, czekanie. */
-function idleState(
+/** Który ekran stanu pokazać i co mówi: błąd działania, klient niedostępny, klient wyłączony,
+ *  mecz poza zakresem, kolejka, czekanie. Jedno miejsce decyduje o priorytecie stanów —
+ *  `hideLobby` mówi, czy stan klienta albo mecz poza zakresem wygrywa z lobby (błąd działania
+ *  nie zasłania lobby). */
+function screenState(
   problem: Problem | null,
   clientChecked: boolean,
   clientConnected: boolean,
   phase: string | null | undefined,
   outside: Outside | null | undefined,
-): Idle {
-  if (problem?.kind === "failure") return "failure";
+): { state: Idle; detail?: string; hideLobby: boolean } {
+  // Stany klienta (niedostępny, wyłączony) i mecz poza zakresem wygrywają z lobby.
+  const hideLobby =
+    Boolean(outside) || (clientChecked && (problem?.kind === "unreachable" || !clientConnected));
+  if (problem?.kind === "failure") return { state: "failure", detail: problem.text, hideLobby };
   // Klient jeszcze nie sprawdzony: stan neutralny to czekanie, bez „klienta wyłączonego”
   // i bez „niedostępnego” (inaczej na starcie mignąłby brak klienta).
-  if (!clientChecked) return "waiting";
-  if (problem?.kind === "unreachable") return "unreachable";
-  if (!clientConnected) return "off";
-  if (outside) return `outside-${outside}`;
-  return inQueue(phase) ? "queued" : "waiting";
+  if (!clientChecked) return { state: "waiting", hideLobby };
+  if (problem?.kind === "unreachable") return { state: "unreachable", detail: problem.text, hideLobby };
+  if (!clientConnected) return { state: "off", hideLobby };
+  if (outside) return { state: `outside-${outside}`, hideLobby };
+  return { state: inQueue(phase) ? "queued" : "waiting", hideLobby };
 }
 
 /** Ekran stanu: ikona, duży napis i — przy problemie — jego komunikat. */
@@ -117,11 +122,8 @@ export function Now({
   // zostawia je także w fazach przedgry meczu, więc karty meczu zastępują je bez mignięcia
   // czekania. Stan klienta (wyłączony, niedostępny) i mecz poza zakresem wygrywają z lobby;
   // błąd działania nie zasłania go [zgłoszenie 12, pkt 6] — zostaje znacznikiem w linii tytułowej.
-  const clientState =
-    (problem?.kind === "unreachable" && clientChecked) ||
-    (clientChecked && !clientConnected) ||
-    Boolean(outside);
-  const shownLobby = !view && !unknown && !clientState && lobby ? lobby : null;
+  const info = screenState(problem, clientChecked, clientConnected, phase, outside);
+  const shownLobby = !view && !unknown && !info.hideLobby && lobby ? lobby : null;
   const failure = problem?.kind === "failure" ? problem : null;
 
   return (
@@ -160,16 +162,7 @@ export function Now({
       {shownLobby && (
         <Lobby view={shownLobby} searching={inQueue(phase)} problem={failure} />
       )}
-      {!view && !unknown && !shownLobby && (
-        <Status
-          state={idleState(problem, clientChecked, clientConnected, phase, outside)}
-          detail={
-            problem?.kind === "failure" || (clientChecked && problem?.kind === "unreachable")
-              ? problem.text
-              : undefined
-          }
-        />
-      )}
+      {!view && !unknown && !shownLobby && <Status state={info.state} detail={info.detail} />}
     </div>
   );
 }

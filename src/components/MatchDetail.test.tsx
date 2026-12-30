@@ -4,43 +4,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api";
 import { resetAssetCache } from "../lib/assets";
 import { resetGameCache } from "../lib/game";
-import type { MatchPlayerDetail, PlayerStats } from "../types";
+import { playerStatsFixture as stats } from "../test/fixtures";
+import type { MatchPlayerDetail } from "../types";
 import { MatchDetail } from "./MatchDetail";
 
 const matchPlayerDetail = vi.mocked(api.matchPlayerDetail);
 const itemMeta = vi.mocked(api.itemMeta);
 const spellNames = vi.mocked(api.spellNames);
 const perkNames = vi.mocked(api.perkNames);
-
-const stats: PlayerStats = {
-  champLevel: 17,
-  kills: 14,
-  deaths: 5,
-  assists: 9,
-  goldEarned: 15_333,
-  totalDamageDealtToChampions: 32_366,
-  magicDamageDealtToChampions: 2_000,
-  physicalDamageDealtToChampions: 26_000,
-  trueDamageDealtToChampions: 4_366,
-  totalDamageTaken: 20_000,
-  damageSelfMitigated: 17_552,
-  totalHeal: 4_000,
-  timeCCingOthers: 12,
-  totalMinionsKilled: 12,
-  visionScore: 0,
-  wardsPlaced: 0,
-  wardsKilled: 0,
-  turretKills: 0,
-  inhibitorKills: 0,
-  doubleKills: 2,
-  tripleKills: 0,
-  quadraKills: 0,
-  pentaKills: 0,
-  largestKillingSpree: 5,
-  longestTimeSpentLiving: 193,
-  firstBloodKill: true,
-  firstTowerKill: null,
-};
 
 const detail: MatchPlayerDetail = {
   // Ostatni slot to przedmiot dodatkowy; dwa środkowe są puste.
@@ -50,8 +21,6 @@ const detail: MatchPlayerDetail = {
   perkPrimaryStyle: null,
   perkSubStyle: null,
   stats,
-  teamKills: 31,
-  teamGold: 72_000,
   durationS: 1060,
 };
 

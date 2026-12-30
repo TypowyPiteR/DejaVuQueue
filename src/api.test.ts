@@ -14,14 +14,41 @@ describe("api", () => {
   it("ustawienia idą do rdzenia pod nazwami camelCase, brak zmiany jako null", async () => {
     vi.mocked(invoke).mockClear();
 
-    await actual.api.setSettings({ wakeOnGame: true, windowSize: "1920x1080" });
+    await actual.api.setSettings({ wakeOnGame: true, windowSize: "1792x1120" });
 
     expect(invoke).toHaveBeenCalledWith("set_settings", {
       autostart: null,
       checkUpdates: null,
       language: null,
       wakeOnGame: true,
-      windowSize: "1920x1080",
+      windowSize: "1792x1120",
     });
+  });
+
+  it("listy nazw z rdzenia są mapami z numerycznymi identyfikatorami", async () => {
+    vi.mocked(invoke).mockClear();
+
+    vi.mocked(invoke).mockResolvedValueOnce({ "4": "Błysk", "14": "Wyczerpanie" });
+    expect(await actual.api.spellNames()).toEqual(
+      new Map([
+        [4, "Błysk"],
+        [14, "Wyczerpanie"],
+      ]),
+    );
+
+    vi.mocked(invoke).mockResolvedValueOnce({ "8005": "Precyzja" });
+    expect(await actual.api.perkNames()).toEqual(new Map([[8005, "Precyzja"]]));
+
+    vi.mocked(invoke).mockResolvedValueOnce({ "4": "Annie", "64": "Lee Sin" });
+    expect(await actual.api.championNames()).toEqual(
+      new Map([
+        [4, "Annie"],
+        [64, "Lee Sin"],
+      ]),
+    );
+
+    expect(invoke).toHaveBeenCalledWith("spell_names");
+    expect(invoke).toHaveBeenCalledWith("perk_names");
+    expect(invoke).toHaveBeenCalledWith("champion_names");
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MatchLine, NowPlayer, Summary } from "../types";
-import { isFirstMeeting, playerName, splitByRelation } from "./players";
+import { isFirstMeeting, playerName } from "./players";
 
 const line: MatchLine = {
   gameId: 1,
@@ -44,15 +44,6 @@ function player(puuid: string, isAlly: boolean, withHistory: boolean): NowPlayer
     recentMatches: withHistory ? [line] : [],
   };
 }
-
-describe("splitByRelation", () => {
-  it("grupuje graczy na sojuszników i przeciwników według isAlly", () => {
-    const groups = splitByRelation([player("a", true, true), player("e", false, true), player("a2", true, false)]);
-
-    expect(groups.allies.map((player) => player.puuid)).toEqual(["a", "a2"]);
-    expect(groups.enemies.map((player) => player.puuid)).toEqual(["e"]);
-  });
-});
 
 describe("isFirstMeeting", () => {
   it("oznacza gracza bez historii jako spotkanego pierwszy raz", () => {

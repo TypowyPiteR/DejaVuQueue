@@ -2,6 +2,8 @@
    pole notatki i przyciski jak na ekranie „Koniec gry”. */
 
 .history {
+  /* Rozmiar pól notatki i przycisków na tym ekranie (na „Końcu gry” 32 px — spec napraw §7.5). */
+  --note-size: 34px;
   background: var(--bg);
   color: var(--text);
   height: 100%;
@@ -27,7 +29,7 @@
   align-items: center;
   gap: 8px;
   background: #0f1823;
-  border: 1px solid #2a3b52;
+  border: 1px solid var(--border);
   border-radius: 999px;
   padding: 0 14px;
   height: 34px;
@@ -100,7 +102,7 @@
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: thin;
-  scrollbar-color: #2a3b52 transparent;
+  scrollbar-color: var(--border) transparent;
 }
 
 .history .list-body::-webkit-scrollbar {
@@ -109,7 +111,7 @@
 }
 
 .history .list-body::-webkit-scrollbar-thumb {
-  background: #2a3b52;
+  background: var(--border);
   border-radius: 999px;
 }
 
@@ -271,7 +273,7 @@
   border-radius: 10px;
   padding: 14px 16px;
   scrollbar-width: thin;
-  scrollbar-color: #2a3b52 transparent;
+  scrollbar-color: var(--border) transparent;
   container-type: inline-size;
 }
 
@@ -281,7 +283,7 @@
 }
 
 .history .detail::-webkit-scrollbar-thumb {
-  background: #2a3b52;
+  background: var(--border);
   border-radius: 999px;
 }
 
@@ -408,13 +410,13 @@
   left: 50%;
   top: calc(100% + 6px);
   transform: translateX(-50%);
-  background: rgba(3, 8, 14, 0.97);
+  background: var(--tip-bg);
   color: var(--text);
   font-size: 12px;
   font-weight: 500;
   padding: 4px 9px;
   border-radius: 5px;
-  border: 1px solid #2a3b52;
+  border: 1px solid var(--border);
   white-space: nowrap;
   opacity: 0;
   pointer-events: none;
@@ -467,12 +469,12 @@
 }
 
 .history .match:hover {
-  border-color: #34507a;
+  border-color: var(--border-hover);
   background: #13202f;
 }
 
 .history .match.open {
-  border-color: #34507a;
+  border-color: var(--border-hover);
 }
 
 /* Kolumny wiersza meczu: łączna szerokość sztywnych kolumn mieści się w minimalnym oknie (720 px),
@@ -728,8 +730,8 @@ button.m-row {
   padding: 0 7px 1px;
   border: 1px solid rgba(200, 155, 60, 0.55);
   border-radius: 6px;
-  background: rgba(200, 155, 60, 0.08);
-  color: #e6c57a;
+  background: var(--gold-soft);
+  color: var(--gold-text);
   font-size: 10.5px;
   line-height: 1.5;
   white-space: nowrap;
@@ -771,204 +773,8 @@ button.m-row {
   font-size: 12px;
 }
 
-/* Notatka do meczu: złote pole albo ramka „Dodaj notatkę” */
-.history .notearea {
-  display: contents;
-}
-
-.history .saved {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 8px;
-  min-height: 34px;
-  padding: 3px 12px;
-  border-left: 3px solid var(--gold);
-  background: rgba(200, 155, 60, 0.08);
-  border-radius: 0 7px 7px 0;
-  white-space: nowrap;
-  overflow: hidden;
-  transition: background-color 0.15s ease;
-}
-
-.history .saved:hover {
-  background: rgba(200, 155, 60, 0.13);
-}
-
-.history .saved .txt {
-  flex: 1;
-  min-width: 0;
-  color: #e6c57a;
-  font-style: italic;
-  font-size: 14px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.history .field {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.history .field input {
-  flex: 1;
-  min-width: 0;
-  height: 34px;
-  background: #0f1823;
-  border: 1px solid #2a3b52;
-  border-radius: 7px;
-  color: var(--text);
-  font: inherit;
-  font-size: 14px;
-  padding: 0 12px;
-  outline: none;
-  cursor: text;
-  transition:
-    border-color 0.15s ease,
-    background-color 0.15s ease;
-}
-
-.history .field input::placeholder {
-  color: #5f7088;
-}
-
-.history .field input:focus {
-  border-color: var(--gold);
-}
-
-.history .field:not(.edit) input:hover:not(:focus) {
-  border-color: #34507a;
-}
-
-/* Edycja istniejącej notatki: pole ma złoty wygląd jak zapisana notatka */
-.history .field.edit input {
-  border-color: rgba(200, 155, 60, 0.55);
-  background: rgba(200, 155, 60, 0.08);
-  color: #e6c57a;
-  font-style: italic;
-}
-
-/* Przyciski ikonowe; nazwa w dymku po najechaniu */
-.history .btn,
-.history .iconbtn {
-  position: relative;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  cursor: pointer;
-  transition:
-    filter 0.15s ease,
-    background-color 0.15s ease,
-    border-color 0.15s ease,
-    color 0.15s ease;
-}
-
-.history .btn {
-  width: 34px;
-  height: 34px;
-  border-radius: 7px;
-  border: 1px solid var(--gold);
-  background: var(--gold);
-  color: #0b1119;
-}
-
-.history .btn.danger {
-  background: transparent;
-  color: var(--red);
-  border-color: rgba(227, 85, 106, 0.55);
-}
-
-.history .iconbtn {
-  width: 26px;
-  height: 26px;
-  border-radius: 5px;
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--muted);
-}
-
-.history .btn svg {
-  width: 62%;
-  height: 62%;
-}
-
-.history .iconbtn svg {
-  width: 62%;
-  height: 62%;
-}
-
-.history .btn::after,
-.history .iconbtn::after {
-  content: attr(data-tip);
-  position: absolute;
-  left: 50%;
-  bottom: calc(100% + 6px);
-  transform: translateX(-50%);
-  background: rgba(3, 8, 14, 0.97);
-  color: var(--text);
-  font-size: 12px;
-  font-weight: 500;
-  padding: 4px 9px;
-  border-radius: 5px;
-  border: 1px solid #2a3b52;
-  white-space: nowrap;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.12s;
-  z-index: 30;
-}
-
-.history .btn:hover::after,
-.history .iconbtn:hover::after {
-  opacity: 1;
-}
-
-.history .btn:hover {
-  filter: brightness(1.12);
-}
-
-.history .btn.danger:hover {
-  background: rgba(227, 85, 106, 0.14);
-}
-
-.history .iconbtn:hover {
-  color: var(--text);
-  border-color: #34507a;
-}
-
-/* Ramka „Dodaj notatkę”: przerywana, na całym miejscu, które zajmie edytor po kliknięciu */
-.history .addnote {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 34px;
-  margin-top: 8px;
-  padding: 0;
-  background: transparent;
-  border: 1px dashed #2a3b52;
-  border-radius: 7px;
-  color: #5f7088;
-  font: inherit;
-  font-size: 14px;
-  font-style: italic;
-  cursor: pointer;
-  transition:
-    border-color 0.15s ease,
-    color 0.15s ease;
-}
-
-.history .addnote:hover,
-.history .addnote:focus-visible {
-  border-color: #34507a;
-  color: var(--text);
-  outline: none;
-}
-
+/* Pole notatki, jej przyciski i zapisana notatka: wspólne reguły są w cards.css
+   (tu rozmiar ekranu w --note-size i położenie dymka przycisku w zapisanej notatce). */
 .history .saved .iconbtn::after {
   left: auto;
   right: 0;

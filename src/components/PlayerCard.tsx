@@ -10,6 +10,7 @@ import type { NowPlayer } from "../types";
 import { Popover } from "./Popover";
 import { Chip, relationChip, resultChip } from "./ui/Chip";
 import { IconChart, IconClock } from "./ui/Icons";
+import { Kda } from "./ui/Kda";
 import { Portrait } from "./ui/Portrait";
 
 type Tip = "right" | "left" | "up-right" | "up-left";
@@ -88,7 +89,7 @@ export function PlayerCard({
       <Portrait championId={player.championId} iconId={iconId} initial={initial} />
       <span className="name">{playerName(player)}</span>
       {isMe && <span className="me">{t("common.me")}</span>}
-      {!isMe && player.latestNote && <span className="note">📝 „{player.latestNote}”</span>}
+      {!isMe && player.latestNote && <span className="note">{t("common.savedNote", { text: player.latestNote })}</span>}
     </div>
   );
   const summary = player.summary;
@@ -153,8 +154,7 @@ export function PlayerCard({
           </Cell>
           <Cell tip={t("common.tip.lastKda")}>
             <div className="val small kda">
-              <span className="tag">K/D/A</span>
-              {last.statsFetched ? formatKda(last) : "—"}
+              <Kda value={last.statsFetched ? formatKda(last) : null} />
             </div>
           </Cell>
           <Cell tip={t("common.tip.lastChampion")} edge="right">

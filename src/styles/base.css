@@ -11,6 +11,12 @@
   --card: #16222f;
   --field: #0f1823;
   --text: #e9edf3;
+  /* Dymki, obramowania i złote akcenty powtarzane w arkuszach ekranów */
+  --tip-bg: rgba(3, 8, 14, 0.97);
+  --border: #2a3b52;
+  --border-hover: #34507a;
+  --gold-text: #e6c57a;
+  --gold-soft: rgba(200, 155, 60, 0.08);
   /* Karta gracza: najniższa wysokość (mieści treść karty) i najwyższa — wyżej okno tylko
      dodaje miejsce nad i pod blokiem kart */
   --card-min: 144px;
@@ -176,7 +182,7 @@ button {
 
 /* Aktywna zakładka: złota ikona z podpisem i złota linia u dołu */
 .dqctl.dqtab.on {
-  color: #e6c57a;
+  color: var(--gold-text);
   border-bottom: 2px solid var(--gold);
 }
 

@@ -4,27 +4,22 @@
 
 import { Fragment, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { KeyboardEvent, ReactNode } from "react";
+import type { KeyboardEvent } from "react";
 import { api } from "../api";
 import { message } from "../lib/errors";
-import {
-  formatDuration,
-  formatEncounter,
-  formatKda,
-  formatMatches,
-  formatNotes,
-  formatPlayers,
-  formatWhen,
-} from "../lib/format";
+import { formatMatches, formatNotes, formatPlayers, formatWhen } from "../lib/format";
 import type { MatchDraft } from "../lib/notes";
 import { playerName } from "../lib/players";
 import { decimal } from "../lib/stats";
 import type { NoteRecord, PlayerListRow, PlayerMatch, PlayerPage } from "../types";
-import { MatchDetail } from "./MatchDetail";
-import { Chip, relationChip, resultChip } from "./ui/Chip";
-import { IconCheck, IconChevron, IconEdit, IconSearch, IconTrash } from "./ui/Icons";
-import { IconButton } from "./ui/IconButton";
+import { HistoryMatch } from "./HistoryMatch";
+import { AddNoteButton, NoteArea, NoteField, SavedNote } from "./NoteArea";
+import { IconSearch } from "./ui/Icons";
+import { Kda } from "./ui/Kda";
 import { Portrait } from "./ui/Portrait";
+import { useNoteEditing } from "./useNoteEditing";
+import { usePlayerPage } from "./usePlayerPage";
+import { useTipPlacement } from "./useTipPlacement";
 
 /** Ilu graczy pokazuje lista naraz. */
 const PAGE = 60;
@@ -33,9 +28,6 @@ const SEARCH_DELAY_MS = 150;
 
 type SaveNote = (puuid: string, gameId: number, text: string) => Promise<NoteRecord>;
 type DeleteNote = (puuid: string, gameId: number) => Promise<boolean>;
-
-/** Miejsce potrzebne dymkowi pod elementem: wysokość dymka z odstępem. */
-const TIP_SPACE = 34;
 
 export function History({
   saveNote,
@@ -56,6 +48,8 @@ export function History({
   const [limit, setLimit] = useState(PAGE);
   const [rows, setRows] = useState<PlayerListRow[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
+  // Komunikat nieudanego zapisu szkicu przy zmianie strony gracza.
+  const [selectError, setSelectError] = useState<string | null>(null);
   const { t } = useTranslation();
   const drafts = useRef<MatchDraft[]>([]);
   const reportUp = useRef(onDraftsChange);
@@ -94,14 +88,20 @@ export function History({
     reportUp.current?.(current);
   };
 
-  const select = (puuid: string) => {
+  // Niezapisany tekst notatki na stronie, która znika, jest zapisywany [D20]. Gdy zapis się
+  // nie uda, strona zostaje z tekstem w polu i komunikatem — szkic nie przepada.
+  const select = async (puuid: string) => {
     if (puuid === selected) return;
-    // Niezapisany tekst notatki na stronie, która znika, jest zapisywany [D20].
-    drafts.current
-      .filter((note) => note.text.trim() !== "")
-      .forEach((note) => {
-        void saveNote(note.puuid, note.gameId, note.text).catch(() => null);
-      });
+    const leaving = drafts.current.filter((note) => note.text.trim() !== "");
+    if (leaving.length > 0) {
+      try {
+        await Promise.all(leaving.map((note) => saveNote(note.puuid, note.gameId, note.text)));
+      } catch (problem) {
+        setSelectError(message(problem));
+        return;
+      }
+    }
+    setSelectError(null);
     report([]);
     setSelected(puuid);
   };
@@ -111,7 +111,7 @@ export function History({
   // znikającej strony został zapisany [recenzja pełna].
   useEffect(() => {
     if (rows.length === 0 || rows.some((row) => row.puuid === selected)) return;
-    select(rows[0].puuid);
+    void select(rows[0].puuid);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, selected]);
 
@@ -151,7 +151,7 @@ export function History({
                 key={row.puuid}
                 className={row.puuid === selected ? "prow sel" : "prow"}
                 aria-pressed={row.puuid === selected}
-                onClick={() => select(row.puuid)}
+                onClick={() => void select(row.puuid)}
               >
                 <Portrait championId={row.lastChampionId} size="mini" />
                 <span className="n">{playerName(row)}</span>
@@ -179,6 +179,8 @@ export function History({
             deleteNote={deleteNote}
             report={report}
             currentGameId={currentGameId}
+            switchError={selectError}
+            onSwitchErrorCleared={() => setSelectError(null)}
           />
         )}
       </div>
@@ -193,79 +195,41 @@ function PlayerPanel({
   deleteNote,
   report,
   currentGameId,
+  switchError,
+  onSwitchErrorCleared,
 }: {
   puuid: string;
   saveNote: SaveNote;
   deleteNote: DeleteNote;
   report: (drafts: MatchDraft[]) => void;
   currentGameId?: number | null;
+  /** Komunikat nieudanego zapisu szkicu przy zmianie gracza. */
+  switchError?: string | null;
+  onSwitchErrorCleared?: () => void;
 }) {
-  const [page, setPage] = useState<PlayerPage | null | undefined>(undefined);
   // Notatki znane stronie: z danych, potem aktualizowane po zapisie i usunięciu.
-  const [notes, setNotes] = useState<Map<number, NoteRecord>>(new Map());
+  const { notes, setNotes, errors, clearErrors, commit, trash } = useNoteEditing<number>({
+    save: (gameId, text) => saveNote(puuid, gameId, text),
+    remove: (gameId) => deleteNote(puuid, gameId),
+  });
   const [notesCount, setNotesCount] = useState(0);
   // Otwarte pola notatek: mecz → tekst.
   const [fields, setFields] = useState<Map<number, string>>(new Map());
-  // Nieudany zapis albo usunięcie notatki.
-  const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
   const { t } = useTranslation();
-  // Element, którego dymek jest teraz otwarty do góry (patrz `placeTip`), i ten, na którym
-  // stoi wskaźnik.
-  const flippedTip = useRef<HTMLElement | null>(null);
-  const hoveredTip = useRef<HTMLElement | null>(null);
+  const { tipOver, tipScroll, tipLeave } = useTipPlacement();
 
-  // Panel gracza się przewija: dymek elementu przy jego dolnej krawędzi otwiera się nad
-  // elementem, bo w dół byłby ucięty. Odległość od krawędzi bywa przy każdym najechaniu inna
-  // (panel się przewinął, okno zmieniło rozmiar), więc zawsze liczy się od nowa.
-  const placeTip = (panel: HTMLElement, target: HTMLElement | null) => {
-    const roomBelow = target
-      ? panel.getBoundingClientRect().bottom - target.getBoundingClientRect().bottom
-      : Infinity;
-    flippedTip.current?.classList.remove("tip-up");
-    flippedTip.current = null;
-    if (target && roomBelow < TIP_SPACE) {
-      target.classList.add("tip-up");
-      flippedTip.current = target;
-    }
+  const loaded = (page: PlayerPage) => {
+    setNotes(
+      new Map(
+        page.matches
+          .filter((match) => match.note)
+          .map((match) => [match.line.gameId, match.note as NoteRecord]),
+      ),
+    );
+    setNotesCount(page.summary.notesCount);
   };
-
-  const tipOver = (event: React.MouseEvent<HTMLDivElement>) => {
-    const target = (event.target as HTMLElement).closest<HTMLElement>("[data-tip]");
-    hoveredTip.current = target;
-    placeTip(event.currentTarget, target);
-  };
-
-  // Wskaźnik stoi na elemencie, a panel się przewija: dolna krawędź zmienia odległość.
-  const tipScroll = (event: React.UIEvent<HTMLDivElement>) => {
-    const target = hoveredTip.current;
-    if (target?.isConnected) placeTip(event.currentTarget, target);
-  };
-
-  useEffect(() => {
-    let alive = true;
-    setPage(undefined);
-    api
-      .playerPage(puuid)
-      .then((loaded) => {
-        if (!alive) return;
-        setPage(loaded);
-        setNotes(
-          new Map(
-            loaded.matches
-              .filter((match) => match.note)
-              .map((match) => [match.line.gameId, match.note as NoteRecord]),
-          ),
-        );
-        setNotesCount(loaded.summary.notesCount);
-      })
-      .catch(() => {
-        if (alive) setPage(null);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [puuid]);
+  const page = usePlayerPage(puuid, loaded);
 
   const latestReport = useRef(report);
   latestReport.current = report;
@@ -294,35 +258,22 @@ function PlayerPanel({
       return next;
     });
 
-  const commit = async (gameId: number, text: string) => {
-    try {
-      const record = await saveNote(puuid, gameId, text);
-      if (!notes.has(gameId)) setNotesCount((count) => count + 1);
-      setError(null);
-      setNotes((current) => new Map(current).set(gameId, record));
-      closeField(gameId);
-    } catch (problem) {
-      // Nieudany zapis: komunikat nad stroną gracza, pole zostaje otwarte z tekstem.
-      setError(message(problem));
-    }
+  const commitField = async (gameId: number, text: string) => {
+    const had = notes.has(gameId);
+    if (!(await commit(gameId, text))) return;
+    if (!had) setNotesCount((count) => count + 1);
+    clearErrors();
+    onSwitchErrorCleared?.();
+    closeField(gameId);
   };
 
   // Kosz: przy edycji usuwa zapisaną notatkę, przy nowym wpisie tylko zamyka pole.
-  const trash = async (gameId: number) => {
-    if (notes.has(gameId)) {
-      try {
-        await deleteNote(puuid, gameId);
-      } catch (problem) {
-        setError(message(problem));
-        return;
-      }
-      setNotes((current) => {
-        const next = new Map(current);
-        next.delete(gameId);
-        return next;
-      });
-      setNotesCount((count) => Math.max(0, count - 1));
-    }
+  const trashField = async (gameId: number) => {
+    const outcome = await trash(gameId);
+    if (outcome === "failed") return;
+    if (outcome === "deleted") setNotesCount((count) => Math.max(0, count - 1));
+    clearErrors();
+    onSwitchErrorCleared?.();
     closeField(gameId);
   };
 
@@ -332,7 +283,7 @@ function PlayerPanel({
       if (event.key === "Enter") {
         event.preventDefault();
         const text = event.currentTarget.value;
-        if (text.trim() !== "") void commit(gameId, text);
+        if (text.trim() !== "") void commitField(gameId, text);
       } else if (event.key === "Escape") {
         // Esc porzuca tekst i zamyka pole.
         event.preventDefault();
@@ -343,118 +294,31 @@ function PlayerPanel({
   const noteArea = (match: PlayerMatch) => {
     const gameId = match.line.gameId;
     const saved = notes.get(gameId) ?? null;
-    const area = (content: ReactNode) => (
-      <div className="notearea" data-testid={`note-${gameId}`}>
-        {content}
-      </div>
-    );
     const draft = fields.get(gameId);
+    let content;
     if (draft !== undefined) {
-      return area(
-        <div className={`field${saved ? " edit" : ""}`}>
-          <input
-            autoFocus
-            value={draft}
-            placeholder={t("notes.placeholder")}
-            aria-label={t("notes.placeholder")}
-            onChange={(event) => openField(gameId, event.target.value)}
-            onKeyDown={handleKeys(gameId)}
-          />
-          <IconButton
-            label={t("common.save")}
-            kind="btn"
-            disabled={draft.trim() === ""}
-            onClick={() => void commit(gameId, draft)}
-          >
-            <IconCheck />
-          </IconButton>
-          <IconButton label={t("common.delete")} kind="btn danger" onClick={() => void trash(gameId)}>
-            <IconTrash />
-          </IconButton>
-        </div>,
+      content = (
+        <NoteField
+          value={draft}
+          saved={saved !== null}
+          placeholder={t("notes.placeholder")}
+          ariaLabel={t("notes.placeholder")}
+          autoFocus
+          onChange={(text) => openField(gameId, text)}
+          onKeyDown={handleKeys(gameId)}
+          onSave={() => void commitField(gameId, draft)}
+          onDelete={() => void trashField(gameId)}
+        />
+      );
+    } else if (saved) {
+      content = <SavedNote note={saved} onEdit={() => openField(gameId, saved.text)} />;
+    } else {
+      // Bez notatki: przerywana ramka na całym miejscu edytora, nie przycisk „+” [zgłoszenie 5, pkt 9].
+      content = (
+        <AddNoteButton label={t("notes.placeholder")} onClick={() => openField(gameId, "")} />
       );
     }
-    if (saved) {
-      return area(
-        <div className="saved">
-          <span className="txt">📝 „{saved.text}”</span>
-          <IconButton label={t("common.edit")} onClick={() => openField(gameId, saved.text)}>
-            <IconEdit />
-          </IconButton>
-        </div>,
-      );
-    }
-    // Bez notatki: przerywana ramka na całym miejscu edytora, nie przycisk „+” [zgłoszenie 5, pkt 9].
-    return area(
-      <button
-        type="button"
-        className="addnote"
-        aria-label={t("notes.placeholder")}
-        onClick={() => openField(gameId, "")}
-      >
-        {t("notes.add")}
-      </button>,
-    );
-  };
-
-  const matchBlock = (match: PlayerMatch) => {
-    const { line } = match;
-    const isOpen = open.has(line.gameId);
-    const relation = relationChip(line.isAlly);
-    const result = line.statsFetched ? resultChip(line.ownerWin) : null;
-    // Tryb z czasem meczu w jednym tekście: „ARAM: Chaos (20:00)”; szkielet nie ma czasu.
-    const queue =
-      line.durationS === null ? line.queueName : `${line.queueName} (${formatDuration(line.durationS)})`;
-    const row = (
-      <>
-        <span className="chev" aria-hidden="true">
-          <IconChevron />
-        </span>
-        <span className="m-when">
-          {line.gameId === currentGameId
-            ? formatWhen(line.createdAtMs)
-            : formatEncounter(line.createdAtMs, line.gamesSince)}
-        </span>
-        <span className="m-queue" title={queue}>
-          {queue}
-        </span>
-        <span className="m-rel">
-          <Chip kind={relation.kind}>{relation.label}</Chip>
-        </span>
-        <span className="m-res">
-          {result ? <Chip kind={result.kind}>{result.label}</Chip> : <span className="m-none">—</span>}
-        </span>
-        <span className="m-kda">
-          {line.statsFetched ? (
-            <>
-              <span className="tag">K/D/A</span>
-              {formatKda(line)}
-            </>
-          ) : (
-            "—"
-          )}
-        </span>
-        <Portrait championId={line.championId} size="mini" />
-      </>
-    );
-    return (
-      <div key={line.gameId} className={isOpen ? "match open" : "match"} data-testid={`match-${line.gameId}`}>
-        {/* Każdy wiersz się rozwija [zgłoszenie 5, pkt 9]; mecz bez statystyk ma w miejscu
-            szczegółów jedną krótką informację. */}
-        <button type="button" className="m-row" aria-expanded={isOpen} onClick={() => toggle(line.gameId)}>
-          {row}
-        </button>
-        {isOpen &&
-          (line.statsFetched ? (
-            <MatchDetail gameId={line.gameId} puuid={puuid} />
-          ) : (
-            <div className="mx">
-              <span className="mx-t">{t("history.statsPending")}</span>
-            </div>
-          ))}
-        {noteArea(match)}
-      </div>
-    );
+    return <NoteArea testId={`note-${gameId}`}>{content}</NoteArea>;
   };
 
   if (page === undefined) {
@@ -476,16 +340,11 @@ function PlayerPanel({
   const avg = summary.avgKda?.map(decimal).join(" / ") ?? null;
   const champions = summary.champions.slice(0, 3);
   const portrait = champions[0]?.championId ?? page.matches[0]?.line.championId ?? 0;
+  const panelErrors = [...errors.values()];
+  const error = switchError ?? (panelErrors.length > 0 ? panelErrors[panelErrors.length - 1] : null);
 
   return (
-    <div
-      className="detail"
-      onMouseOver={tipOver}
-      onScroll={tipScroll}
-      onMouseLeave={() => {
-        hoveredTip.current = null;
-      }}
-    >
+    <div className="detail" onMouseOver={tipOver} onScroll={tipScroll} onMouseLeave={tipLeave}>
       {error !== null && (
         <p className="detail-error" role="alert">
           {error}
@@ -526,14 +385,7 @@ function PlayerPanel({
         </div>
         <div className="cell" data-tip={t("history.tip.avgKda")}>
           <span className="val avg">
-            {avg === null ? (
-              "—"
-            ) : (
-              <>
-                <span className="tag">K/D/A</span>
-                {avg}
-              </>
-            )}
+            <Kda value={avg} tag={false} />
           </span>
         </div>
         <div className="cell" data-tip={t("common.tip.lastSharedGame")}>
@@ -541,7 +393,18 @@ function PlayerPanel({
         </div>
       </div>
       <div className="sec">{t("common.sharedGames")}</div>
-      {page.matches.map(matchBlock)}
+      {page.matches.map((match) => (
+        <HistoryMatch
+          key={match.line.gameId}
+          match={match}
+          puuid={puuid}
+          currentGameId={currentGameId}
+          isOpen={open.has(match.line.gameId)}
+          onToggle={() => toggle(match.line.gameId)}
+        >
+          {noteArea(match)}
+        </HistoryMatch>
+      ))}
     </div>
   );
 }

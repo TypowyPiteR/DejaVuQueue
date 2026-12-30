@@ -78,7 +78,7 @@
 }
 
 :is(.now, .post) .pcard:hover {
-  border-color: #34507a;
+  border-color: var(--border-hover);
   background: #172534;
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
   z-index: 20;
@@ -312,4 +312,208 @@
   :is(.now, .post) .col.vs {
     margin-top: 14px;
   }
+}
+
+/* ---------- Notatka i jej przyciski: wspólne dla „Koniec gry” i „Historii” ---------- */
+/* Ramka „Dodaj notatkę”, otwarte pole z przyciskami i zapisana notatka. Ekrany różnią się tylko
+   rozmiarem (--note-size: 32 px na „Końcu gry”, 34 px w „Historii” — spec napraw §7.5). */
+
+:is(.post, .history) .notearea {
+  display: contents;
+}
+
+/* Ramka „Dodaj notatkę”: to samo miejsce co edytor, zanim zostanie otwarty */
+:is(.post, .history) .addnote {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: var(--note-size);
+  margin-top: 8px;
+  padding: 0;
+  background: transparent;
+  border: 1px dashed var(--border);
+  border-radius: 7px;
+  color: #5f7088;
+  font: inherit;
+  font-size: 14px;
+  font-style: italic;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+:is(.post, .history) .addnote:hover,
+:is(.post, .history) .addnote:focus-visible {
+  border-color: var(--border-hover);
+  color: var(--text);
+  outline: none;
+}
+
+/* Pole notatki */
+:is(.post, .history) .field {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+:is(.post, .history) .field input {
+  flex: 1;
+  min-width: 0;
+  height: var(--note-size);
+  background: var(--field);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  padding: 0 12px;
+  outline: none;
+  cursor: text;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease;
+}
+
+:is(.post, .history) .field input::placeholder {
+  color: #5f7088;
+}
+
+:is(.post, .history) .field input:focus {
+  border-color: var(--gold);
+}
+
+:is(.post, .history) .field:not(.edit) input:hover:not(:focus) {
+  border-color: var(--border-hover);
+}
+
+/* Edycja istniejącej notatki: pole ma złoty wygląd jak zapisana notatka */
+:is(.post, .history) .field.edit input {
+  border-color: rgba(200, 155, 60, 0.55);
+  background: var(--gold-soft);
+  color: var(--gold-text);
+  font-style: italic;
+}
+
+/* Przyciski ikonowe; nazwa pojawia się w dymku po najechaniu (otwiera się do góry,
+   żeby nie wychodzić poza ekran) */
+:is(.post, .history) .btn,
+:is(.post, .history) .iconbtn {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  transition:
+    filter 0.15s ease,
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+:is(.post, .history) .btn {
+  width: var(--note-size);
+  height: var(--note-size);
+  border-radius: 7px;
+  border: 1px solid var(--gold);
+  background: var(--gold);
+  color: #0b1119;
+}
+
+:is(.post, .history) .btn.danger {
+  background: transparent;
+  color: var(--red);
+  border-color: rgba(227, 85, 106, 0.55);
+}
+
+:is(.post, .history) .iconbtn {
+  width: 26px;
+  height: 26px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+}
+
+:is(.post, .history) .btn svg,
+:is(.post, .history) .iconbtn svg {
+  width: 62%;
+  height: 62%;
+}
+
+:is(.post, .history) .btn::after,
+:is(.post, .history) .iconbtn::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%);
+  background: var(--tip-bg);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  font-style: normal;
+  padding: 4px 9px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+  z-index: 30;
+}
+
+:is(.post, .history) .btn:hover::after,
+:is(.post, .history) .iconbtn:hover::after {
+  opacity: 1;
+}
+
+:is(.post, .history) .btn:hover {
+  filter: brightness(1.12);
+}
+
+:is(.post, .history) .btn.danger:hover {
+  background: rgba(227, 85, 106, 0.14);
+}
+
+:is(.post, .history) .iconbtn:hover {
+  color: var(--text);
+  border-color: var(--border-hover);
+}
+
+/* Zapisana notatka */
+:is(.post, .history) .saved {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+  min-height: var(--note-size);
+  padding: 3px 12px;
+  border-left: 3px solid var(--gold);
+  background: var(--gold-soft);
+  border-radius: 0 7px 7px 0;
+  white-space: nowrap;
+  overflow: hidden;
+  transition: background-color 0.15s ease;
+}
+
+:is(.post, .history) .saved:hover {
+  background: rgba(200, 155, 60, 0.13);
+}
+
+:is(.post, .history) .saved .txt {
+  flex: 1;
+  min-width: 0;
+  color: var(--gold-text);
+  font-style: italic;
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api";
 import i18n, { applyLanguage } from "../i18n";
-import type { SettingsView } from "../types";
+import type { SettingsView, WindowSizeKey } from "../types";
 import { Settings } from "./Settings";
 
 const getSettings = vi.mocked(api.getSettings);
@@ -245,7 +245,7 @@ describe("Settings", () => {
     document.documentElement.lang = "pl";
   });
 
-  it("wzbudzanie okna jest domyślnie wyłączone, a przełącznik zapisuje zmianę", async () => {
+  it("opcja „Pokaż okno aplikacji po wykryciu gry” jest domyślnie wyłączona, a przełącznik zapisuje zmianę", async () => {
     render(<Settings onClose={onClose} />);
     const wake = await screen.findByRole("switch", { name: "Pokaż okno aplikacji po wykryciu gry" });
     expect(wake).not.toBeChecked();
@@ -311,7 +311,7 @@ describe("Settings", () => {
   });
 
   it("brak listy rozmiarów okna nie wywraca ustawień", async () => {
-    getSettings.mockResolvedValue({ ...settings, windowSizes: undefined as unknown as string[] });
+    getSettings.mockResolvedValue({ ...settings, windowSizes: undefined as unknown as WindowSizeKey[] });
     render(<Settings onClose={onClose} />);
 
     expect(await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" })).toBeInTheDocument();

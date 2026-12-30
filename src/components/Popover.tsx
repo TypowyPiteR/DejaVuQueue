@@ -7,6 +7,7 @@ import { formatEncounter, formatKda } from "../lib/format";
 import { playerName } from "../lib/players";
 import type { NowPlayer } from "../types";
 import { Chip, relationChip, resultChip } from "./ui/Chip";
+import { Kda } from "./ui/Kda";
 import { Portrait } from "./ui/Portrait";
 
 export function Popover({
@@ -41,7 +42,7 @@ export function Popover({
       <div className="tip-h">
         {playerName(player)} <span>{t("common.sharedGames")}</span>
       </div>
-      {player.latestNote && <div className="tip-note">📝 „{player.latestNote}”</div>}
+      {player.latestNote && <div className="tip-note">{t("common.savedNote", { text: player.latestNote })}</div>}
       {player.recentMatches.length > 0 && (
         <div className="m">
           {player.recentMatches.map((match) => (
@@ -50,8 +51,7 @@ export function Popover({
               {relation(match.isAlly)}
               {result(match.ownerWin)}
               <span className="m-kda">
-                <span className="tag">K/D/A</span>
-                {match.statsFetched ? formatKda(match) : "—"}
+                <Kda value={match.statsFetched ? formatKda(match) : null} />
               </span>
               <span className="m-champ">
                 <Portrait championId={match.championId} size="mini" />

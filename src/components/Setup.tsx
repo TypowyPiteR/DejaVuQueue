@@ -5,9 +5,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../api";
 import { message } from "../lib/errors";
-
-/** Foldery synchronizowane w chmurze: dwa komputery naraz mogą uszkodzić bazę. */
-const SYNCED = /onedrive|dropbox|google drive/i;
+import { SYNCED_FOLDER } from "./cloudFolder";
 
 export function Setup({
   onComplete,
@@ -80,7 +78,7 @@ export function Setup({
               {t("setup.chooseFolder")}
             </button>
           </div>
-          {dir && SYNCED.test(dir) && (
+          {dir && SYNCED_FOLDER.test(dir) && (
             <p className="warn" role="alert">
               {t("setup.syncedWarning")}
             </p>

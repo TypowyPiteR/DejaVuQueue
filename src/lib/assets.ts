@@ -3,7 +3,6 @@
 // żeby ta sama ikona nie była żądana dwa razy.
 
 import { api } from "../api";
-import i18n from "../i18n";
 
 export type AssetKind = "champion" | "item" | "spell" | "perk" | "profile";
 
@@ -11,11 +10,77 @@ const icons = new Map<string, string>();
 const pending = new Map<string, Promise<string | null>>();
 const iconListeners = new Set<() => void>();
 
-let names: ReadonlyMap<number, string> | null = null;
-let namesLoading: Promise<void> | null = null;
-// Numer generacji: odpowiedź sprzed zmiany języka nie może nadpisać nazw w nowym języku.
-let namesGeneration = 0;
-const nameListeners = new Set<() => void>();
+/** Zasób nazw pobierany raz; trzyma licznik generacji, żeby spóźniona odpowiedź po
+ *  unieważnieniu nie nadpisała nowszej wartości (np. po zmianie języka interfejsu). */
+export interface LazyNames<T> {
+  /** Zapamiętana wartość albo `null`. */
+  get(): T | null;
+  /** Licznik zmian wartości — snapshot dla `useSyncExternalStore`. */
+  version(): number;
+  /** Ładuje raz; wynik `null` nie jest zapamiętywany, więc następna próba znów zapyta. */
+  load(fetch: () => Promise<T | null>): Promise<void>;
+  /** Unieważnia zapamiętaną wartość i ładuje od nowa. */
+  reload(fetch: () => Promise<T | null>): Promise<void>;
+  subscribe(listener: () => void): () => void;
+  /** Czyszczenie między testami. */
+  reset(): void;
+}
+
+/** Wspólny mechanizm pamięci nazw dla `assets.ts` i `game.ts`. */
+export function createLazyNames<T>(): LazyNames<T> {
+  let value: T | null = null;
+  let loading: Promise<void> | null = null;
+  // Numer generacji: odpowiedź sprzed unieważnienia nie może nadpisać nowej wartości.
+  let generation = 0;
+  let changes = 0;
+  const listeners = new Set<() => void>();
+
+  function load(fetch: () => Promise<T | null>): Promise<void> {
+    if (value !== null) return Promise.resolve();
+    loading ??= (async () => {
+      const generationAtStart = generation;
+      let loaded: T | null = null;
+      try {
+        loaded = await fetch();
+      } catch {
+        loaded = null;
+      }
+      if (generationAtStart !== generation) return;
+      if (loaded !== null) {
+        value = loaded;
+        changes += 1;
+      } else {
+        loading = null;
+      }
+      listeners.forEach((listener) => listener());
+    })();
+    return loading;
+  }
+
+  return {
+    get: () => value,
+    version: () => changes,
+    load,
+    reload: async (fetch) => {
+      generation += 1;
+      value = null;
+      loading = null;
+      await load(fetch);
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    reset: () => {
+      generation += 1;
+      value = null;
+      loading = null;
+      changes = 0;
+    },
+  };
+}
 
 const key = (kind: AssetKind, id: number) => `${kind}/${id}`;
 
@@ -53,50 +118,31 @@ export function subscribeIcons(listener: () => void): () => void {
   };
 }
 
+// Nazwy postaci przychodzą z klienta League w języku klienta — zmiana języka interfejsu ich nie
+// dotyczy (wbudowane w programie są tylko nazwy run i skróty trybów, patrz `game.ts`).
+const names = createLazyNames<ReadonlyMap<number, string>>();
+
+const nonEmpty = (loaded: ReadonlyMap<number, string> | null) =>
+  loaded && loaded.size > 0 ? loaded : null;
+
 /** Nazwa postaci, jeśli już jest załadowana. */
 export function championName(id: number): string | null {
-  return names?.get(id) ?? null;
+  return names.get()?.get(id) ?? null;
 }
 
 /** Ładuje nazwy postaci. Pusta lista (klient League nie działa) nie jest zapamiętywana —
  * następne zamontowanie spróbuje ponownie. */
 export function loadChampionNames(): Promise<void> {
-  if (names) return Promise.resolve();
-  namesLoading ??= (async () => {
-    const generation = namesGeneration;
-    try {
-      const loaded = await api.championNames();
-      if (generation !== namesGeneration) return;
-      names = loaded.size > 0 ? loaded : null;
-    } catch {
-      if (generation !== namesGeneration) return;
-      names = null;
-    }
-    if (names === null) namesLoading = null;
-    nameListeners.forEach((listener) => listener());
-  })();
-  return namesLoading;
+  return names.load(() => api.championNames().then(nonEmpty, () => null));
 }
 
-/** Czyści nazwy postaci i ładuje je od nowa (zmiana języka interfejsu). */
+/** Czyści nazwy postaci i ładuje je od nowa (np. gdy poprzednia próba nie dała nazw). */
 export async function invalidateChampionNames(): Promise<void> {
-  namesGeneration += 1;
-  names = null;
-  namesLoading = null;
-  await loadChampionNames();
+  await names.reload(() => api.championNames().then(nonEmpty, () => null));
 }
-
-// Nazwy postaci daje klient w swoim języku; po zmianie języka interfejsu są czytane od nowa,
-// żeby rdzeń mógł odpowiedzieć nazwami w nowym języku.
-i18n.on("languageChanged", () => {
-  void invalidateChampionNames();
-});
 
 export function subscribeNames(listener: () => void): () => void {
-  nameListeners.add(listener);
-  return () => {
-    nameListeners.delete(listener);
-  };
+  return names.subscribe(listener);
 }
 
 /** Pierwsza litera nazwy postaci, wielka; `?`, gdy nazwy nie znamy. */
@@ -109,7 +155,5 @@ export function championInitial(id: number): string {
 export function resetAssetCache(): void {
   icons.clear();
   pending.clear();
-  names = null;
-  namesLoading = null;
-  namesGeneration += 1;
+  names.reset();
 }

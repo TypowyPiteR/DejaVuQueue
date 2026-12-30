@@ -1,8 +1,9 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { describe, expect, it, vi } from "vitest";
-import type { NoteRecord, PostgamePlayer, PostgameView } from "../types";
+import { postgamePlayer as player } from "../test/fixtures";
+import type { NoteRecord, PostgameView } from "../types";
 import { Postgame } from "./Postgame";
 
 const note: NoteRecord = {
@@ -13,25 +14,6 @@ const note: NoteRecord = {
   createdAtMs: 1,
   updatedAtMs: 2,
 };
-
-function player(puuid: string, isAlly: boolean, extra: Partial<PostgamePlayer> = {}): PostgamePlayer {
-  return {
-    puuid,
-    gameName: `Gracz-${puuid}`,
-    tagLine: "EUNE",
-    championId: 4,
-    isAlly,
-    kills: 10,
-    deaths: 4,
-    assists: 2,
-    // Domyślny widok to wygrana użytkownika: znacznik gracza mówi o wyniku jego drużyny.
-    win: isAlly,
-    matchesAfter: 2,
-    note: null,
-    olderNotesCount: 0,
-    ...extra,
-  };
-}
 
 const view: PostgameView = {
   gameId: 3,
@@ -192,7 +174,7 @@ describe("Postgame", () => {
     expect(screen.getByText("1 mecz")).toBeInTheDocument();
     expect(screen.getAllByText("📝 1 wcześniejsza")).toHaveLength(2);
     // Gracz bez notatki ma przerywaną ramkę na miejscu edytora, a nie otwarte pole; gracz
-    // z zapisaną notatką ma złote pole z tekstem.
+    // z zapisaną notatką ma pole z tekstem i ołówkiem (złote jest tylko w trakcie edycji).
     expect(box("p1")).toHaveTextContent("Dodaj notatkę");
     expect(box("p2")).toBeInTheDocument();
     expect(screen.queryByRole("textbox")).toBeNull();
@@ -232,6 +214,20 @@ describe("Postgame", () => {
     expect(await screen.findByText("📝 „W tej grze zaniósł”")).toBeInTheDocument();
   });
 
+  it("Enter zapisuje i przechodzi do następnego gracza — także do zamkniętego pola", async () => {
+    // Design §8.3: Enter zapisuje i przechodzi do następnego gracza. Przy jednym otwartym polu
+    // następny gracz ma zamkniętą ramkę „Dodaj notatkę” — fokus trafia na jego przycisk.
+    const { saveNote } = setup();
+    await userEvent.click(box("p1"));
+    await userEvent.type(within(field("p1")).getByRole("textbox"), "W tej grze zaniósł");
+
+    await userEvent.keyboard("{Enter}");
+
+    expect(saveNote).toHaveBeenCalledWith("p1", "W tej grze zaniósł");
+    expect(await within(field("p1")).findByText("📝 „W tej grze zaniósł”")).toBeInTheDocument();
+    expect(box("p2")).toHaveFocus();
+  });
+
   it("Enter zapisuje i przechodzi do następnego otwartego pola", async () => {
     const { saveNote } = setup();
     await userEvent.click(box("p1"));
@@ -245,7 +241,7 @@ describe("Postgame", () => {
     expect(within(field("p2")).getByRole("textbox")).toHaveFocus();
   });
 
-  it("puste pole nie zapisuje się — Enter zamyka je i przechodzi do następnego otwartego pola", async () => {
+  it("puste pole nie zapisuje się — Enter zamyka je i przechodzi do następnego gracza", async () => {
     const { saveNote } = setup();
     await userEvent.click(box("p1"));
     await userEvent.click(box("p2"));
@@ -284,27 +280,37 @@ describe("Postgame", () => {
     expect(box("p1")).toBeInTheDocument();
   });
 
-  it("Tab w jedynym otwartym polu prowadzi dalej, do „Zapisz”", async () => {
-    setup();
+  it("Tab pomija pole i przechodzi do następnego gracza bez zapisywania; Shift+Tab wstecz", async () => {
+    // Design §8.3: Tab pomija — przechodzi do następnego gracza, tekst zostaje w polu.
+    const { saveNote } = setup();
     await userEvent.click(box("p1"));
-    await userEvent.type(within(field("p1")).getByRole("textbox"), "tekst");
+    const first = within(field("p1")).getByRole("textbox");
+    await userEvent.type(first, "tekst");
 
     await userEvent.tab();
 
-    expect(within(field("p1")).getByRole("button", { name: "Zapisz" })).toHaveFocus();
+    expect(saveNote).not.toHaveBeenCalled();
+    expect(box("p2")).toHaveFocus();
+
+    // Z otwartego pola drugiego gracza Shift+Tab wraca do poprzedniego gracza.
+    await userEvent.click(box("p2"));
+    const second = within(field("p2")).getByRole("textbox");
+    second.focus();
     await userEvent.tab({ shift: true });
-    expect(within(field("p1")).getByRole("textbox")).toHaveFocus();
+    expect(first).toHaveFocus();
   });
 
-  it("po zamknięciu pola fokus wraca na element, który je zastąpił", async () => {
+  it("po zamknięciu ostatniego pola fokus wraca na element, który je zastąpił", async () => {
     const { saveNote } = setup();
-    await userEvent.click(box("p1"));
-    await userEvent.type(within(field("p1")).getByRole("textbox"), "tekst");
+    // Ostatni gracz w kartach to przeciwnik e1 z zapisaną notatką (ostatnie pole, za nim nikogo).
+    await userEvent.click(within(field("e1")).getByRole("button", { name: "Edytuj" }));
+    const editing = within(field("e1")).getByRole("textbox");
+    await userEvent.type(editing, "!");
 
     await userEvent.keyboard("{Enter}");
 
-    expect(await within(field("p1")).findByRole("button", { name: "Edytuj" })).toHaveFocus();
     expect(saveNote).toHaveBeenCalledTimes(1);
+    expect(await within(field("e1")).findByRole("button", { name: "Edytuj" })).toHaveFocus();
 
     await userEvent.click(box("p2"));
     await userEvent.keyboard("{Escape}");
@@ -321,6 +327,50 @@ describe("Postgame", () => {
 
     expect(await within(field("p1")).findByRole("alert")).toHaveTextContent("Baza jest zajęta");
     expect(within(field("p1")).getByRole("textbox")).toHaveValue("tekst");
+  });
+
+  it("po nieudanym usunięciu notatki komunikat znika po udanym ponowieniu", async () => {
+    const { deleteNote } = setup();
+    deleteNote.mockRejectedValueOnce("Baza jest zajęta");
+    await userEvent.click(within(field("e1")).getByRole("button", { name: "Edytuj" }));
+    await userEvent.click(within(field("e1")).getByRole("button", { name: "Usuń" }));
+    expect(await within(field("e1")).findByRole("alert")).toHaveTextContent("Baza jest zajęta");
+
+    await userEvent.click(within(field("e1")).getByRole("button", { name: "Usuń" }));
+
+    await waitFor(() => expect(within(field("e1")).queryByRole("alert")).toBeNull());
+    expect(within(field("e1")).getByRole("button", { name: /Dodaj notatkę/ })).toBeInTheDocument();
+  });
+
+  it("szkice przekazane z App wracają do pól po ponownym otwarciu ekranu", async () => {
+    // Poprawka 0.2.4: nieudany zapis zostaje w App i wraca jako initialDrafts.
+    const onDraftsChange = vi.fn();
+    const saveNote = vi.fn(async (puuid: string, text: string): Promise<NoteRecord> => ({
+      id: 9,
+      puuid,
+      gameId: 3,
+      text,
+      createdAtMs: 1,
+      updatedAtMs: 2,
+    }));
+    render(
+      <Postgame
+        view={view}
+        saveNote={saveNote}
+        deleteNote={vi.fn(async () => true)}
+        onDraftsChange={onDraftsChange}
+        initialDrafts={new Map([["p1", "szkic z poprzedniej próby"]])}
+      />,
+    );
+
+    const calls = onDraftsChange.mock.calls;
+    expect((calls[calls.length - 1]?.[0] as Map<string, string>).get("p1")).toBe(
+      "szkic z poprzedniej próby",
+    );
+
+    await userEvent.click(box("p1"));
+    expect(within(field("p1")).getByRole("textbox")).toHaveValue("szkic z poprzedniej próby");
+    expect(within(field("p1")).getByRole("button", { name: "Zapisz" })).toBeEnabled();
   });
 
   it("zapisana notatka: edycja w złotym polu, kosz ją usuwa", async () => {

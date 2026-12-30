@@ -18,7 +18,13 @@ import type {
   RestoreReport,
   SettingsView,
   UpdateProgress,
+  WindowSizeKey,
 } from "./types";
+
+/** Lista z rdzenia (`{ "4": "Błysk" }`) jako mapa z numerycznymi identyfikatorami. */
+function toIdMap(record: Record<string, string>): Map<number, string> {
+  return new Map(Object.entries(record).map(([id, name]) => [Number(id), name]));
+}
 
 export const api = {
   getAppState: () => invoke<AppState | null>("get_app_state"),
@@ -50,9 +56,9 @@ export const api = {
     checkUpdates?: boolean;
     language?: Lang;
     wakeOnGame?: boolean;
-    /** Nazwa jednego z trzech stałych rozmiarów, pusty napis — największy mieszczący się na
-     *  monitorze, `null` — bez zmian. */
-    windowSize?: string | null;
+    /** Klucz jednego z trzech stałych rozmiarów okna (pusty napis — największy mieszczący się
+     *  na monitorze), `null` — bez zmian. */
+    windowSize?: WindowSizeKey | null;
   }) =>
     invoke<SettingsView>("set_settings", {
       autostart: changes.autostart ?? null,
@@ -91,32 +97,25 @@ export const api = {
   playerPage: (puuid: string) => invoke<PlayerPage>("player_page", { puuid }),
   matchPlayerDetail: (gameId: number, puuid: string) =>
     invoke<MatchPlayerDetail | null>("match_player_detail", { gameId, puuid }),
-  spellNames: () =>
-    invoke<Record<string, string>>("spell_names").then(
-      (record) => new Map(Object.entries(record).map(([id, name]) => [Number(id), name])),
-    ),
-  perkNames: () =>
-    invoke<Record<string, string>>("perk_names").then(
-      (record) => new Map(Object.entries(record).map(([id, name]) => [Number(id), name])),
-    ),
-  championNames: () =>
-    invoke<Record<string, string>>("champion_names").then(
-      (record) => new Map(Object.entries(record).map(([id, name]) => [Number(id), name])),
-    ),
+  spellNames: () => invoke<Record<string, string>>("spell_names").then(toIdMap),
+  perkNames: () => invoke<Record<string, string>>("perk_names").then(toIdMap),
+  championNames: () => invoke<Record<string, string>>("champion_names").then(toIdMap),
 
   minimize: () => getCurrentWindow().minimize(),
   toggleMaximize: () => getCurrentWindow().toggleMaximize(),
 
   onAppState: (handler: (state: AppState) => void): Promise<UnlistenFn> =>
     listen<AppState>("app-state", (event) => handler(event.payload)),
-  onNow: (handler: (view: NowView) => void): Promise<UnlistenFn> =>
-    listen<NowView>("now", (event) => handler(event.payload)),
-  onPostgame: (handler: (view: PostgameView) => void): Promise<UnlistenFn> =>
-    listen<PostgameView>("postgame", (event) => handler(event.payload)),
+  /** Ekran „Teraz”: `null`, gdy po podmianie bazy nie ma dla niego bieżącego meczu. */
+  onNow: (handler: (view: NowView | null) => void): Promise<UnlistenFn> =>
+    listen<NowView | null>("now", (event) => handler(event.payload)),
+  /** Ekran „Koniec gry”: `null`, gdy po podmianie bazy nie ma meczu do pokazania. */
+  onPostgame: (handler: (view: PostgameView | null) => void): Promise<UnlistenFn> =>
+    listen<PostgameView | null>("postgame", (event) => handler(event.payload)),
+  /** Rozmiar okna zmienił się w rdzeniu: klucz rozmiaru albo `null` (okno swobodne). */
+  onWindowSize: (handler: (size: WindowSizeKey | null) => void): Promise<UnlistenFn> =>
+    listen<WindowSizeKey | null>("window-size", (event) => handler(event.payload)),
   /** Lobby klienta: obraz, gdy klient lobby ma; `null`, gdy go nie ma. */
-  /** Rozmiar okna zmienił się w rdzeniu: nazwa rozmiaru albo `null` (okno swobodne). */
-  onWindowSize: (handler: (size: string | null) => void): Promise<UnlistenFn> =>
-    listen<string | null>("window-size", (event) => handler(event.payload)),
   onLobby: (handler: (view: LobbyView | null) => void): Promise<UnlistenFn> =>
     listen<LobbyView | null>("lobby", (event) => handler(event.payload)),
   onOpenSettings: (handler: () => void): Promise<UnlistenFn> =>

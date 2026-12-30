@@ -2,8 +2,6 @@
 
 import i18n from "../i18n";
 
-export { formatDuration } from "./format";
-
 type Kda = { kills: number | null; deaths: number | null; assists: number | null };
 
 /** Liczba z jednym miejscem po przecinku w bieżącym języku: „9,0”, po angielsku „9.0”. */

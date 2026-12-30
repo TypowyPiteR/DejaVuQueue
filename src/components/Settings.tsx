@@ -8,16 +8,14 @@ import { api } from "../api";
 import i18n, { applyLanguage, type Lang } from "../i18n";
 import { message } from "../lib/errors";
 import { formatRestore } from "../lib/format";
-import type { SettingsView, UpdateProgress } from "../types";
+import type { SettingsView, UpdateProgress, WindowSizeKey } from "../types";
+import { SYNCED_FOLDER } from "./cloudFolder";
 
 /** Języki interfejsu; nazwy w własnym języku, bo ich nie tłumaczymy. */
 const LANGUAGE_NAMES: Record<Lang, string> = { pl: "Polski", en: "English" };
 
-/** Foldery synchronizowane w chmurze: dwa komputery naraz mogą uszkodzić bazę. */
-const SYNCED = /onedrive|dropbox|google drive/i;
-
 /** Nazwa rozmiaru okna jak w ustawieniach: `1344x840` → „1344 × 840 (Full HD)”. */
-function windowSizeLabel(t: TFunction, key: string) {
+function windowSizeLabel(t: TFunction, key: WindowSizeKey) {
   switch (key) {
     case "1344x840":
       return t("settings.windowSizeFhd");
@@ -174,7 +172,7 @@ export function Settings({
     checkUpdates?: boolean;
     language?: Lang;
     wakeOnGame?: boolean;
-    windowSize?: string;
+    windowSize?: WindowSizeKey;
   }) => {
     setError(null);
     try {
@@ -341,7 +339,7 @@ export function Settings({
               {t("settings.openFolder")}
             </button>
           </div>
-          {settings && SYNCED.test(settings.dataDir) && (
+          {settings && SYNCED_FOLDER.test(settings.dataDir) && (
             <p className="hint">{t("settings.syncedWarning")}</p>
           )}
           <div className="actions">

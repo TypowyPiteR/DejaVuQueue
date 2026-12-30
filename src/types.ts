@@ -21,7 +21,10 @@ export interface AppState {
   problem: Problem | null;
   /** Mecz bieżącego ekranu; brak, gdy żadnego nie ma (np. po uniku w wyborze postaci). */
   gameId: number | null;
-  /** „Wzbudź aplikację po wykryciu gry”: wyłączone zostawia użytkownika w „Historii” i w ustawieniach. */
+  /** Identyfikator meczu trwającego u klienta (fazy wykluczone z „ile gier temu” w `player_page`);
+   *  `null`, gdy żaden mecz nie trwa. */
+  inProgressGameId: number | null;
+  /** „Pokaż okno aplikacji po wykryciu gry”: wyłączone zostawia użytkownika w „Historii” i w ustawieniach. */
   wakeOnGame: boolean;
   outside: Outside | null;
 }
@@ -85,18 +88,22 @@ export interface NoteRecord {
   updatedAtMs: number;
 }
 
-export interface NowPlayer {
+/** Wspólna podstawa graczy ekranów z ich historią wspólnych meczów i notatkami. */
+export interface PlayerHistory {
   puuid: string;
   gameName: string;
   tagLine: string;
-  championId: number;
-  isAlly: boolean;
   /** `null`, gdy nie było jeszcze wspólnego meczu ze statystykami. */
   summary: Summary | null;
   lastMatch: MatchLine | null;
   latestNote: string | null;
   /** Ostatnie wspólne mecze, od najnowszego. */
   recentMatches: MatchLine[];
+}
+
+export interface NowPlayer extends PlayerHistory {
+  championId: number;
+  isAlly: boolean;
 }
 
 export interface NowView {
@@ -110,18 +117,9 @@ export interface NowView {
 }
 
 /** Osoba w lobby klienta; w lobby nie ma jeszcze postaci, więc portret to ikona przywoływacza. */
-export interface LobbyPlayer {
-  puuid: string;
-  gameName: string;
-  tagLine: string;
+export interface LobbyPlayer extends PlayerHistory {
   iconId: number;
   isMe: boolean;
-  /** `null`, gdy nie było jeszcze wspólnego meczu ze statystykami. */
-  summary: Summary | null;
-  lastMatch: MatchLine | null;
-  latestNote: string | null;
-  /** Ostatnie wspólne mecze ze statystykami, od najnowszego (dymek karty). */
-  recentMatches: MatchLine[];
 }
 
 /** Lobby klienta League: osoby, które są w nim teraz, i ich wspólna historia z użytkownikiem. */
@@ -241,8 +239,6 @@ export interface MatchPlayerDetail {
   perkPrimaryStyle: number | null;
   perkSubStyle: number | null;
   stats: PlayerStats;
-  teamKills: number;
-  teamGold: number;
   durationS: number | null;
 }
 
@@ -254,6 +250,9 @@ export interface PlayerPage {
 
 import type { Lang } from "./i18n";
 
+/** Trzy stałe rozmiary okna (klucze z `window_size.rs`): Full HD, WQHD i 4K UHD. */
+export type WindowSizeKey = "1344x840" | "1792x1120" | "2688x1680";
+
 /** Ustawienia aplikacji i stan pierwszego uruchomienia. */
 export interface SettingsView {
   autostart: boolean;
@@ -263,13 +262,13 @@ export interface SettingsView {
   setupDone: boolean;
   /** Język interfejsu: wybrany w ustawieniach albo język systemu. */
   language: Lang;
-  /** „Wzbudź aplikację po wykryciu gry”: okno samo się pokazuje i dostaje fokus. */
+  /** „Pokaż okno aplikacji po wykryciu gry”: okno samo się pokazuje i dostaje fokus. */
   wakeOnGame: boolean;
-  /** Rozmiar okna zastosowany teraz: nazwa jednego z trzech stałych rozmiarów (np. "2560x1440");
+  /** Rozmiar okna zastosowany teraz: jeden z trzech stałych rozmiarów (np. "1344x840");
    *  `null` — okno ma swobodny rozmiar. */
-  windowSize: string | null;
+  windowSize: WindowSizeKey | null;
   /** Rozmiary do wyboru (te, które mieszczą się na monitorze), od najmniejszego. */
-  windowSizes: string[];
+  windowSizes: WindowSizeKey[];
   /** Wersja tego programu. */
   version: string;
 }

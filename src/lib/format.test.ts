@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   formatAgo,
+  formatDuration,
   formatEncounter,
   formatKda,
   formatMatches,
@@ -120,6 +121,11 @@ describe("formatEncounter i formatWhen", () => {
 });
 
 describe("pozostałe", () => {
+  it("czas trwania 1060 s → „17:40”", () => {
+    expect(formatDuration(1060)).toBe("17:40");
+    expect(formatDuration(65)).toBe("1:05");
+  });
+
   it("składa K/D/A i nazwę z tagiem", () => {
     expect(formatKda({ kills: 10, deaths: 4, assists: 2 })).toBe("10/4/2");
     expect(fullName("Zębak", "EUNE")).toBe("Zębak#EUNE");

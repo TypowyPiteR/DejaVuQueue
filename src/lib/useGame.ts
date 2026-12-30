@@ -9,7 +9,6 @@ import {
   subscribeGameNames,
   subscribeItemMeta,
 } from "./game";
-import { iconUrl, loadIcon, subscribeIcons } from "./assets";
 
 /** Nazwa i cena przedmiotu albo `null` (jeszcze nie pobrane albo klient nie działa). */
 export function useItemMeta(id: number): ReturnType<typeof itemMetaCached> {
@@ -20,14 +19,8 @@ export function useItemMeta(id: number): ReturnType<typeof itemMetaCached> {
   return itemMetaCached(id);
 }
 
-/** Adres ikony przedmiotu, zaklęcia albo runy, albo `null`. */
-export function useGameIcon(kind: "item" | "spell" | "perk", id: number): string | null {
-  const url = useSyncExternalStore(subscribeIcons, () => iconUrl(kind, id), () => null);
-  useEffect(() => {
-    void loadIcon(kind, id);
-  }, [kind, id]);
-  return url;
-}
+/** Ikony przedmiotu, zaklęcia i runy — ten sam hak co ikony postaci (`useAssets.ts`). */
+export { useIcon as useGameIcon } from "./useAssets";
 
 /** Przerysowuje komponent, gdy nazwy zaklęć i run przyjdą z klienta. */
 export function useGameNames(): void {

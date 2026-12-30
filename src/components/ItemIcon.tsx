@@ -3,18 +3,39 @@
 // Pusty slot ma klasę `vacant`, nie `empty`: `.history .empty` to odstęp komunikatów
 // „nic nie znaleziono” i slot łapał go zamiast mieć rozmiar ikony.
 
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useGameIcon, useItemMeta } from "../lib/useGame";
 
+/** Slot ikony w kwadracie: pusty (bez dymka) albo z ikoną i dymkiem/tajnikiem. */
+function Slot({
+  tip,
+  trinket = false,
+  children,
+}: {
+  /** `null` — pusty slot; tekst — nazwa w dymku i etykieta dostępności. */
+  tip: string | null;
+  trinket?: boolean;
+  children?: ReactNode;
+}) {
+  if (tip === null) {
+    return (
+      <span className="it">
+        <span className="ic vacant" />
+      </span>
+    );
+  }
+  return (
+    <span className={trinket ? "it trinket" : "it"} data-tip={tip} role="img" aria-label={tip}>
+      <span className={trinket ? "ic trinket" : "ic"}>{children}</span>
+    </span>
+  );
+}
+
 /** Ikona przedmiotu; `id === null` to pusty slot. */
 export function ItemIcon({ id, trinket = false }: { id: number | null; trinket?: boolean }) {
-  return id === null ? (
-    <span className="it">
-      <span className="ic vacant" />
-    </span>
-  ) : (
-    <ItemIconImage id={id} trinket={trinket} />
-  );
+  if (id === null) return <Slot tip={null} />;
+  return <ItemIconImage id={id} trinket={trinket} />;
 }
 
 function ItemIconImage({ id, trinket }: { id: number; trinket: boolean }) {
@@ -23,31 +44,23 @@ function ItemIconImage({ id, trinket }: { id: number; trinket: boolean }) {
   const meta = useItemMeta(id);
   const tip = meta?.name ?? (trinket ? t("history.itemTrinket") : t("history.item"));
   return (
-    <span className={trinket ? "it trinket" : "it"} data-tip={tip} role="img" aria-label={tip}>
-      <span className={trinket ? "ic trinket" : "ic"}>{src ? <img src={src} alt="" /> : null}</span>
-    </span>
+    <Slot tip={tip} trinket={trinket}>
+      {src ? <img src={src} alt="" /> : null}
+    </Slot>
   );
 }
 
 /** Ikona zaklęcia przywoływacza; `id === null` to pusty slot. */
 export function SpellIcon({ id, name }: { id: number | null; name?: string | null }) {
-  return id === null ? (
-    <span className="it">
-      <span className="ic vacant" />
-    </span>
-  ) : (
-    <SpellIconImage id={id} name={name} />
-  );
+  if (id === null) return <Slot tip={null} />;
+  return <SpellIconImage id={id} name={name} />;
 }
 
 function SpellIconImage({ id, name }: { id: number; name?: string | null }) {
   const { t } = useTranslation();
   const src = useGameIcon("spell", id);
-  return (
-    <span className="it" data-tip={name ?? t("history.spell")} role="img" aria-label={name ?? t("history.spell")}>
-      <span className="ic">{src ? <img src={src} alt="" /> : null}</span>
-    </span>
-  );
+  const tip = name ?? t("history.spell");
+  return <Slot tip={tip}>{src ? <img src={src} alt="" /> : null}</Slot>;
 }
 
 /** Runa w okrągłej ramce (jak w grze); kamień szczytowy ma złoty pierścień. Nazwa jest tylko

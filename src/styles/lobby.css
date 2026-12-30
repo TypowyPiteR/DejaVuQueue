@@ -109,7 +109,7 @@
   position: absolute;
   right: -1px;
   top: calc(100% + 6px);
-  background: rgba(3, 8, 14, 0.97);
+  background: var(--tip-bg);
   color: var(--text);
   font-size: 12px;
   font-weight: 500;
@@ -117,7 +117,7 @@
   text-transform: none;
   padding: 4px 9px;
   border-radius: 5px;
-  border: 1px solid #2a3b52;
+  border: 1px solid var(--border);
   text-align: left;
   /* Szerokość podana wprost: bez niej dymek kurczy się do szerokości znacznika (16 px) i owija
      na setki pikseli wysokości, tworząc niewidoczny pionowy scrollbar [zgłoszenie 16, pkt 3].

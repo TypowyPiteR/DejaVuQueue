@@ -8,13 +8,12 @@ import {
   loadIcon,
   subscribeIcons,
   subscribeNames,
+  type AssetKind,
 } from "./assets";
 
-/** Adres ikony albo `null`; w tle pobieramy ikonę z klienta League. */
-export function useIcon(
-  kind: "champion" | "item" | "spell" | "profile",
-  id: number,
-): string | null {
+/** Adres ikony (postaci, przedmiotu, zaklęcia, runy albo portretu) albo `null`;
+ *  w tle pobieramy ikonę z klienta League. */
+export function useIcon(kind: AssetKind, id: number): string | null {
   const url = useSyncExternalStore(subscribeIcons, () => iconUrl(kind, id), () => null);
   useEffect(() => {
     void loadIcon(kind, id);

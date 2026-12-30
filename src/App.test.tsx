@@ -3,7 +3,16 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { api } from "./api";
-import type { AppState, LobbyView, NowView, NoteRecord, PostgameView, SettingsView } from "./types";
+import { postgamePlayer as player } from "./test/fixtures";
+import type {
+  AppState,
+  LobbyView,
+  NowView,
+  NoteRecord,
+  PostgameView,
+  SettingsView,
+  UpdateProgress,
+} from "./types";
 
 const getAppState = vi.mocked(api.getAppState);
 const getNow = vi.mocked(api.getNow);
@@ -15,9 +24,11 @@ const postgameEditing = vi.mocked(api.postgameEditing);
 const restart = vi.mocked(api.restart);
 const getLobby = vi.mocked(api.getLobby);
 const saveNote = vi.mocked(api.saveNote);
+const deleteNote = vi.mocked(api.deleteNote);
 const onWindowSize = vi.mocked(api.onWindowSize);
+const getSettings = vi.mocked(api.getSettings);
 
-const idle: AppState = { clientConnected: true, clientChecked: true, phase: "Lobby", view: "now", setupDone: true, demo: true, problem: null, gameId: null, wakeOnGame: false, outside: null };
+const idle: AppState = { clientConnected: true, clientChecked: true, phase: "Lobby", view: "now", setupDone: true, demo: true, problem: null, gameId: null, inProgressGameId: null, wakeOnGame: false, outside: null };
 const settings: SettingsView = {
   autostart: true,
   checkUpdates: true,
@@ -29,21 +40,6 @@ const settings: SettingsView = {
   windowSizes: [],
   version: "0.1.0",
 };
-const player = (puuid: string, isAlly: boolean) => ({
-  puuid,
-  gameName: `Gracz-${puuid}`,
-  tagLine: "EUNE",
-  championId: 4,
-  isAlly,
-  kills: 10 as number | null,
-  deaths: 4 as number | null,
-  assists: 2 as number | null,
-  // Mecze w próbkach są wygraną użytkownika: znacznik gracza to wynik jego drużyny.
-  win: isAlly as boolean | null,
-  matchesAfter: 2,
-  note: null,
-  olderNotesCount: 0,
-});
 const nowView: NowView = {
   gameId: 2,
   queueName: "ARAM",
@@ -64,15 +60,25 @@ const postgameView: PostgameView = {
 /** Handlery zarejestrowane przez aplikację — testy „wysyłają” nimi zdarzenia rdzenia. */
 const emit: {
   state: (state: AppState) => void;
-  now: (view: NowView) => void;
-  postgame: (view: PostgameView) => void;
+  now: (view: NowView | null) => void;
+  postgame: (view: PostgameView | null) => void;
   lobby: (view: LobbyView | null) => void;
   settings: () => void;
-} = { state: () => {}, now: () => {}, postgame: () => {}, lobby: () => {}, settings: () => {} };
+  updateProgress: (step: UpdateProgress) => void;
+  updateFailed: (text: string) => void;
+} = {
+  state: () => {},
+  now: () => {},
+  postgame: () => {},
+  lobby: () => {},
+  settings: () => {},
+  updateProgress: () => {},
+  updateFailed: () => {},
+};
 
 describe("App", () => {
   beforeEach(() => {
-    vi.mocked(api.getSettings).mockReset().mockResolvedValue(settings);
+    getSettings.mockReset().mockResolvedValue(settings);
     getAppState.mockReset().mockResolvedValue(idle);
     getNow.mockReset().mockResolvedValue(null);
     getPostgame.mockReset().mockResolvedValue(null);
@@ -84,16 +90,18 @@ describe("App", () => {
     saveNote.mockReset().mockImplementation(
       async (puuid, gameId, text): Promise<NoteRecord> => ({ id: 1, puuid, gameId, text, createdAtMs: 1, updatedAtMs: 2 }),
     );
+    deleteNote.mockReset().mockResolvedValue(true);
     vi.mocked(api.onAppState).mockImplementation(async (handler) => {
       emit.state = handler;
       return () => {};
     });
     vi.mocked(api.onNow).mockImplementation(async (handler) => {
-      emit.now = handler;
+      // Rdzeń wysyła po imporcie kopii puste zdarzenie (null), choć typ w api.ts mówi o widoku.
+      emit.now = (view) => handler(view as NowView);
       return () => {};
     });
     vi.mocked(api.onPostgame).mockImplementation(async (handler) => {
-      emit.postgame = handler;
+      emit.postgame = (view) => handler(view as PostgameView);
       return () => {};
     });
     vi.mocked(api.onLobby).mockImplementation(async (handler) => {
@@ -102,6 +110,14 @@ describe("App", () => {
     });
     vi.mocked(api.onOpenSettings).mockImplementation(async (handler) => {
       emit.settings = handler;
+      return () => {};
+    });
+    vi.mocked(api.onUpdateProgress).mockImplementation(async (handler) => {
+      emit.updateProgress = handler;
+      return () => {};
+    });
+    vi.mocked(api.onUpdateFailed).mockImplementation(async (handler) => {
+      emit.updateFailed = handler;
       return () => {};
     });
     onWindowSize.mockReset().mockImplementation(async () => () => {});
@@ -182,7 +198,7 @@ describe("App", () => {
     expect(await screen.findByText("Czekam na rozpoczęcie gry")).toBeInTheDocument();
   });
 
-  it("przy włączonym wzbudzaniu start gry zamyka ustawienia i wraca do ekranu gry", async () => {
+  it("przy włączonej opcji „Pokaż okno aplikacji po wykryciu gry” start gry zamyka ustawienia i wraca do ekranu gry", async () => {
     getAppState.mockResolvedValue({ ...idle, wakeOnGame: true });
     render(<App />);
     await screen.findByText("Czekam na rozpoczęcie gry");
@@ -198,7 +214,7 @@ describe("App", () => {
     expect(await screen.findByText("TwojNick#EUNE", { selector: ".name" })).toBeInTheDocument();
   });
 
-  it("bez wzbudzania start gry nie zamyka ustawień", async () => {
+  it("bez opcji „Pokaż okno aplikacji po wykryciu gry” start gry nie zamyka ustawień", async () => {
     render(<App />);
     await screen.findByText("Czekam na rozpoczęcie gry");
     await userEvent.click(screen.getByRole("button", { name: "Ustawienia" }));
@@ -645,7 +661,8 @@ describe("App", () => {
     await userEvent.click(screen.getByRole("button", { name: "Ustawienia" }));
     await screen.findByRole("region", { name: "Ustawienia" });
 
-    // Nowy mecz przy wyłączonym wzbudzaniu: rdzeń zostaje na „Historii” i wysyła nowy stan.
+    // Nowy mecz przy wyłączonej opcji „Pokaż okno aplikacji po wykryciu gry”: rdzeń zostaje na
+    // „Historii” i wysyła nowy stan.
     await act(async () => {
       emit.state({ ...idle, view: "history", phase: "ChampSelect", gameId: 2 });
     });
@@ -727,6 +744,175 @@ describe("App", () => {
 
     expect(fixedMark()).toBe("true");
     unmount();
+  });
+
+  it("przy nieznanym stałym oknie przycisk maksymalizacji pojawia się tylko po potwierdzeniu swobodnego okna", async () => {
+    // Poprawka 0.2.4: getSettings padło w main.tsx (fixedWindowKnown=false) — przycisk startuje
+    // ukryty i nie pojawia się po nieudanym ponownym odczycie ani przy stałym rozmiarze.
+    getSettings.mockRejectedValueOnce("brak ustawień");
+    const failed = render(<App fixedWindowKnown={false} />);
+    await waitFor(() => expect(getSettings).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("button", { name: "Maksymalizuj" })).toBeNull();
+    expect(document.querySelector(".app.now")?.getAttribute("data-fixed-window")).toBe("true");
+    failed.unmount();
+
+    getSettings.mockResolvedValueOnce({ ...settings, windowSize: "1344x840" });
+    const fixed = render(<App fixedWindowKnown={false} />);
+    await waitFor(() => expect(getSettings).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("button", { name: "Maksymalizuj" })).toBeNull();
+    fixed.unmount();
+
+    getSettings.mockResolvedValueOnce({ ...settings, windowSize: null });
+    render(<App fixedWindowKnown={false} />);
+    expect(await screen.findByRole("button", { name: "Maksymalizuj" })).toBeInTheDocument();
+  });
+
+  it("postęp i błąd aktualizacji przychodzą zdarzeniami do App i są widoczne w ustawieniach", async () => {
+    render(<App />);
+    await screen.findByText("Czekam na rozpoczęcie gry");
+    await userEvent.click(screen.getByRole("button", { name: "Ustawienia" }));
+    await screen.findByRole("region", { name: "Ustawienia" });
+
+    await act(async () => {
+      emit.updateProgress({ stage: "downloading", detail: 42 });
+    });
+    expect(screen.getByText("Pobieranie… 42%")).toBeInTheDocument();
+
+    // Błąd aktualizacji, który przyszedł po wyjściu z ustawień, czeka na ponowne otwarcie.
+    await userEvent.keyboard("{Escape}");
+    await act(async () => {
+      emit.updateFailed("podpis nie pasuje do pobranego pliku");
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Ustawienia" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("podpis nie pasuje");
+  });
+
+  it("puste zdarzenia po imporcie kopii czyszczą widoki „Teraz” i „Koniec gry”", async () => {
+    getAppState.mockResolvedValue({ ...idle, view: "postgame", gameId: 3 });
+    getPostgame.mockResolvedValue(postgameView);
+    render(<App />);
+    expect(await screen.findByTestId("note-add-p1")).toBeInTheDocument();
+
+    await act(async () => {
+      emit.state({ ...idle, view: "now", gameId: 2 });
+      emit.now(nowView);
+    });
+    expect(await screen.findByText("TwojNick#EUNE", { selector: ".name" })).toBeInTheDocument();
+
+    // Import kopii: stan bez meczu sam czyści karty „Teraz”, a rdzeń wysyła też puste widoki.
+    await act(async () => {
+      emit.state({ ...idle, view: "now", gameId: null });
+    });
+    expect(await screen.findByText("Czekam na rozpoczęcie gry")).toBeInTheDocument();
+    expect(screen.queryByText("TwojNick#EUNE", { selector: ".name" })).toBeNull();
+
+    await act(async () => {
+      emit.now(null);
+      emit.postgame(null);
+      emit.lobby(null);
+    });
+
+    expect(await screen.findByText("Czekam na rozpoczęcie gry")).toBeInTheDocument();
+    expect(screen.queryByText("TwojNick#EUNE", { selector: ".name" })).toBeNull();
+    expect(screen.queryByTestId("note-add-p1")).toBeNull();
+
+    // Powrót na „Koniec gry” bez nowych danych nie pokazuje starych kart.
+    await act(async () => {
+      emit.state({ ...idle, view: "postgame", gameId: null });
+    });
+    expect(await screen.findByText("Przygotowuję dane meczu…")).toBeInTheDocument();
+    expect(screen.queryByTestId("note-add-p1")).toBeNull();
+  });
+
+  it("zapisana notatka zostaje na karcie po wejściu w ustawienia i powrocie", async () => {
+    getPostgame.mockResolvedValue(postgameView);
+    getAppState.mockResolvedValue({ ...idle, view: "postgame", gameId: 3 });
+    render(<App />);
+    await userEvent.click(await screen.findByTestId("note-add-p1"));
+    await userEvent.type(screen.getByPlaceholderText("Dodaj notatkę do tego meczu"), "zapisana");
+    await userEvent.click(screen.getByRole("button", { name: "Zapisz" }));
+    expect(await screen.findByText("📝 „zapisana”")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Ustawienia" }));
+    await screen.findByRole("region", { name: "Ustawienia" });
+    await userEvent.click(screen.getByRole("button", { name: "Gra" }));
+
+    expect(await screen.findByText("📝 „zapisana”")).toBeInTheDocument();
+    expect(screen.queryByTestId("note-add-p1")).toBeNull();
+  });
+
+  it("usunięta notatka nie wraca na karcie po wejściu w ustawienia i powrocie", async () => {
+    const withNote: PostgameView = {
+      ...postgameView,
+      players: [
+        player("p1", true, {
+          note: { id: 5, puuid: "p1", gameId: 3, text: "stara", createdAtMs: 1, updatedAtMs: 2 },
+        }),
+      ],
+    };
+    getPostgame.mockResolvedValue(withNote);
+    getAppState.mockResolvedValue({ ...idle, view: "postgame", gameId: 3 });
+    render(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: "Edytuj" }));
+    await userEvent.click(screen.getByRole("button", { name: "Usuń" }));
+    expect(await screen.findByTestId("note-add-p1")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Ustawienia" }));
+    await screen.findByRole("region", { name: "Ustawienia" });
+    await userEvent.click(screen.getByRole("button", { name: "Gra" }));
+
+    expect(await screen.findByTestId("note-add-p1")).toBeInTheDocument();
+    expect(screen.queryByText("📝 „stara”")).toBeNull();
+  });
+
+  it("szkic z nieudanego zapisu starego meczu nie trafia do nowego „Koniec gry” ani pod nowe gameId", async () => {
+    getPostgame.mockResolvedValue(postgameView);
+    getAppState.mockResolvedValue({ ...idle, view: "postgame", gameId: 3 });
+    render(<App />);
+    await userEvent.click(await screen.findByTestId("note-add-p1"));
+    await userEvent.type(screen.getByPlaceholderText("Dodaj notatkę do tego meczu"), "draft3");
+    saveNote.mockClear();
+    saveNote.mockRejectedValueOnce("Baza jest zajęta");
+
+    // Wyjście ze starego meczu: nieudany zapis zostawia szkic, ale ekran przechodzi dalej.
+    await act(async () => {
+      emit.state({ ...idle, view: "now", gameId: null });
+    });
+    expect(await screen.findByText("Czekam na rozpoczęcie gry")).toBeInTheDocument();
+    expect(saveNote).toHaveBeenCalledWith("p1", 3, "draft3");
+
+    // Nowy mecz (gameId 5) z tym samym graczem: stary szkic nie może się pokazać ani zapisać pod 5.
+    const nextGame: PostgameView = { ...postgameView, gameId: 5, players: [player("p1", true)] };
+    getPostgame.mockResolvedValue(nextGame);
+    await act(async () => {
+      emit.state({ ...idle, view: "postgame", gameId: 5 });
+      emit.postgame(nextGame);
+    });
+    expect(await screen.findByTestId("note-add-p1")).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId("note-add-p1"));
+    expect(screen.getByPlaceholderText("Dodaj notatkę do tego meczu")).toHaveValue("");
+    expect(saveNote.mock.calls.some(([, gameId, text]) => gameId === 5 && text === "draft3")).toBe(false);
+
+    // Wyjście z nowego meczu nie zapisuje starego szkicu pod nowym gameId.
+    await userEvent.click(screen.getByRole("button", { name: "Ustawienia" }));
+    await screen.findByRole("region", { name: "Ustawienia" });
+    expect(saveNote.mock.calls.every(([, gameId, text]) => !(gameId === 5 && text === "draft3"))).toBe(true);
+  });
+
+  it("po nieudanym zapisie szkicu przy wyjściu do ustawień szkic wraca po powrocie do „Koniec gry”", async () => {
+    getPostgame.mockResolvedValue(postgameView);
+    getAppState.mockResolvedValue({ ...idle, view: "postgame", gameId: 3 });
+    render(<App />);
+    await userEvent.click(await screen.findByTestId("note-add-p1"));
+    await userEvent.type(screen.getByPlaceholderText("Dodaj notatkę do tego meczu"), "szkic do zachowania");
+    saveNote.mockRejectedValue("Baza jest zajęta");
+
+    await userEvent.click(screen.getByRole("button", { name: "Ustawienia" }));
+    await waitFor(() => expect(saveNote).toHaveBeenCalledWith("p1", 3, "szkic do zachowania"));
+    await userEvent.click(screen.getByRole("button", { name: "Gra" }));
+
+    await userEvent.click(await screen.findByTestId("note-add-p1"));
+    expect(screen.getByPlaceholderText("Dodaj notatkę do tego meczu")).toHaveValue("szkic do zachowania");
   });
 });
 

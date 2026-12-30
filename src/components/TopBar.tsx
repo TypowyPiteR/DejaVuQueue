@@ -3,6 +3,7 @@
 // jest dokładnie jedna.
 
 import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { Problem, Tab } from "../types";
 import {
@@ -17,15 +18,17 @@ import {
 import { Mark } from "./ui/Mark";
 
 /** Wąskie okno (ten sam próg co w base.css: podpisy zakładek znikają poniżej 860 px). */
+const NARROW_QUERY = "(max-width: 859px)";
+
 function useNarrowLayout() {
   const [narrow, setNarrow] = useState(() =>
     typeof window !== "undefined" &&
     typeof window.matchMedia === "function" &&
-    window.matchMedia("(max-width: 859px)").matches,
+    window.matchMedia(NARROW_QUERY).matches,
   );
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const query = window.matchMedia("(max-width: 859px)");
+    const query = window.matchMedia(NARROW_QUERY);
     const update = () => setNarrow(query.matches);
     update();
     query.addEventListener("change", update);
@@ -72,7 +75,29 @@ export function TopBar({
     : problem?.kind === "unreachable"
       ? t("topbar.clientUnreachable")
       : t("topbar.clientOff");
-  const tabClass = (name: Tab, extra = "") => `dqctl dqtab ${extra}${tab === name ? "on" : ""}`;
+  const tabClass = (name: Tab, extra?: string) =>
+    ["dqctl", "dqtab", extra, tab === name ? "on" : ""].filter(Boolean).join(" ");
+  const tabs: Array<{ name: Tab; label: string; icon: ReactNode; extra?: string; title?: string }> = [
+    {
+      name: "game",
+      label: t("topbar.game"),
+      icon: <IconSwords />,
+      title: narrow ? t("topbar.game") : undefined,
+    },
+    {
+      name: "history",
+      label: t("topbar.history"),
+      icon: <IconHistory />,
+      title: narrow ? t("topbar.history") : undefined,
+    },
+    {
+      name: "settings",
+      label: t("topbar.settings"),
+      icon: <IconGear />,
+      extra: "dqgear",
+      title: updateVersion ? t("topbar.settingsUpdate", { version: updateVersion }) : t("topbar.settings"),
+    },
+  ];
   return (
     <div className="dqtopbar" data-tauri-drag-region>
       <div className="dqbrand" data-tauri-drag-region>
@@ -94,48 +119,23 @@ export function TopBar({
       {/* Środek okna, nie środek wolnego miejsca: zakładki nie podskakują, gdy lewy blok zmienia
           szerokość (kropka stanu, znacznik „Demo”). */}
       <div className="dqtabs">
-        <button
-          type="button"
-          className={tabClass("game")}
-          aria-label={t("topbar.game")}
-          aria-pressed={tab === "game"}
-          title={narrow ? t("topbar.game") : undefined}
-          onClick={() => onTab("game")}
-        >
-          <span className="ic">
-            <IconSwords />
-          </span>
-          <span className="lbl">{t("topbar.game")}</span>
-        </button>
-        <button
-          type="button"
-          className={tabClass("history")}
-          aria-label={t("topbar.history")}
-          aria-pressed={tab === "history"}
-          title={narrow ? t("topbar.history") : undefined}
-          onClick={() => onTab("history")}
-        >
-          <span className="ic">
-            <IconHistory />
-          </span>
-          <span className="lbl">{t("topbar.history")}</span>
-        </button>
-        <button
-          type="button"
-          className={tabClass("settings", "dqgear ")}
-          aria-label={t("topbar.settings")}
-          aria-pressed={tab === "settings"}
-          title={updateVersion ? t("topbar.settingsUpdate", { version: updateVersion }) : t("topbar.settings")}
-          data-update={updateVersion ? "true" : "false"}
-          onClick={() => onTab("settings")}
-        >
-          {/* Ikona we własnym elemencie: przy niej stoi znacznik nowej wersji, nie przy krawędzi
-              zakładki. */}
-          <span className="ic">
-            <IconGear />
-          </span>
-          <span className="lbl">{t("topbar.settings")}</span>
-        </button>
+        {tabs.map(({ name, label, icon, extra, title }) => (
+          <button
+            key={name}
+            type="button"
+            className={tabClass(name, extra)}
+            aria-label={label}
+            aria-pressed={tab === name}
+            title={title}
+            data-update={name === "settings" ? (updateVersion ? "true" : "false") : undefined}
+            onClick={() => onTab(name)}
+          >
+            {/* Ikona we własnym elemencie: przy niej stoi znacznik nowej wersji, nie przy krawędzi
+                zakładki. */}
+            <span className="ic">{icon}</span>
+            <span className="lbl">{label}</span>
+          </button>
+        ))}
       </div>
       <div className="dqright">
         {/* „Restartuj” — czwarty przycisk od prawej, przed przyciskami okna [zgłoszenie 9, pkt 1]. */}

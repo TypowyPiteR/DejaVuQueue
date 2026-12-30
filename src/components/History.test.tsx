@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api";
 import { resetAssetCache } from "../lib/assets";
 import { resetGameCache } from "../lib/game";
+import { playerStatsFixture as stats } from "../test/fixtures";
 import type { MatchLine, MatchPlayerDetail, NoteRecord, PlayerListRow, PlayerMatch, PlayerPage } from "../types";
 import { History } from "./History";
 
@@ -87,37 +88,7 @@ const detail: MatchPlayerDetail = {
   perks: null,
   perkPrimaryStyle: null,
   perkSubStyle: null,
-  stats: {
-    champLevel: 17,
-    kills: 14,
-    deaths: 5,
-    assists: 9,
-    goldEarned: 15_333,
-    totalDamageDealtToChampions: 32_366,
-    magicDamageDealtToChampions: 2_000,
-    physicalDamageDealtToChampions: 26_000,
-    trueDamageDealtToChampions: 4_366,
-    totalDamageTaken: 20_000,
-    damageSelfMitigated: 17_552,
-    totalHeal: 4_000,
-    timeCCingOthers: 12,
-    totalMinionsKilled: 12,
-    visionScore: 0,
-    wardsPlaced: 0,
-    wardsKilled: 0,
-    turretKills: 0,
-    inhibitorKills: 0,
-    doubleKills: 2,
-    tripleKills: 0,
-    quadraKills: 0,
-    pentaKills: 0,
-    largestKillingSpree: 5,
-    longestTimeSpentLiving: 193,
-    firstBloodKill: true,
-    firstTowerKill: null,
-  },
-  teamKills: 31,
-  teamGold: 72_000,
+  stats,
   durationS: 1060,
 };
 
@@ -382,7 +353,7 @@ describe("History", () => {
     // Mecz z dziś ma godzinę (strefa czasu maszyny z testami jest dowolna, więc sama godzina nie jest sprawdzana).
     expect(cell("Ostatni wspólny mecz")).toHaveTextContent(/^dziś, \d\d:\d\d$/);
     expect(within(detail).getByText("Wspólne mecze")).toBeInTheDocument();
-    // Mecze od najnowszego; nie ma notatek bez gier — dwa mecze mają przycisk „+”.
+    // Mecze od najnowszego; nie ma notatek bez gier — dwa mecze mają ramkę „Dodaj notatkę”.
     expect(addButtons()).toHaveLength(2);
     expect(within(field(7)).getByText("📝 „Dobry Jinx, ale wchodzi za daleko.”")).toBeInTheDocument();
     expect(within(field(4)).getByText("📝 „Grał Luxą, trzyma dystans.”")).toBeInTheDocument();
@@ -524,7 +495,7 @@ describe("History", () => {
     expect(screen.getByText("📝 2 notatki")).toBeInTheDocument();
   });
 
-  it("przycisk „+” otwiera pole notatki; Enter zapisuje i liczy notatkę, Esc porzuca", async () => {
+  it("ramka „Dodaj notatkę” otwiera pole notatki; Enter zapisuje i liczy notatkę, Esc porzuca", async () => {
     searchPlayers.mockResolvedValue(rows);
     playerPage.mockResolvedValue(pageFor("p1"));
     render(<History saveNote={saveNote} deleteNote={deleteNote} />);
@@ -559,6 +530,44 @@ describe("History", () => {
     await waitFor(() => expect(deleteNote).toHaveBeenCalledWith("p1", 7));
     expect(await within(field(7)).findByRole("button", { name: "Dodaj notatkę do tego meczu" })).toBeInTheDocument();
     expect(screen.getByText("📝 1 notatka")).toBeInTheDocument();
+  });
+
+  it("po nieudanym usunięciu notatki komunikat znika po udanym ponowieniu", async () => {
+    searchPlayers.mockResolvedValue(rows);
+    playerPage.mockResolvedValue(pageFor("p1"));
+    deleteNote.mockRejectedValueOnce("Baza jest zajęta");
+    render(<History saveNote={saveNote} deleteNote={deleteNote} />);
+
+    await within(await screen.findByTestId("match-7")).findByRole("button", { name: "Edytuj" });
+    await user.click(within(field(7)).getByRole("button", { name: "Edytuj" }));
+    await user.click(within(field(7)).getByRole("button", { name: "Usuń" }));
+    expect(await within(detailPanel()).findByRole("alert")).toHaveTextContent("Baza jest zajęta");
+
+    await user.click(within(field(7)).getByRole("button", { name: "Usuń" }));
+
+    await waitFor(() => expect(within(detailPanel()).queryByRole("alert")).toBeNull());
+    expect(await within(field(7)).findByRole("button", { name: "Dodaj notatkę do tego meczu" })).toBeInTheDocument();
+  });
+
+  it("gdy zapis szkicu przy zmianie gracza się nie uda, tekst zostaje i widać komunikat", async () => {
+    // D20: nieudany zapis nie gubi tekstu — strona zostaje otwarta z polem i komunikatem.
+    const onDraftsChange = vi.fn();
+    searchPlayers.mockResolvedValue(rows);
+    playerPage.mockImplementation(async (puuid) => pageFor(puuid));
+    saveNote.mockRejectedValueOnce("Baza jest zajęta");
+    render(<History saveNote={saveNote} deleteNote={deleteNote} onDraftsChange={onDraftsChange} />);
+    await screen.findByTestId("note-9");
+
+    await user.click(within(field(9)).getByRole("button", { name: "Dodaj notatkę do tego meczu" }));
+    await user.type(within(field(9)).getByRole("textbox"), "Szkic do zachowania");
+    await user.click(screen.getByRole("button", { name: /Mirel#WR/ }));
+
+    await waitFor(() => expect(saveNote).toHaveBeenCalledWith("p1", 9, "Szkic do zachowania"));
+    expect(await within(detailPanel()).findByRole("alert")).toHaveTextContent("Baza jest zajęta");
+    expect(within(detailPanel()).getByText("KtośInny#123")).toBeInTheDocument();
+    expect(within(field(9)).getByRole("textbox")).toHaveValue("Szkic do zachowania");
+    expect(playerPage).not.toHaveBeenCalledWith("p2");
+    expect(onDraftsChange).not.toHaveBeenLastCalledWith([]);
   });
 
   it("niezapisany tekst notatki jest zgłaszany nadrzędnemu, a po zapisie — czyszczony", async () => {

@@ -2,7 +2,8 @@
 
 /* ---------- Pierwsze uruchomienie ---------- */
 /* Reguły ekranów pierwszego uruchomienia i ustawień są ograniczone do .setupcard i .settings,
-   żeby nie trafiały w inne ekrany (np. .row, .status). */
+   żeby nie trafiały w inne ekrany (np. .row, .status). Przyciski pól notatek („Koniec gry”,
+   „Historia”) mają własne wspólne reguły w cards.css, nie w tym arkuszu. */
 
 /* Wspólna reguła ekranów w base.css ustawia kolumnę flex; tu karta ma stać na środku. */
 .dqcontent > .app.setup {
@@ -56,7 +57,7 @@
   min-width: 0;
   display: block;
   background: var(--field);
-  border: 1px solid #2a3b52;
+  border: 1px solid var(--border);
   border-radius: 7px;
   padding: 8px 12px;
   font-family: "Cascadia Mono", Consolas, monospace;
@@ -101,7 +102,7 @@
 }
 
 :is(.settings, .setupcard) .opt input:checked + span {
-  color: #e6c57a;
+  color: var(--gold-text);
   border-color: var(--gold);
   background: rgba(200, 155, 60, 0.14);
 }
@@ -118,10 +119,10 @@
 
 :is(.settings, .setupcard) .warn {
   margin-top: 8px;
-  color: #e6c57a;
+  color: var(--gold-text);
   font-size: 13px;
   border-left: 3px solid var(--gold);
-  background: rgba(200, 155, 60, 0.08);
+  background: var(--gold-soft);
   border-radius: 0 7px 7px 0;
   padding: 5px 11px;
 }
@@ -133,13 +134,13 @@
 }
 
 /* ---------- Przyciski ---------- */
-/* Podstawa przycisku jest wspólna z przyciskami pól notatek na „Koniec gry” i w „Historia”;
-   warianty (najechanie, niebezpieczny) dotyczą tylko ustawień i pierwszego uruchomienia. */
+/* Podstawa i warianty przycisków pierwszego uruchomienia i ustawień — ograniczone do
+   .settings i .setupcard jak reszta reguł tego arkusza. */
 
-.btn {
+:is(.settings, .setupcard) .btn {
   height: 34px;
   padding: 0 14px;
-  border: 1px solid #2a3b52;
+  border: 1px solid var(--border);
   border-radius: 7px;
   background: #16222f;
   color: var(--text);
@@ -155,10 +156,10 @@
 }
 
 :is(.settings, .setupcard) .btn:hover:not(:disabled) {
-  border-color: #34507a;
+  border-color: var(--border-hover);
 }
 
-.btn:disabled {
+:is(.settings, .setupcard) .btn:disabled {
   opacity: 0.55;
   cursor: default;
 }
@@ -184,7 +185,7 @@
   background: rgba(227, 85, 106, 0.45);
 }
 
-.primary {
+:is(.settings, .setupcard) .primary {
   margin-top: 26px;
   height: 40px;
   padding: 0 24px;
@@ -200,11 +201,11 @@
     opacity 0.15s ease;
 }
 
-.primary:hover:not(:disabled) {
+:is(.settings, .setupcard) .primary:hover:not(:disabled) {
   filter: brightness(1.12);
 }
 
-.primary:disabled {
+:is(.settings, .setupcard) .primary:disabled {
   opacity: 0.6;
   cursor: default;
 }
@@ -218,7 +219,7 @@
   font-size: 14px;
   line-height: 1.45;
   scrollbar-width: thin;
-  scrollbar-color: #2a3b52 transparent;
+  scrollbar-color: var(--border) transparent;
 }
 
 .settings > .settings-body {
@@ -346,7 +347,7 @@
 }
 
 .dqctl.dqgear[data-update="true"] {
-  color: #e6c57a;
+  color: var(--gold-text);
 }
 
 /* Znacznik nowej wersji: złota kropka nad prawym górnym rogiem zębatki */
