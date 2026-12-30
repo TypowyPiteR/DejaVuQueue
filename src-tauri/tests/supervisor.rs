@@ -1,27 +1,33 @@
 //! Supervisor — pętla pracy aplikacji — na serwerze udającym klienta League i bazie w pamięci.
 
-#[path = "mock_lcu.rs"]
-mod mock_lcu;
+mod common;
 
-// Testy ekranu lobby — w osobnym pliku, z dostępem do pomocników tego pliku.
+// Testy ekranu lobby, wyboru postaci ARAM i Areny — w osobnych plikach, z dostępem do
+// pomocników tego pliku.
+#[path = "supervisor/aram.rs"]
+mod aram;
+#[path = "supervisor/arena.rs"]
+mod arena;
 #[path = "supervisor/lobby.rs"]
 mod lobby;
 
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use common::{
+    Collector, JournalTurn, MockLcu, fixture, journal_dir, journal_text, timing, wait_hits_settle,
+    wait_journal, wait_saved,
+};
 use dejavu_queue_lib::db::matches::{get_match, has_match, upsert_full, upsert_skeleton};
 use dejavu_queue_lib::db::{Db, open_in_memory};
 use dejavu_queue_lib::flow::state::Input;
 use dejavu_queue_lib::flow::supervisor::{
-    ACCOUNT_RETRIES, Emitter, InputSender, LOBBY_RETRIES, SESSION_RETRIES, Supervisor, Timing,
+    ACCOUNT_RETRIES, InputSender, LOBBY_RETRIES, SESSION_RETRIES, Supervisor, Timing,
 };
 use dejavu_queue_lib::lcu::finder::Credentials;
 use dejavu_queue_lib::lcu::ws::ReconnectPolicy;
 use dejavu_queue_lib::model::MatchRecord;
-use mock_lcu::MockLcu;
 use serde_json::{Value, json};
 
 const PHASE_PATH: &str = "/lol-gameflow/v1/gameflow-phase";
@@ -34,16 +40,6 @@ const ME: &str = "fixture-puuid-4";
 /// Mecz z próbek — dla aplikacji „stary”.
 const OLD_GAME: i64 = 3_000_000_006;
 const NEW_GAME: i64 = 2;
-
-fn fixture(name: &str) -> Vec<u8> {
-    std::fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("fixtures")
-            .join(name),
-    )
-    .expect(name)
-}
 
 /// Sesja nowego meczu (nr 2) w danej fazie — te same drużyny co w próbce.
 fn new_game_session(phase: &str) -> Vec<u8> {
@@ -96,67 +92,6 @@ fn base_routes() -> Vec<(String, Vec<u8>)> {
     routes
 }
 
-#[derive(Clone, Default)]
-struct Collector(Arc<Mutex<Vec<(String, String)>>>);
-
-impl Emitter for Collector {
-    fn emit(&self, event: &'static str, payload: &str) {
-        self.0
-            .lock()
-            .unwrap()
-            .push((event.to_string(), payload.to_string()));
-    }
-}
-
-impl Collector {
-    fn count(&self, event: &str) -> usize {
-        self.0
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(name, _)| name == event)
-            .count()
-    }
-
-    /// Zdarzenia `event` spełniające warunek, w kolejności nadejścia.
-    fn matching(&self, event: &str, ok: &dyn Fn(&Value) -> bool) -> Vec<Value> {
-        self.0
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(name, _)| name == event)
-            .map(|(_, payload)| serde_json::from_str::<Value>(payload).unwrap_or(Value::Null))
-            .filter(|value| ok(value))
-            .collect()
-    }
-
-    /// Czeka (w czasie rzeczywistym) na `from + 1`-sze pasujące zdarzenie `event`.
-    async fn wait(&self, event: &str, from: usize, ok: impl Fn(&Value) -> bool) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(8);
-        loop {
-            if let Some(value) = self.matching(event, &ok).into_iter().nth(from) {
-                return value;
-            }
-            let seen = self
-                .0
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|(name, _)| name.clone())
-                .collect::<Vec<_>>();
-            assert!(
-                Instant::now() < deadline,
-                "brak zdarzenia „{event}” w 8 s; zebrane: {seen:?}"
-            );
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    }
-
-    async fn first(&self, event: &str, ok: impl Fn(&Value) -> bool) -> Value {
-        self.wait(event, 0, ok).await
-    }
-}
-
 struct Harness {
     mock: MockLcu,
     creds: Arc<Mutex<Option<Credentials>>>,
@@ -169,27 +104,82 @@ struct Harness {
     task: tokio::task::JoinHandle<()>,
 }
 
-fn timing() -> Timing {
-    Timing {
-        tick: Duration::from_millis(40),
-        session_reload: Duration::from_millis(10),
-        stats_delays: vec![Duration::from_millis(30); 40],
-        account_wait: Duration::from_millis(10),
-        name_pause: Duration::ZERO,
-        reconnect: ReconnectPolicy {
-            initial: Duration::from_millis(5),
-            max: Duration::from_millis(20),
-            max_failures: 2,
-        },
-        // Okresowe sprawdzanie fazy przy ruchliwym gnieździe: w testach nigdy (sprawdza go
-        // osobny test z krótkim odstępem).
-        phase_check: Duration::from_secs(3600),
-        // Klienta nie ma od 80 ms (dwa tyknięcia) — ekrany gry ustępują ekranowi stanu; test krótkiej
-        // przerwy podaje sobie próg 2 s, żeby nie zależał od tempa runnera.
-        absent_after: Duration::from_millis(80),
-        // „Koniec gry” nie znika z bezczynności, chyba że test sam poda czas (trzy testy pkt 8).
-        postgame_idle: Duration::from_secs(3600),
+/// Podnosi supervisora na kliencie-atrapie bez czekania na połączenie — wspólny początek
+/// [`prepare_start`] i [`start_with_token`].
+fn spawn_supervisor(
+    mock: MockLcu,
+    creds: Arc<Mutex<Option<Credentials>>>,
+    timing: Timing,
+    websocket: bool,
+    db: Arc<Db>,
+) -> Harness {
+    let events = Collector::default();
+    let wake = Arc::new(AtomicBool::new(false));
+    let supervisor = Supervisor::new(db.clone(), Arc::new(events.clone()))
+        .with_timing(timing)
+        .with_websocket(websocket)
+        .with_wake_on_game(wake.clone());
+    let source = creds.clone();
+    let input = supervisor.input();
+    let task = tokio::spawn(supervisor.run(Arc::new(move || source.lock().unwrap().clone())));
+
+    Harness {
+        mock,
+        creds,
+        events,
+        db,
+        wake,
+        input,
+        task,
     }
+}
+
+/// Właściciel poświadczeń atrapy — do podmiany w testach znikania i powrotu klienta.
+fn mock_creds(mock: &MockLcu) -> Arc<Mutex<Option<Credentials>>> {
+    Arc::new(Mutex::new(Some(Credentials {
+        port: mock.port,
+        token: mock.token.clone(),
+    })))
+}
+
+/// Produkcyjne wartości domyślne ruchu do klienta [design §11]: odpytywanie fazy co 5 s,
+/// a gniazdo zdarzeń z ponawianiem od 1 s do 30 s. Testy nadpisują je na milisekundy — ten
+/// pilnuje samych stałych.
+#[test]
+fn production_timing_and_reconnect_defaults_follow_the_design() {
+    let default = Timing::default();
+    assert_eq!(default.tick, Duration::from_secs(5), "odpytywanie co 5 s");
+    assert_eq!(
+        default.phase_check,
+        Duration::from_secs(30),
+        "siatka bezpieczeństwa fazy co 30 s"
+    );
+    assert_eq!(default.session_reload, Duration::from_secs(2));
+    assert_eq!(default.account_wait, Duration::from_secs(5));
+    assert_eq!(default.name_pause, Duration::from_millis(150));
+    assert_eq!(default.absent_after, Duration::from_secs(10));
+    assert_eq!(default.postgame_idle, Duration::from_secs(30));
+    // Statystyki po meczu: 5, 10, 20, 40 s, dalej co minutę — ostatnia próba w 10 minut.
+    assert_eq!(
+        default.stats_delays[..4].to_vec(),
+        [
+            Duration::from_secs(5),
+            Duration::from_secs(10),
+            Duration::from_secs(20),
+            Duration::from_secs(40),
+        ]
+    );
+    assert!(
+        default.stats_delays.iter().sum::<Duration>() <= Duration::from_secs(600),
+        "ostatnia próba statystyk po 10 minutach"
+    );
+    let reconnect = ReconnectPolicy::default();
+    assert_eq!(
+        (reconnect.initial, reconnect.max),
+        (Duration::from_secs(1), Duration::from_secs(30)),
+        "ponawianie gniazda: 1 s → 30 s"
+    );
+    assert_eq!(reconnect.max_failures, 5);
 }
 
 async fn start(websocket: bool) -> Harness {
@@ -228,31 +218,10 @@ async fn prepare_start(
     prepare: impl FnOnce(&Db),
 ) -> Harness {
     mock.set_phase_quiet(phase).await;
-    let creds = Arc::new(Mutex::new(Some(Credentials {
-        port: mock.port,
-        token: mock.token.clone(),
-    })));
+    let creds = mock_creds(&mock);
     let db = Arc::new(open_in_memory().unwrap());
     prepare(&db);
-    let events = Collector::default();
-    let wake = Arc::new(AtomicBool::new(false));
-    let supervisor = Supervisor::new(db.clone(), Arc::new(events.clone()))
-        .with_timing(timing)
-        .with_websocket(websocket)
-        .with_wake_on_game(wake.clone());
-    let source = creds.clone();
-    let input = supervisor.input();
-    let task = tokio::spawn(supervisor.run(Arc::new(move || source.lock().unwrap().clone())));
-
-    let harness = Harness {
-        mock,
-        creds,
-        events,
-        db,
-        wake,
-        input,
-        task,
-    };
+    let harness = spawn_supervisor(mock, creds, timing, websocket, db);
     harness
         .events
         .first("app-state", |state| state["clientConnected"] == json!(true))
@@ -270,25 +239,7 @@ async fn start_with_token(token: &str) -> Harness {
         token: token.into(),
     })));
     let db = Arc::new(open_in_memory().unwrap());
-    let events = Collector::default();
-    let wake = Arc::new(AtomicBool::new(false));
-    let supervisor = Supervisor::new(db.clone(), Arc::new(events.clone()))
-        .with_timing(timing())
-        .with_websocket(true)
-        .with_wake_on_game(wake.clone());
-    let source = creds.clone();
-    let input = supervisor.input();
-    let task = tokio::spawn(supervisor.run(Arc::new(move || source.lock().unwrap().clone())));
-
-    Harness {
-        mock,
-        creds,
-        events,
-        db,
-        wake,
-        input,
-        task,
-    }
+    spawn_supervisor(mock, creds, timing(), true, db)
 }
 
 /// Doprowadza aplikację do ekranu „Koniec gry” nowego meczu (bez pełnego meczu na serwerze).
@@ -314,43 +265,15 @@ async fn reach_postgame(harness: &Harness) {
         .await;
 }
 
-/// Czeka (w czasie rzeczywistym), aż mecz `game_id` w bazie spełni warunek.
-async fn wait_saved(db: &Db, game_id: i64, ok: impl Fn(&MatchRecord) -> bool) -> MatchRecord {
-    let deadline = Instant::now() + Duration::from_secs(8);
-    loop {
-        let found = db
-            .lock()
-            .ok()
-            .and_then(|conn| get_match(&conn, game_id).ok().flatten())
-            .filter(|record| ok(record));
-        if let Some(record) = found {
-            return record;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "mecze {game_id} nie zapisany w 8 s"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
 fn saved(db: &Db, game_id: i64) -> Option<MatchRecord> {
     db.lock()
         .ok()
         .and_then(|conn| get_match(&conn, game_id).ok().flatten())
 }
 
-/// Czeka (w czasie rzeczywistym), aż klient-atrapa dostanie co najmniej `count` żądań od `prefix`.
+/// Czeka, aż klient-atrapa dostanie co najmniej `count` żądań od `prefix`.
 async fn wait_hits(harness: &Harness, prefix: &str, count: usize) {
-    let deadline = Instant::now() + Duration::from_secs(8);
-    while harness.mock.hit_count(prefix) < count {
-        assert!(
-            Instant::now() < deadline,
-            "za mało żądań „{prefix}” w 8 s: {}",
-            harness.mock.hit_count(prefix)
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    common::wait_hits(&harness.mock, prefix, count).await;
 }
 
 /// Stany aplikacji, w których zgłoszono jakikolwiek problem.
@@ -408,20 +331,7 @@ async fn client_that_never_logs_in_is_asked_a_bounded_number_of_times() {
     let harness = start_without_account().await;
 
     // Czeka, aż liczba pytań o konto przestanie rosnąć.
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let mut asked = 0;
-    loop {
-        tokio::time::sleep(timing().account_wait * 4).await;
-        let now = harness.mock.hit_count(ME_PATH);
-        if now > 0 && now == asked {
-            break;
-        }
-        asked = now;
-        assert!(
-            Instant::now() < deadline,
-            "pytania o konto nie ustają: {now}"
-        );
-    }
+    let asked = wait_hits_settle(&harness.mock, ME_PATH, 0, timing().account_wait * 4).await;
     assert!(
         asked <= usize::from(ACCOUNT_RETRIES) + 1,
         "pytań o konto: {asked}, a prób może być najwyżej {}",
@@ -486,6 +396,62 @@ async fn an_account_without_an_id_is_waited_for_like_no_account() {
         .mock
         .set(ME_PATH, fixture("current-summoner.json"))
         .await;
+    wait_hits(&harness, INDEX, 1).await;
+    assert!(
+        problems(&harness).is_empty(),
+        "{:?}",
+        problems(&harness).first()
+    );
+    harness.task.abort();
+}
+
+/// [raport 12 §5.2] Konto z pustym `puuid` w ścieżce uzupełniania: po wyczerpaniu prób
+/// uzupełnianie kończy się wejściem `AccountMissing` — dziennik mówi `account-missing`, żaden
+/// problem nie jest zgłaszany, a następna zmiana fazy (klient się zalogował) uruchamia
+/// uzupełnianie od nowa.
+#[tokio::test]
+async fn backfill_with_an_account_without_puuid_ends_as_account_missing() {
+    const INDEX: &str = "/lol-match-history/v1/products/lol/current-summoner/matches";
+    const NO_ID: &[u8] = br#"{"puuid":"","gameName":"Gracz","tagLine":"EUNE"}"#;
+    let _turn = JournalTurn::take();
+    let journal_dir = journal_dir();
+    let mut routes = base_routes();
+    routes.retain(|(path, _)| path != ME_PATH);
+    let mock = MockLcu::start(routes).await;
+    mock.set(ME_PATH, NO_ID).await;
+    // Krótkie przerwy między pytaniami o konto, żeby próby wyczerpały się w teście.
+    let quick = Timing {
+        account_wait: Duration::from_millis(10),
+        ..timing()
+    };
+    let harness = prepare_start(mock, true, quick, "Lobby", |_| {}).await;
+
+    // Wyczerpanie prób: pytań o konto jest o jedno więcej niż przerw, potem cisza.
+    let asked = wait_hits_settle(&harness.mock, ME_PATH, 0, Duration::from_millis(40)).await;
+    assert_eq!(asked, usize::from(ACCOUNT_RETRIES) + 1);
+    let text = wait_journal(&journal_dir, "backfill account-missing").await;
+    assert!(
+        text.contains("backfill account-missing"),
+        "brak wpisu o braku konta:\n{text}"
+    );
+    assert_eq!(harness.mock.hit_count(INDEX), 0);
+    assert!(
+        problems(&harness).is_empty(),
+        "konto bez puuid zgłoszone jako problem: {:?}",
+        problems(&harness).first()
+    );
+    assert_eq!(harness.events.count("error"), 0);
+
+    // Wejście `AccountMissing` już dotarło (chwila na przetworzenie kanału wejść), a zmiana fazy
+    // uruchamia uzupełnianie od nowa — tym razem z pełnym kontem.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    harness
+        .mock
+        .set(ME_PATH, fixture("current-summoner.json"))
+        .await;
+    let before = harness.mock.hit_count(ME_PATH);
+    harness.mock.set_phase("Matchmaking").await;
+    wait_hits(&harness, ME_PATH, before + 1).await;
     wait_hits(&harness, INDEX, 1).await;
     assert!(
         problems(&harness).is_empty(),
@@ -565,36 +531,28 @@ async fn client_restarted_while_the_login_was_awaited_is_backfilled_after_it_ret
     const INDEX: &str = "/lol-match-history/v1/products/lol/current-summoner/matches";
     let mut routes = base_routes();
     routes.retain(|(path, _)| path != ME_PATH);
-    let mock = MockLcu::start(routes).await;
-    mock.set_phase("Lobby").await;
-    let creds = Arc::new(Mutex::new(Some(Credentials {
-        port: mock.port,
-        token: mock.token.clone(),
-    })));
-    let db = Arc::new(open_in_memory().unwrap());
-    let events = Collector::default();
-    let wake = Arc::new(AtomicBool::new(false));
+    let started = MockLcu::start(routes).await;
+    started.set_phase("Lobby").await;
     // Długie przerwy między pytaniami o konto: stare zadanie na pewno śpi, gdy klient znika.
-    let timing = Timing {
+    let slow = Timing {
         account_wait: Duration::from_millis(300),
         ..timing()
     };
-    let supervisor = Supervisor::new(db, Arc::new(events.clone()))
-        .with_timing(timing)
-        .with_websocket(true)
-        .with_wake_on_game(wake);
-    let source = creds.clone();
-    let task = tokio::spawn(supervisor.run(Arc::new(move || source.lock().unwrap().clone())));
+    let creds = mock_creds(&started);
+    let db = Arc::new(open_in_memory().unwrap());
+    let Harness {
+        mock,
+        creds,
+        events,
+        task,
+        ..
+    } = spawn_supervisor(started, creds, slow, true, db);
     events
         .first("app-state", |state| state["clientConnected"] == json!(true))
         .await;
 
     // Program czeka na konto (pyta ponownie)…
-    let deadline = Instant::now() + Duration::from_secs(8);
-    while mock.hit_count(ME_PATH) < 2 {
-        assert!(Instant::now() < deadline, "brak pytań o konto");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    common::wait_hits(&mock, ME_PATH, 2).await;
     // …a klient znika w czasie tego czekania.
     mock.stop().await;
     *creds.lock().unwrap() = None;
@@ -616,24 +574,13 @@ async fn client_restarted_while_the_login_was_awaited_is_backfilled_after_it_ret
         .await;
 
     // Uzupełnianie braków pyta o historię u nowego klienta…
-    let deadline = Instant::now() + Duration::from_secs(8);
-    while restarted.hit_count(INDEX) < 1 {
-        assert!(
-            Instant::now() < deadline,
-            "nowy klient nie został zapytany o historię: {}",
-            restarted.hit_count(INDEX)
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    common::wait_hits(&restarted, INDEX, 1).await;
     // …a po starym połączeniu nie zostaje zgłoszony błąd.
+    let reported = events.matching("app-state", &|state: &Value| !state["problem"].is_null());
     assert!(
-        events
-            .matching("app-state", &|state: &Value| !state["problem"].is_null())
-            .is_empty(),
+        reported.is_empty(),
         "zgłoszony problem: {:?}",
-        events
-            .matching("app-state", &|state: &Value| !state["problem"].is_null())
-            .first()
+        reported.first()
     );
     task.abort();
     restarted.stop().await;
@@ -1301,20 +1248,7 @@ async fn demo_scenario_drives_the_real_supervisor() {
     // Cykl zaczyna się od meczu w wyborze postaci, z którego ktoś unika [zgłoszenie 6, pkt 16]:
     // karty tego meczu dochodzą do interfejsu, potem przychodzi stan bez bieżącego meczu,
     // a szkielet znika z bazy.
-    let timeline = || {
-        events
-            .0
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(name, payload)| {
-                (
-                    name.clone(),
-                    serde_json::from_str::<Value>(payload).unwrap_or(Value::Null),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
+    let timeline = || events.timeline();
     // Pierwszy widok „Teraz” w cyklu należy do meczu unikniętego.
     let dodged_id = events.first("now", |_| true).await["gameId"]
         .as_i64()
@@ -1553,10 +1487,7 @@ async fn demo_scenario_drives_the_real_supervisor() {
     // Dziennik zdarzeń (zgłoszenie 9, pkt 13): po całym cyklu odtwarza jego przebieg — połączenie
     // ze strumieniem zdarzeń, fazy, szkielet, statystyki — i nie zawiera żadnej nazwy gracza
     // ani identyfikatora konta.
-    dejavu_queue_lib::journal::settle();
-    let text =
-        std::fs::read_to_string(journal_dir.path().join(dejavu_queue_lib::journal::LOG_FILE))
-            .expect("plik dziennika");
+    let text = journal_text(&journal_dir);
     for expected in [
         " start version=",
         "client connected stream=events",
@@ -1578,52 +1509,93 @@ async fn demo_scenario_drives_the_real_supervisor() {
     for name in ["YourNick", "Fang", "demo-1", "dejavu-queue.sqlite"] {
         assert!(!text.contains(name), "w dzienniku jest {name}:\n{text}");
     }
+
+    // Mecz Areny w cyklu [zgłoszenie 12, pkt 8]: „Teraz” niesie znacznik `arena`, a po meczu
+    // „Koniec gry” pokazuje obu partnerów z trii użytkownika wśród sojuszników — wynik każdego
+    // gracza pochodzi z jego własnej trii.
+    let arena = events.first("now", |now| now["arena"] == json!(true)).await;
+    assert_eq!(arena["queueName"], json!("Arena"));
+    assert!(
+        arena["allies"]
+            .as_array()
+            .is_some_and(|allies| allies.is_empty()),
+        "w Arenie przed meczem tylko użytkownik jest sojusznikiem: {arena}"
+    );
+    assert_eq!(arena["enemies"].as_array().map(Vec::len), Some(17));
+    let arena_id = arena["gameId"].as_i64().expect("identyfikator meczu Areny");
+    let arena_postgame = events
+        .first("postgame", |view| {
+            view["gameId"] == json!(arena_id)
+                && view["players"]
+                    .as_array()
+                    .is_some_and(|players| players.iter().all(|player| !player["kills"].is_null()))
+        })
+        .await;
+    let players = arena_postgame["players"]
+        .as_array()
+        .expect("karty graczy Areny");
+    assert_eq!(players.len(), 17);
+    let allies: Vec<&Value> = players
+        .iter()
+        .filter(|player| player["isAlly"] == json!(true))
+        .collect();
+    assert_eq!(
+        allies.len(),
+        2,
+        "partnerzy z trii użytkownika po meczu Areny: {arena_postgame}"
+    );
+    let owner_win = arena_postgame["me"]["win"].as_bool();
+    assert!(owner_win.is_some(), "wynik użytkownika w Arenie");
+    assert!(
+        allies
+            .iter()
+            .all(|partner| partner["win"].as_bool() == owner_win),
+        "partnerzy z trii mają ten sam wynik: {arena_postgame}"
+    );
     task.abort();
 }
 
-/// Dziennik jest jeden na proces testów, a `journal::start` przestawia jego katalog: testy, które
-/// czytają plik dziennika, idą jedna po drugiej — inaczej jedna przestawiłaby katalog drugiej
-/// w trakcie czytania.
-static JOURNAL_TURN: AtomicBool = AtomicBool::new(false);
+/// Dziennik nie zawiera poświadczeń klienta: token atrapy ani nagłówek Basic nie trafiają
+/// do pliku dziennika, także gdy w tle idą żądania do klienta.
+#[tokio::test]
+async fn the_journal_never_contains_the_client_credentials() {
+    use base64::Engine;
 
-/// Kolej testów czytających dziennik; zwolniona z końcem testu (także paniką).
-struct JournalTurn;
+    let _turn = JournalTurn::take();
+    let journal_dir = journal_dir();
+    let harness = start_with(
+        true,
+        vec![(
+            "/lol-game-queues/v1/queues".to_string(),
+            fixture("queues.json"),
+        )],
+    )
+    .await;
+    harness.mock.set_phase("Matchmaking").await;
+    harness
+        .events
+        .first("app-state", |state| state["phase"] == json!("Matchmaking"))
+        .await;
 
-impl JournalTurn {
-    fn take() -> Self {
-        let deadline = Instant::now() + Duration::from_secs(120);
-        while JOURNAL_TURN
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            assert!(
-                Instant::now() < deadline,
-                "poprzedni test czytający dziennik nie kończy się"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        Self
+    let text = journal_text(&journal_dir);
+    assert!(
+        text.contains("client connected"),
+        "brak wpisu o połączeniu:\n{text}"
+    );
+    assert_eq!(harness.mock.token, "mock-token");
+    let encoded =
+        base64::engine::general_purpose::STANDARD.encode(format!("riot:{}", harness.mock.token));
+    for secret in [harness.mock.token.as_str(), encoded.as_str()] {
+        assert!(
+            !text.contains(secret),
+            "poświadczenia klienta w dzienniku ({secret}):\n{text}"
+        );
     }
-}
-
-impl Drop for JournalTurn {
-    fn drop(&mut self) {
-        JOURNAL_TURN.store(false, Ordering::Release);
-    }
-}
-
-/// Katalog dziennika na czas testu, który go sprawdza.
-fn journal_dir() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    dejavu_queue_lib::journal::start(dir.path());
-    dir
-}
-
-/// Treść dziennika po zapisaniu dotychczasowych wpisów.
-fn journal_text(dir: &tempfile::TempDir) -> String {
-    dejavu_queue_lib::journal::settle();
-    std::fs::read_to_string(dir.path().join(dejavu_queue_lib::journal::LOG_FILE))
-        .expect("plik dziennika")
+    assert!(
+        !text.contains("authorization"),
+        "nagłówek autoryzacji w dzienniku:\n{text}"
+    );
+    harness.task.abort();
 }
 
 /// Zgłoszenie 9, pkt 2: mecz poza zakresem [D17] (tu narzędzie treningowe) niczego nie zapisuje,
@@ -1782,6 +1754,81 @@ async fn a_busy_event_stream_is_checked_now_and_then() {
     assert!(
         checks <= 8,
         "sprawdzanie częstsze niż co `phase_check`: {checks} w 15 tyknięciach"
+    );
+    harness.task.abort();
+}
+
+/// Budżet żądań [design §11]: jedna gra — fazy, sesja, nazwy, statyczne dane i pełny mecz —
+/// to mniej niż sto zapytań do klienta łącznie, a każde z nich to `GET`.
+#[tokio::test]
+async fn a_whole_game_takes_fewer_than_a_hundred_requests() {
+    let mut routes = base_routes();
+    routes.push((
+        "/lol-game-queues/v1/queues".to_string(),
+        fixture("queues.json"),
+    ));
+    routes.push((FULL_MATCH_PATH.to_string(), full_match_for(NEW_GAME)));
+    let mock = MockLcu::start(routes).await;
+    // Faza `None`: lobby nie jest odpytywane w tle (w Lobby szłoby co dwa tyknięcia).
+    let harness = start_timing_at(mock, true, timing(), "None").await;
+
+    // Uzupełnianie braków na starcie (kolejki i pierwsza strona indeksu z pauzą 300 ms) poza
+    // pomiarem: poczekaj, aż ruch do klienta poza sprawdzaniem fazy (robi to co tyknięcie)
+    // ustanie na dłużej niż pauza importu.
+    let non_phase = || harness.mock.hit_total() - harness.mock.hit_count(PHASE_PATH);
+    let mut settled = non_phase();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        let now = non_phase();
+        if now == settled {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "ruch do klienta na starcie nie ustaje: {now}"
+        );
+        settled = now;
+    }
+    let baseline = harness.mock.hit_total();
+
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+    harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+    for phase in ["GameStart", "InProgress", "EndOfGame"] {
+        harness
+            .mock
+            .set(SESSION_PATH, new_game_session(phase))
+            .await;
+        harness.mock.set_phase(phase).await;
+    }
+    wait_saved(&harness.db, NEW_GAME, |record| record.stats_fetched).await;
+    // Odczekaj na odczyty po zakończeniu gry (ekran „Koniec gry” i sesja końca).
+    tokio::time::sleep(timing().tick * 4).await;
+
+    let all = harness.mock.hit_log();
+    let hits = &all[baseline..];
+    let total = hits.len();
+    assert!(total > 0, "żadnych żądań w trakcie gry");
+    assert!(
+        total < 100,
+        "gra zajęła {total} żądań do klienta (limit 100): {:?}",
+        hits.iter()
+            .map(|hit| hit.target.as_str())
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        hits.iter().all(|hit| hit.method.as_str() == "GET"),
+        "gra wysłała metodę inną niż GET: {:?}",
+        hits.iter()
+            .map(|hit| (hit.method.as_str(), hit.target.as_str()))
+            .collect::<Vec<_>>()
     );
     harness.task.abort();
 }
@@ -2380,11 +2427,12 @@ async fn an_ended_game_is_adopted_once_the_account_is_known() {
     assert_eq!(harness.events.count("postgame"), 0);
     assert!(!has_match(&harness.db.lock().unwrap(), NEW_GAME).unwrap());
 
-    // Klient odpowiada kompletnie: mecz zostaje przyjęty.
+    // Klient odpowiada kompletnie: najbliższa zmiana fazy czyta sesję i przyjmuje mecz.
     harness
         .mock
         .set(ME_PATH, fixture("current-summoner.json"))
         .await;
+    harness.mock.set_phase("WaitingForStats").await;
     harness
         .events
         .first("app-state", |state| {
@@ -2410,33 +2458,34 @@ async fn session_reads_that_cannot_be_used_count_toward_the_quick_limit() {
     mock.set(ME_PATH, serde_json::to_vec(&without_puuid).unwrap())
         .await;
     mock.set(SESSION_PATH, new_game_session("EndOfGame")).await;
-    let harness = start_timing_at(mock, true, timing(), "EndOfGame").await;
+    // Uzupełnianie braków czeka na konto poza pomiarem: inaczej jego własne, ograniczone pytania
+    // o konto mieszałyby się z pytaniami odczytu sesji.
+    let mut slow_account = timing();
+    slow_account.account_wait = Duration::from_secs(3600);
+    let harness = start_timing_at(mock, true, slow_account, "EndOfGame").await;
 
     // Szybkie próby: pierwsza i tyle ponowień, ile wynosi limit.
     let quick = usize::from(SESSION_RETRIES) + 1;
     wait_hits(&harness, SESSION_PATH, quick).await;
     let account_asks = harness.mock.hit_count(ME_PATH);
 
-    // Potem wolne tempo: w czterdziestu tyknięciach najwyżej nieco ponad połowa odczytów, nie
-    // co tyknięcie. Okno jest długie, żeby pomiar nie zależał od tempa runnera.
+    // Potem cisza do zmiany fazy: udany odczyt w fazie po meczu kończy wolne odczyty.
     tokio::time::sleep(timing().tick * 40).await;
     let slow = harness.mock.hit_count(SESSION_PATH) - quick;
-    assert!(
-        slow <= 26,
-        "bez konta sesja jest czytana co tyknięcie: {slow}"
-    );
+    assert_eq!(slow, 0, "bez konta sesja jest czytana dalej w tle: {slow}");
     let asked = harness.mock.hit_count(ME_PATH) - account_asks;
     assert!(
-        asked <= 26,
-        "bez identyfikatora program pyta o konto co tyknięcie: {asked}"
+        asked <= 1,
+        "bez identyfikatora program pyta o konto w tle: {asked}"
     );
     assert_eq!(harness.events.count("postgame"), 0);
 
-    // Klient odpowiada kompletnie: następny wolny odczyt przyjmuje mecz.
+    // Klient odpowiada kompletnie: zmiana fazy czyta sesję jeszcze raz i przyjmuje mecz.
     harness
         .mock
         .set(ME_PATH, fixture("current-summoner.json"))
         .await;
+    harness.mock.set_phase("WaitingForStats").await;
     harness
         .events
         .first("app-state", |state| {
@@ -2465,9 +2514,9 @@ async fn an_ended_game_with_an_empty_roster_is_read_again_until_the_roster_appea
     wait_hits(&harness, SESSION_PATH, quick).await;
     tokio::time::sleep(timing().tick * 40).await;
     let slow = harness.mock.hit_count(SESSION_PATH) - quick;
-    assert!(
-        slow <= 26,
-        "przy pustym składzie sesja jest czytana co tyknięcie: {slow}"
+    assert_eq!(
+        slow, 0,
+        "przy pustym składzie sesja jest czytana dalej w tle: {slow}"
     );
     assert_eq!(harness.events.count("postgame"), 0);
     assert!(!has_match(&harness.db.lock().unwrap(), NEW_GAME).unwrap());
@@ -2476,6 +2525,7 @@ async fn an_ended_game_with_an_empty_roster_is_read_again_until_the_roster_appea
         .mock
         .set(SESSION_PATH, new_game_session("EndOfGame"))
         .await;
+    harness.mock.set_phase("WaitingForStats").await;
     harness
         .events
         .first("app-state", |state| {
@@ -2589,18 +2639,7 @@ async fn at_start_without_a_client_the_absence_settles_after_the_threshold() {
     let task = tokio::spawn(supervisor.run(Arc::new(|| None)));
 
     events.first("app-state", |_| true).await;
-    let deadline = Instant::now() + Duration::from_secs(8);
-    loop {
-        let text = journal_text(&journal_dir);
-        if text.contains("client absent after_s=") {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "brak wpisu o nieobecności klienta na starcie:\n{text}"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_journal(&journal_dir, "client absent after_s=").await;
     task.abort();
 }
 
@@ -2623,14 +2662,24 @@ fn seeded_skeleton(game_id: i64, stats_fetched: bool) -> MatchRecord {
 }
 
 #[tokio::test]
-async fn startup_cleanup_removes_only_unfinished_synthetic_skeletons() {
-    // Sprzątanie na starcie: szkielet syntetycznego wyboru ARAM (ujemny identyfikator, bez
-    // statystyk) znika, a prawdziwy nieukończony szkielet i ukończony mecz zostają.
+async fn startup_cleanup_removes_unfinished_skeletons_without_notes() {
+    // Sprzątanie na starcie: porzucony szkielet bez statystyk i bez notatki (syntetyczny wybór
+    // ARAM z ujemnym identyfikatorem albo prawdziwy mecz z wyboru po wyjściu/crashu) znika,
+    // a ukończony mecz i szkielet z notatką zostają.
     let mock = MockLcu::start(base_routes()).await;
     let harness = prepare_start(mock, true, timing(), "Lobby", |db| {
         let conn = db.lock().unwrap();
         upsert_skeleton(&conn, &seeded_skeleton(-42, false)).unwrap();
         upsert_skeleton(&conn, &seeded_skeleton(5, false)).unwrap();
+        // Szkielet z notatką: mecz się odbył, notatka musi doczekać uzupełnienia statystyk.
+        upsert_skeleton(&conn, &seeded_skeleton(9, false)).unwrap();
+        conn.execute_batch(
+            r#"INSERT INTO player (puuid, game_name, tag_line, first_seen_ms, last_seen_ms)
+               VALUES ('p1', 'Gracz', 'EUNE', 1, 1);
+               INSERT INTO note (puuid, game_id, text, created_at_ms, updated_at_ms)
+               VALUES ('p1', 9, 'gra agresywnie', 1, 1);"#,
+        )
+        .unwrap();
         upsert_full(&conn, &seeded_skeleton(7, true)).unwrap();
     })
     .await;
@@ -2640,8 +2689,14 @@ async fn startup_cleanup_removes_only_unfinished_synthetic_skeletons() {
         !has_match(&conn, -42).unwrap(),
         "szkielet syntetyczny został"
     );
-    assert!(has_match(&conn, 5).unwrap(), "prawdziwy szkielet zniknął");
-    assert!(!get_match(&conn, 5).unwrap().unwrap().stats_fetched);
+    assert!(
+        !has_match(&conn, 5).unwrap(),
+        "porzucony szkielet bez notatki został"
+    );
+    assert!(
+        has_match(&conn, 9).unwrap(),
+        "szkielet z notatką zniknął razem z porzuconymi"
+    );
     assert!(has_match(&conn, 7).unwrap(), "ukończony mecz zniknął");
     assert!(get_match(&conn, 7).unwrap().unwrap().stats_fetched);
     drop(conn);
@@ -2678,194 +2733,251 @@ async fn a_failed_startup_cleanup_is_journaled_with_its_cause() {
     harness.task.abort();
 }
 
-/// Ścieżka sesji wyboru postaci u klienta.
-const CHAMP_SELECT_PATH: &str = "/lol-champ-select/v1/session";
-
-/// Identyfikator przywoływacza właściciela w próbkach (`current-summoner.json`).
-const ME_SUMMONER_ID: i64 = 1005;
-
-/// Odpowiedzi klienta, które potrzebuje wybór postaci ARAM: konto i nazwy graczy. Bez sesji
-/// gameflow — ta trasa zostaje nieustawiona, więc klient odpowiada 404.
-fn aram_routes() -> Vec<(String, Vec<u8>)> {
-    let mut routes = name_routes();
-    routes.push((ME_PATH.to_string(), fixture("current-summoner.json")));
-    routes
-}
-
-/// Sesja wyboru postaci ARAM 5 na 5 w kształcie klienta: komórki 0–4 po obu stronach (te same
-/// numery w obu drużynach), lokalny gracz w komórce 3 sojuszników z postacią `my_pick`, pozostali
-/// sojusznicy z postaciami `ally_picks` (komórki 0, 1, 2, 4), przeciwnicy bez postaci. Puuidy są
-/// zaciemnione i różne od konta, identyfikatory przywoływaczy — różne (1006–1009 i 1011–1015
-/// mają trasy z nazwami w `name_routes`).
-fn aram_champ_select(my_pick: i64, ally_picks: [i64; 4]) -> Vec<u8> {
-    // (komórka, identyfikator przywoływacza, postać)
-    let mine = [
-        (0, 1006, ally_picks[0]),
-        (1, 1007, ally_picks[1]),
-        (2, 1008, ally_picks[2]),
-        (3, ME_SUMMONER_ID, my_pick),
-        (4, 1009, ally_picks[3]),
-    ];
-    let player = |mine: bool, (cell, summoner_id, champion_id): (i64, i64, i64)| {
-        json!({
-            "cellId": cell,
-            "summonerId": summoner_id,
-            "championId": champion_id,
-            "puuid": format!("obf-{}-{cell}", if mine { "my" } else { "their" }),
-        })
-    };
-    let theirs = (0..5)
-        .map(|cell| player(false, (cell, 1011 + cell, 0)))
-        .collect::<Vec<_>>();
-    serde_json::to_vec(&json!({
-        "localPlayerCellId": 3,
-        "myTeam": mine.map(|entry| player(true, entry)),
-        "theirTeam": theirs,
-    }))
-    .unwrap()
-}
-
-/// Karty „Teraz” wyboru ARAM: mecz o syntetycznym (ujemnym) identyfikatorze.
-fn shows_synthetic_pick(now: &Value) -> bool {
-    now["gameId"].as_i64().is_some_and(|id| id < 0)
-}
-
-/// Konto odczytane chwilowo nieudanie przy wyborze ARAM: skład nie jest złożony z pustym puuid
-/// lokalnego gracza (karta „Ja” nie mignie postacią 0), tylko odczyt powtarza się po koncie.
+/// Faza `Reconnect` to trwająca gra: klient łączący się ponownie nie kasuje szkieletu jak
+/// unik, a powrót do `InProgress` zostaje przy tym samym meczu.
 #[tokio::test]
-async fn an_aram_pick_waits_for_the_account_before_composing_the_team() {
-    const INDEX: &str = "/lol-match-history/v1/products/lol/current-summoner/matches";
-    let _turn = JournalTurn::take();
-    let journal_dir = journal_dir();
-    let mock = MockLcu::start(aram_routes()).await;
-    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
-        .await;
-    mock.set_phase("Lobby").await;
-    let harness = start_on(mock, true).await;
-    // Uzupełnianie braków na starcie pyta o konto i historię — poczekaj, aż skończy pytać o konto.
-    wait_hits(&harness, INDEX, 1).await;
-
-    // Pierwsze pytanie o konto w wyborze kończy się 404, następne już odpowiada.
-    harness.mock.remove(ME_PATH).await;
-    let remaining = Arc::new(AtomicUsize::new(0));
-    let body = fixture("current-summoner.json");
+async fn reconnect_keeps_the_game_on_screen_and_returns_with_in_progress() {
+    let harness = start(true).await;
     harness
         .mock
-        .respond_with(ME_PATH, move |_| {
-            if remaining.fetch_add(1, Ordering::SeqCst) == 0 {
-                None
-            } else {
-                Some(body.clone())
-            }
-        })
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
         .await;
     harness.mock.set_phase("ChampSelect").await;
-
-    let now = harness.events.first("now", shows_synthetic_pick).await;
-    assert_eq!(now["me"]["puuid"], json!(ME));
-    assert_eq!(now["me"]["championId"], json!(42));
-    assert_eq!(
-        champions(&now, "allies"),
-        [91, 17, 23, 51],
-        "skład wyboru: {now}"
-    );
-    let text = journal_text(&journal_dir);
-    assert!(
-        text.contains("session retry reason=account"),
-        "brak w dzienniku: session retry reason=account\n{text}"
-    );
-    harness.task.abort();
-}
-
-/// Pytania o nazwy graczy idą z przerwą — nie jednym ciągiem; liczba pytań nie przekracza
-/// liczby pozostałych członków sesji.
-#[tokio::test]
-async fn session_name_lookups_are_spaced_and_bounded() {
-    let times = Arc::new(Mutex::new(Vec::<Instant>::new()));
-    let mut routes = aram_routes();
-    routes.retain(|(path, _)| !path.starts_with("/lol-summoner/v1/summoners/"));
-    let mock = MockLcu::start(routes).await;
-    for (path, body) in name_routes() {
-        let times = Arc::clone(&times);
-        mock.respond_with(&path, move |_| {
-            times.lock().unwrap().push(Instant::now());
-            Some(body.clone())
-        })
-        .await;
-    }
-    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
-        .await;
-    let mut spaced = timing();
-    spaced.name_pause = Duration::from_millis(30);
-    let harness = start_timing_at(mock, true, spaced, "ChampSelect").await;
-    harness.events.first("now", shows_synthetic_pick).await;
-
-    let times = times.lock().unwrap().clone();
-    assert_eq!(times.len(), 9, "pytania o nazwy pozostałych graczy");
-    for pair in times.windows(2) {
-        let gap = pair[1] - pair[0];
-        assert!(
-            gap >= Duration::from_millis(24),
-            "przerwa {gap:?} za krótka"
-        );
-    }
-    assert!(
-        harness.mock.hit_count("/lol-summoner/v1/summoners/") <= 9,
-        "pytania o nazwy ponad skład"
-    );
-    harness.task.abort();
-}
-
-/// Postacie kart „Teraz” po danej stronie, w kolejności.
-fn champions(now: &Value, side: &str) -> Vec<i64> {
-    now[side]
-        .as_array()
-        .map_or(&[][..], Vec::as_slice)
-        .iter()
-        .map(|player| player["championId"].as_i64().expect("championId"))
-        .collect()
-}
-
-#[tokio::test]
-async fn an_aram_pick_shows_the_team_from_the_champ_select_session() {
-    // Zgłoszenie 19: w ARAMie sesja gameflow nie istnieje (404); skład bierze z sesji wyboru
-    // postaci — sojusznicy z postaciami przydzielonymi od razu, przeciwnicy bez (do startu
-    // meczu); szkielet syntetyczny (ujemny identyfikator) znika przy realnym meczu.
-    let mock = MockLcu::start(aram_routes()).await;
-    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
-        .await;
-    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
-
-    let now = harness.events.first("now", shows_synthetic_pick).await;
-    assert_eq!(now["me"]["championId"], json!(42));
-    assert_eq!(now["me"]["puuid"], json!(ME));
-    assert_eq!(champions(&now, "allies"), [91, 17, 23, 51]);
-    assert_eq!(champions(&now, "enemies"), [0; 5]);
-    // Szkielet syntetyczny (identyfikator ujemny): zapisany jako nieukończony — karty czytane
-    // z bazy; znika przy realnym meczu albo uniku.
-    let synthetic = now["gameId"].as_i64().expect("id syntetyczny");
-    assert!(synthetic < 0);
-    let row = get_match(&harness.db.lock().unwrap(), synthetic)
-        .unwrap()
-        .expect("szkielet syntetyczny");
-    assert!(!row.stats_fetched);
-    assert_eq!(row.players.len(), 10);
-    // Prawdziwy mecz po wyborze: sesja gameflow z prawdziwym identyfikatorem zastępuje
-    // syntetyczną i jej szkielet znika.
-    harness
-        .mock
-        .set(SESSION_PATH, new_game_session("GameStart"))
-        .await;
-    harness.mock.set_phase("GameStart").await;
     harness
         .events
-        .first("now", |now| {
-            now["gameId"].as_i64() == Some(NEW_GAME) && !now["enemies"].is_null()
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("InProgress"))
+        .await;
+    harness.mock.set_phase("Reconnect").await;
+    let state = harness
+        .events
+        .first("app-state", |state| state["phase"] == json!("Reconnect"))
+        .await;
+    assert_eq!(state["gameId"], json!(NEW_GAME));
+    assert_eq!(state["inProgressGameId"], json!(NEW_GAME));
+    assert!(saved(&harness.db, NEW_GAME).is_some());
+
+    harness.mock.set_phase("InProgress").await;
+    harness
+        .events
+        .first("app-state", |state| {
+            state["phase"] == json!("InProgress") && state["gameId"] == json!(NEW_GAME)
         })
         .await;
-    assert!(!has_match(&harness.db.lock().unwrap(), synthetic).unwrap());
-    // Sygnał „znaleziono grę” tylko raz: wybór ARAM i jego prawdziwy mecz to jedna gra.
+    assert!(saved(&harness.db, NEW_GAME).is_some());
     assert_eq!(harness.events.count("game-found"), 1);
+    harness.task.abort();
+}
+
+/// Odświeżenia wyboru postaci są ograniczone twardym licznikiem: sesja pozostająca w
+/// `ChampSelect` nie jest czytana bez końca.
+#[tokio::test]
+async fn champ_select_refreshes_stop_at_the_cap() {
+    let harness = start(true).await;
+    harness
+        .mock
+        .set(SESSION_PATH, new_game_session("ChampSelect"))
+        .await;
+    harness.mock.set_phase("ChampSelect").await;
+    harness
+        .events
+        .first("now", |now| now["gameId"] == json!(NEW_GAME))
+        .await;
+    let before = harness.mock.hit_count(SESSION_PATH);
+
+    let (mut last, mut stable) = (0usize, 0usize);
+    for _ in 0..60 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let seen = harness.mock.hit_count(SESSION_PATH) - before;
+        if seen == last && seen > 0 {
+            stable += 1;
+            if stable >= 5 {
+                break;
+            }
+        } else {
+            stable = 0;
+            last = seen;
+        }
+    }
+    assert!(last >= 2, "brak odczytów wyboru postaci: {last}");
+    assert!(
+        last <= 32,
+        "odczytów sesji w wyborze postaci ponad limit: {last}"
+    );
+    harness.task.abort();
+}
+
+/// Import ZIP: `RestoreBegin` czeka na zadania tła i wstrzymuje odczyty, a `DatabaseReplaced`
+/// czyści widoki starej bazy (puste zdarzenia + świeży stan) i nie zostawia ekranu „Koniec gry”.
+#[tokio::test]
+async fn replacing_the_database_clears_old_views_and_releases_restore() {
+    let harness = postgame_with(Duration::from_secs(3600), Vec::new(), Vec::new()).await;
+    let now_nulls = harness
+        .events
+        .matching("now", &|view: &Value| view.is_null())
+        .len();
+    let postgame_nulls = harness
+        .events
+        .matching("postgame", &|view: &Value| view.is_null())
+        .len();
+    let lobby_nulls = harness
+        .events
+        .matching("lobby", &|view: &Value| view.is_null())
+        .len();
+
+    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+    harness.input.send(Input::RestoreBegin(ack_tx)).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), ack_rx)
+        .await
+        .expect("ack RestoreBegin")
+        .unwrap();
+    let session_reads = harness.mock.hit_count(SESSION_PATH);
+    tokio::time::sleep(timing().tick * 3).await;
+    assert_eq!(
+        harness.mock.hit_count(SESSION_PATH),
+        session_reads,
+        "odczyt sesji w trakcie przywracania"
+    );
+
+    let idle_states = harness
+        .events
+        .matching("app-state", &|state: &Value| {
+            state["view"] == json!("now") && state["gameId"].is_null()
+        })
+        .len();
+    harness.input.send(Input::DatabaseReplaced).unwrap();
+    harness
+        .events
+        .wait("now", now_nulls, |view| view.is_null())
+        .await;
+    harness
+        .events
+        .wait("postgame", postgame_nulls, |view| view.is_null())
+        .await;
+    harness
+        .events
+        .wait("lobby", lobby_nulls, |view| view.is_null())
+        .await;
+    let state = harness
+        .events
+        .wait("app-state", idle_states, |state| {
+            state["view"] == json!("now") && state["gameId"].is_null()
+        })
+        .await;
+    assert!(state["gameId"].is_null());
+    harness.task.abort();
+}
+
+/// `inProgressGameId` w stanie aplikacji jest ustawione tylko w trwającej fazie gry: po
+/// zakończeniu meczu `gameId` nadal wskazuje ekran „Koniec gry”, a to pole jest puste.
+#[tokio::test]
+async fn app_state_names_the_in_progress_game_only_while_the_game_runs() {
+    let harness = postgame_with(Duration::from_secs(3600), Vec::new(), Vec::new()).await;
+    let postgame = harness
+        .events
+        .matching("app-state", &|state: &Value| {
+            state["view"] == json!("postgame")
+        })
+        .pop()
+        .expect("stan „Koniec gry”");
+    assert_eq!(postgame["gameId"], json!(NEW_GAME));
+    assert!(postgame["inProgressGameId"].is_null());
+    harness.task.abort();
+}
+
+/// Zniknięcie procesu klienta ma własny powód wpisu o zakończeniu połączenia — także wtedy,
+/// gdy gniazdo po prostu się skończyło albo żądanie nie przeszło.
+#[tokio::test]
+async fn a_client_that_disappears_is_journaled_as_process_missing() {
+    let _turn = JournalTurn::take();
+    let journal_dir = journal_dir();
+    let harness = start(true).await;
+    *harness.creds.lock().unwrap() = None;
+    harness
+        .events
+        .first("app-state", |state| {
+            state["clientConnected"] == json!(false) && state["clientChecked"] == json!(true)
+        })
+        .await;
+
+    wait_journal(&journal_dir, "client gone reason=process-missing").await;
+    harness.task.abort();
+}
+
+/// Zegar bezczynności „Koniec gry” jest sprawdzany także wtedy, gdy klient zniknął i pętla
+/// nie ma połączenia — ekran nie zostaje dłużej niż 30 s tylko dlatego, że klient się rozłączył.
+#[tokio::test]
+async fn the_postgame_screen_ends_on_idle_time_even_without_a_connection() {
+    let mut timed = timing();
+    timed.postgame_idle = Duration::from_millis(220);
+    timed.absent_after = Duration::from_secs(60);
+    let mock = MockLcu::start(base_routes()).await;
+    let harness = prepare_start(mock, true, timed, "Lobby", |_| {}).await;
+    reach_postgame(&harness).await;
+
+    let gone = harness
+        .events
+        .matching("app-state", &|state: &Value| {
+            state["clientConnected"] == json!(false)
+        })
+        .len();
+    let idle_states = harness
+        .events
+        .matching("app-state", &|state: &Value| {
+            state["view"] == json!("now") && state["gameId"].is_null()
+        })
+        .len();
+    *harness.creds.lock().unwrap() = None;
+    harness
+        .events
+        .wait("app-state", gone, |state| {
+            state["clientConnected"] == json!(false)
+        })
+        .await;
+    harness
+        .events
+        .wait("app-state", idle_states, |state| {
+            state["view"] == json!("now") && state["gameId"].is_null()
+        })
+        .await;
+    harness.task.abort();
+}
+
+/// „Usuń wszystkie dane” po zniknięciu klienta: zadanie statystyk jest już przerwane i
+/// doczekane (bez awaits w `ClientGone` mogłoby dokończyć zapis po wipe).
+#[tokio::test]
+async fn deleting_all_data_after_the_client_left_keeps_the_database_empty() {
+    let mut routes = base_routes();
+    routes.push((FULL_MATCH_PATH.to_string(), full_match_for(NEW_GAME)));
+    let mock = MockLcu::start(routes).await;
+    let mut timed = timing();
+    timed.stats_delays = vec![Duration::from_millis(120); 10];
+    let harness = prepare_start(mock, true, timed, "Lobby", |_| {}).await;
+    reach_postgame(&harness).await;
+
+    *harness.creds.lock().unwrap() = None;
+    harness
+        .events
+        .first("app-state", |state| {
+            state["clientConnected"] == json!(false) && state["clientChecked"] == json!(true)
+        })
+        .await;
+    harness.input.send(Input::SetupReset).unwrap();
+    harness
+        .events
+        .first("app-state", |state| state["view"] == json!("setup"))
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        get_match(&harness.db.lock().unwrap(), NEW_GAME)
+            .unwrap()
+            .is_none(),
+        "dane wróciły do bazy po resecie po zniknięciu klienta"
+    );
     harness.task.abort();
 }
 
@@ -2922,877 +3034,4 @@ async fn a_replay_phase_stops_the_session_reads() {
         );
         harness.task.abort();
     }
-}
-
-/// Brak `localPlayerCellId` w odpowiedzi klienta (null) nie wskazuje sojusznika z komórki 0:
-/// lokalny gracz jest szukany po identyfikatorze przywoływacza konta [recenzja 0.2.0..0.2.3].
-#[tokio::test]
-async fn an_aram_pick_without_a_local_cell_finds_the_local_player_by_summoner_id() {
-    let mock = MockLcu::start(aram_routes()).await;
-    let mut select: Value =
-        serde_json::from_slice(&aram_champ_select(42, [91, 17, 23, 51])).unwrap();
-    select["localPlayerCellId"] = Value::Null;
-    mock.set(CHAMP_SELECT_PATH, serde_json::to_vec(&select).unwrap())
-        .await;
-    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
-
-    let now = harness.events.first("now", shows_synthetic_pick).await;
-    assert_eq!(now["me"]["puuid"], json!(ME));
-    assert_eq!(now["me"]["championId"], json!(42));
-    assert_eq!(champions(&now, "allies"), [91, 17, 23, 51]);
-    assert!(
-        now["allies"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|player| player["puuid"] != json!(ME)),
-        "konto trafiło na obcego sojusznika: {now}"
-    );
-    harness.task.abort();
-}
-
-/// Sesja wyboru bez żadnej wskazówki lokalnego gracza nie składa kart: zamiast sześciu kart
-/// z „Ty” bez postaci (albo konta na obcym graczu) odczyt jest ponawiany [recenzja 0.2.0..0.2.3].
-#[tokio::test]
-async fn an_aram_pick_without_a_recognizable_local_player_shows_no_cards() {
-    let _turn = JournalTurn::take();
-    let journal_dir = journal_dir();
-    let mock = MockLcu::start(aram_routes()).await;
-    let mut select: Value =
-        serde_json::from_slice(&aram_champ_select(42, [91, 17, 23, 51])).unwrap();
-    select["localPlayerCellId"] = Value::Null;
-    // Konto (1005) nie występuje w `myTeam`: ani komórka, ani identyfikator go nie wskaże.
-    for player in select["myTeam"].as_array_mut().unwrap() {
-        if player["summonerId"] == json!(ME_SUMMONER_ID) {
-            player["summonerId"] = json!(1099);
-        }
-    }
-    mock.set(CHAMP_SELECT_PATH, serde_json::to_vec(&select).unwrap())
-        .await;
-    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
-
-    tokio::time::sleep(timing().tick * 4).await;
-
-    assert!(
-        harness
-            .events
-            .matching("now", &shows_synthetic_pick)
-            .is_empty(),
-        "karty mimo nierozpoznanego lokalnego gracza"
-    );
-    assert!(
-        harness
-            .events
-            .matching("app-state", &|state: &Value| state["gameId"]
-                .as_i64()
-                .is_some_and(|id| id < 0))
-            .is_empty()
-    );
-    let text = journal_text(&journal_dir);
-    assert!(
-        text.contains("champ-select rejected local=none"),
-        "brak wpisu o odrzuceniu: {text}"
-    );
-    assert!(
-        text.contains("session retry reason=champ-select-no-local"),
-        "brak wpisu o ponowieniu: {text}"
-    );
-    harness.task.abort();
-}
-
-/// Syntetyczny wybór ARAM, który dotarł do fazy końca bez prawdziwej sesji, nie pokazuje
-/// „Koniec gry” ani nie pyta o statystyki ujemnego id — szkielet znika [recenzja 0.2.0..0.2.3].
-#[tokio::test]
-async fn a_synthetic_aram_pick_that_reaches_the_end_of_game_leaves_no_postgame() {
-    let mock = MockLcu::start(aram_routes()).await;
-    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
-        .await;
-    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
-    let now = harness.events.first("now", shows_synthetic_pick).await;
-    let synthetic = now["gameId"].as_i64().expect("id syntetyczny");
-
-    harness.mock.set_phase("GameStart").await;
-    tokio::time::sleep(timing().tick * 2).await;
-    harness.mock.set_phase("EndOfGame").await;
-
-    let state = harness
-        .events
-        .first("app-state", |state| state["phase"] == json!("EndOfGame"))
-        .await;
-    assert_eq!(state["view"], json!("now"));
-    assert!(state["gameId"].is_null());
-    tokio::time::sleep(timing().tick * 3).await;
-    assert!(
-        harness
-            .events
-            .matching("app-state", &|state: &Value| state["view"] == "postgame")
-            .is_empty(),
-        "„Koniec gry” dla syntetycznego wyboru"
-    );
-    assert_eq!(harness.events.count("postgame"), 0);
-    assert!(!has_match(&harness.db.lock().unwrap(), synthetic).unwrap());
-    assert_eq!(
-        harness.mock.hit_count("/lol-match-history/v1/games/"),
-        0,
-        "pytania o pełny mecz ujemnego id"
-    );
-    harness.task.abort();
-}
-
-#[tokio::test]
-async fn an_aram_dodge_then_repick_gets_a_fresh_synthetic_game() {
-    // Zgłoszenie 19 / recenzja: unik w wyborze ARAM i ponowny wybór — kolejny wybór pokazuje
-    // drużynę ze świeżym identyfikatorem, nie wpaść w gałąź „ten sam mecz” z pustymi efektami.
-    let mock = MockLcu::start(aram_routes()).await;
-    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
-        .await;
-    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
-
-    let first = harness.events.first("now", shows_synthetic_pick).await;
-    let first_id = first["gameId"].as_i64().expect("id syntetyczny");
-    assert!(first_id < 0);
-
-    // Unik: klient wraca do lobby (sesja gameflow dalej nie istnieje — trasa nieustawiona).
-    harness.mock.set_phase("Lobby").await;
-    // Kolejny wybór: ta sama sesja wyboru postaci.
-    harness.mock.set_phase("ChampSelect").await;
-
-    let repick = harness
-        .events
-        .first("now", |now| {
-            shows_synthetic_pick(now) && now["gameId"].as_i64() != Some(first_id)
-        })
-        .await;
-    let repick_id = repick["gameId"].as_i64().expect("id ponownego wyboru");
-    assert!(
-        repick_id < 0 && repick_id != first_id,
-        "świeży identyfikator"
-    );
-    assert_eq!(champions(&repick, "enemies"), [0; 5]);
-    // Szkielet po uniku usunięty; nowy istnieje jako nieukończony.
-    assert!(!has_match(&harness.db.lock().unwrap(), first_id).unwrap());
-    let row = get_match(&harness.db.lock().unwrap(), repick_id)
-        .unwrap()
-        .expect("szkielet ponownego wyboru");
-    assert!(!row.stats_fetched);
-    harness.task.abort();
-}
-
-#[tokio::test]
-async fn an_aram_pick_that_never_reaches_a_real_game_leaves_no_cards() {
-    // Wybór ARAM, w którym przyszła faza GameStart bez sesji gameflow (realna gra nigdy nie
-    // przyszła), a potem powrót do spoczynku: szkielet syntetyczny znika, a kolejny wybór
-    // dostaje świeży identyfikator i własny skład bez scalania z poprzednim.
-    let mock = MockLcu::start(aram_routes()).await;
-    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
-        .await;
-    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
-    let first = harness.events.first("now", shows_synthetic_pick).await;
-    let first_id = first["gameId"].as_i64().expect("id syntetyczny");
-    assert!(first_id < 0);
-
-    harness.mock.set_phase("GameStart").await;
-    tokio::time::sleep(timing().tick * 5).await;
-    harness.mock.set_phase("Lobby").await;
-    let state = harness
-        .events
-        .first("app-state", |state| state["phase"] == json!("Lobby"))
-        .await;
-    assert_eq!(
-        state["gameId"],
-        json!(null),
-        "mecz syntetyczny nadal bieżący"
-    );
-    assert!(
-        !has_match(&harness.db.lock().unwrap(), first_id).unwrap(),
-        "szkielet syntetyczny został po powrocie do spoczynku"
-    );
-    let synthetic_nows = harness
-        .events
-        .matching("now", &|now| shows_synthetic_pick(now))
-        .len();
-    tokio::time::sleep(timing().tick * 3).await;
-    assert_eq!(
-        harness
-            .events
-            .matching("now", &|now| shows_synthetic_pick(now))
-            .len(),
-        synthetic_nows,
-        "po fazie Lobby przyszedł „now” z identyfikatorem syntetycznym"
-    );
-
-    // Kolejny wybór: ta sama sesja wyboru z innymi puuidami graczy (inny skład).
-    let mut next: Value = serde_json::from_slice(&aram_champ_select(42, [64, 17, 23, 51])).unwrap();
-    for side in ["myTeam", "theirTeam"] {
-        for player in next[side].as_array_mut().unwrap() {
-            let puuid = player["puuid"].as_str().unwrap().to_string();
-            player["puuid"] = json!(format!("next-{puuid}"));
-        }
-    }
-    harness
-        .mock
-        .set(CHAMP_SELECT_PATH, serde_json::to_vec(&next).unwrap())
-        .await;
-    harness.mock.set_phase("ChampSelect").await;
-    let repick = harness
-        .events
-        .first("now", |now| {
-            shows_synthetic_pick(now) && now["gameId"].as_i64() != Some(first_id)
-        })
-        .await;
-    let repick_id = repick["gameId"].as_i64().expect("id nowego wyboru");
-    assert!(
-        repick_id < 0 && repick_id != first_id,
-        "świeży identyfikator"
-    );
-    assert_eq!(champions(&repick, "allies"), [64, 17, 23, 51]);
-    let row = get_match(&harness.db.lock().unwrap(), repick_id)
-        .unwrap()
-        .expect("szkielet nowego wyboru");
-    assert_eq!(row.players.len(), 10, "gracze scaleni z poprzednim wyborem");
-    assert!(
-        row.players
-            .iter()
-            .all(|player| player.puuid == ME || player.puuid.starts_with("next-obf-")),
-        "gracze poprzedniego wyboru: {:?}",
-        row.players
-            .iter()
-            .map(|player| &player.puuid)
-            .collect::<Vec<_>>()
-    );
-    harness.task.abort();
-}
-
-/// Komórki powtarzają się między drużynami (0–4 po obu stronach): lokalny gracz jest wśród
-/// sojuszników. Przeciwnik z tego samego numeru komórki nie jest użytkownikiem i nie dostaje
-/// jego identyfikatora. Wcześniejsza wersja oznaczała lokalnym graczem obu — w szkieletcie dwie
-/// osoby miały identyfikator konta, a na ekranie drużyny zamieniały się miejscami.
-#[tokio::test]
-async fn an_aram_pick_shows_the_user_in_their_own_team_when_cells_repeat() {
-    let mock = MockLcu::start(aram_routes()).await;
-    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
-        .await;
-    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
-
-    let now = harness.events.first("now", shows_synthetic_pick).await;
-
-    assert_eq!(now["me"]["puuid"], json!(ME));
-    assert_eq!(now["me"]["championId"], json!(42));
-    assert_eq!(champions(&now, "allies"), [91, 17, 23, 51]);
-    assert_eq!(champions(&now, "enemies"), [0; 5]);
-    assert!(
-        now["enemies"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|enemy| enemy["puuid"] != json!(ME)),
-        "przeciwnik z identyfikatorem konta: {now}"
-    );
-
-    // Szkielet: dziesięć osób, identyfikator konta tylko u użytkownika — po stronie sojuszników.
-    let synthetic = now["gameId"].as_i64().expect("id syntetyczny");
-    let row = get_match(&harness.db.lock().unwrap(), synthetic)
-        .unwrap()
-        .expect("szkielet syntetyczny");
-    assert_eq!(row.players.len(), 10);
-    let owners = row
-        .players
-        .iter()
-        .filter(|player| player.puuid == ME)
-        .map(|player| row.is_ally(player))
-        .collect::<Vec<_>>();
-    assert_eq!(owners, [true], "identyfikator konta w szkieletcie");
-    assert_eq!(
-        row.players
-            .iter()
-            .filter(|player| row.is_ally(player))
-            .count(),
-        5
-    );
-    harness.task.abort();
-}
-
-/// Sesja wyboru postaci, której nie da się odczytać (odpowiedź w nieznanym kształcie), jest
-/// ponawiana jak brak wyboru — a dziennik mówi o prawdziwej przyczynie. Wcześniejsza wersja
-/// zapisywała każdą porażkę jako „brak wyboru”.
-#[tokio::test]
-async fn an_unreadable_champ_select_is_retried_and_its_cause_is_journaled() {
-    let _turn = JournalTurn::take();
-    let journal_dir = journal_dir();
-    // Klient nie ma jeszcze sesji wyboru postaci (404).
-    let mock = MockLcu::start(aram_routes()).await;
-    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
-    wait_hits(&harness, CHAMP_SELECT_PATH, 2).await;
-
-    // Klient odpowiada, ale nie sesją: odczyt jest ponawiany, a drużyny nie ma.
-    harness
-        .mock
-        .set(
-            CHAMP_SELECT_PATH,
-            br#"{"localPlayerCellId": "three"}"#.to_vec(),
-        )
-        .await;
-    let before = harness.mock.hit_count(CHAMP_SELECT_PATH);
-    wait_hits(&harness, CHAMP_SELECT_PATH, before + 2).await;
-    assert_eq!(
-        harness.events.count("now"),
-        0,
-        "karty z odczytu, który się nie udał"
-    );
-
-    // Klient odpowiada sesją: drużyna jest.
-    harness
-        .mock
-        .set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
-        .await;
-    let now = harness.events.first("now", shows_synthetic_pick).await;
-    assert_eq!(champions(&now, "allies"), [91, 17, 23, 51]);
-
-    let text = journal_text(&journal_dir);
-    for expected in ["session retry kind=not-found", "session retry kind=json"] {
-        assert!(
-            text.contains(expected),
-            "brak w dzienniku: {expected}\n{text}"
-        );
-    }
-    harness.task.abort();
-}
-
-/// Odpowiedzi klienta dla wyboru ARAM po lobby: jak [`aram_routes`] oraz lobby ARAM: Chaos —
-/// kolejka 2400, tryb `KIWI` (para jak w żywym dzienniku zgłoszenia 20) — jego numer jest
-/// zapamiętywany na wybór postaci (sesja wyboru go nie niesie).
-fn aram_routes_after_lobby() -> Vec<(String, Vec<u8>)> {
-    let me = json!({
-        "summonerId": ME_SUMMONER_ID,
-        "puuid": ME,
-        "summonerIconId": 29,
-        "isBot": false,
-        "isSpectator": false,
-    });
-    let mut routes = aram_routes();
-    routes.push((
-        "/lol-lobby/v2/lobby".to_string(),
-        serde_json::to_vec(&json!({
-            "members": [me],
-            "localMember": me,
-            "gameConfig": {"queueId": 2400, "maxLobbySize": 5, "gameMode": "KIWI"},
-        }))
-        .unwrap(),
-    ));
-    routes
-}
-
-/// Diagnostyka wyboru ARAM: dziennik mówi, jak wyglądał wybór — jak poznano lokalnego gracza,
-/// ile osób po obu stronach, ile ma już postać i jaka to kolejka — bez identyfikatorów i nazw.
-#[tokio::test]
-async fn the_journal_describes_the_champ_select_pick() {
-    let _turn = JournalTurn::take();
-    let journal_dir = journal_dir();
-    let mock = MockLcu::start(aram_routes_after_lobby()).await;
-    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
-        .await;
-    let harness = start_timing_at(mock, true, timing(), "Lobby").await;
-    // Lobby kolejki 450 przeczytane: jego numer jest zapamiętany na wybór postaci.
-    harness
-        .events
-        .first("lobby", |lobby| {
-            lobby["members"]
-                .as_array()
-                .is_some_and(|members| members.len() == 1)
-        })
-        .await;
-    harness.mock.set_phase("ChampSelect").await;
-    harness.events.first("now", shows_synthetic_pick).await;
-
-    let text = journal_text(&journal_dir);
-    assert!(
-        text.contains(
-            "champ-select local=by-cell my=5 their=5 my-champions=5 their-champions=0 queue=2400"
-        ),
-        "brak w dzienniku: champ-select local=by-cell my=5 their=5 my-champions=5 their-champions=0 queue=2400\n{text}"
-    );
-    harness.task.abort();
-}
-
-/// Wybór ARAM: Chaos po lobby ARAM, zanim klient przydzieli postacie (w tym trybie dopiero
-/// kilkanaście sekund po starcie wyboru) [zgłoszenie 20]: lobby mówi, że to ARAM (tryb `KIWI`),
-/// więc skład z sesji wyboru jest przyjęty od razu — karty pokazują się bez postaci, a postacie
-/// dochodzą przy odświeżeniu składu.
-#[tokio::test]
-async fn an_aram_pick_without_champions_yet_shows_the_team_after_an_aram_lobby() {
-    let mock = MockLcu::start(aram_routes_after_lobby()).await;
-    mock.set(CHAMP_SELECT_PATH, aram_champ_select(0, [0, 0, 0, 0]))
-        .await;
-    mock.set(SESSION_PATH, previous_game_session("EndOfGame"))
-        .await;
-    let harness = start_timing_at(mock, true, timing(), "Lobby").await;
-    harness
-        .events
-        .first("lobby", |lobby| {
-            lobby["members"]
-                .as_array()
-                .is_some_and(|members| members.len() == 1)
-        })
-        .await;
-    // Klient w wyborze odpowiada jeszcze sesją poprzedniego (skończonego) meczu.
-    harness.mock.set_phase("ChampSelect").await;
-
-    let now = harness.events.first("now", shows_synthetic_pick).await;
-    assert_eq!(champions(&now, "allies"), [0, 0, 0, 0]);
-    assert_eq!(champions(&now, "enemies"), [0; 5]);
-
-    // Postacie przychodzą w trakcie wyboru: te same karty, uzupełnione postacie.
-    harness
-        .mock
-        .set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
-        .await;
-    let filled = harness
-        .events
-        .first("now", |now| {
-            shows_synthetic_pick(now) && now["allies"][0]["championId"] == json!(91)
-        })
-        .await;
-    assert_eq!(champions(&filled, "allies"), [91, 17, 23, 51]);
-    harness.task.abort();
-}
-
-/// Klasyczny wybór po lobby klasycznym (tryb `CLASSIC`): sojusznicy jeszcze bez postaci, więc
-/// sesja wyboru nie jest przyjmowana jako ARAM — złagodzona sygnatura dotyczy tylko lobby ARAM
-/// [zgłoszenie 20]. Odrzucenie trafia do dziennika z liczbami.
-#[tokio::test]
-async fn a_classic_pick_after_a_classic_lobby_waits_for_the_gameflow_session() {
-    let _turn = JournalTurn::take();
-    let journal_dir = journal_dir();
-    let me = json!({
-        "summonerId": ME_SUMMONER_ID,
-        "puuid": ME,
-        "summonerIconId": 29,
-        "isBot": false,
-        "isSpectator": false,
-    });
-    let mut routes = aram_routes();
-    routes.push((
-        "/lol-lobby/v2/lobby".to_string(),
-        serde_json::to_vec(&json!({
-            "members": [me],
-            "localMember": me,
-            "gameConfig": {"queueId": 420, "maxLobbySize": 5, "gameMode": "CLASSIC"},
-        }))
-        .unwrap(),
-    ));
-    let mock = MockLcu::start(routes).await;
-    mock.set(CHAMP_SELECT_PATH, aram_champ_select(0, [0, 0, 0, 0]))
-        .await;
-    mock.set(SESSION_PATH, previous_game_session("EndOfGame"))
-        .await;
-    let harness = start_timing_at(mock, true, timing(), "Lobby").await;
-    harness
-        .events
-        .first("lobby", |lobby| {
-            lobby["members"]
-                .as_array()
-                .is_some_and(|members| members.len() == 1)
-        })
-        .await;
-    harness.mock.set_phase("ChampSelect").await;
-
-    wait_hits(&harness, CHAMP_SELECT_PATH, 2).await;
-    assert!(
-        harness
-            .events
-            .matching("now", &|now| shows_synthetic_pick(now))
-            .is_empty(),
-        "mecz syntetyczny z klasycznego wyboru"
-    );
-    let text = journal_text(&journal_dir);
-    for expected in [
-        "champ-select rejected my=5 their=5 my-champions=0 their-champions=0 queue=420",
-        "session retry reason=champ-select-not-aram",
-    ] {
-        assert!(
-            text.contains(expected),
-            "brak w dzienniku: {expected}\n{text}"
-        );
-    }
-    harness.task.abort();
-}
-
-/// Identyfikator syntetyczny jest stały przez cały wybór: postacie się zmieniają (przetasowanie,
-/// zamiana w drużynie), mecz na ekranie — nie. Ten sam `gameId`, sygnał „znaleziono grę” raz.
-#[tokio::test]
-async fn an_aram_pick_keeps_its_id_while_the_picks_change() {
-    let mock = MockLcu::start(aram_routes()).await;
-    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
-        .await;
-    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
-
-    let first = harness.events.first("now", shows_synthetic_pick).await;
-    let id = first["gameId"].as_i64().expect("id syntetyczny");
-
-    // Sojusznik z komórki 1 zamienia postać.
-    harness
-        .mock
-        .set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 64, 23, 51]))
-        .await;
-    let changed = harness
-        .events
-        .first("now", |now| {
-            shows_synthetic_pick(now) && now["allies"][1]["championId"] == json!(64)
-        })
-        .await;
-    assert_eq!(changed["gameId"].as_i64(), Some(id), "ten sam wybór");
-    assert_eq!(champions(&changed, "allies"), [91, 64, 23, 51]);
-    // Zapisany szkielet ma nową postać pod tym samym identyfikatorem.
-    let row = get_match(&harness.db.lock().unwrap(), id)
-        .unwrap()
-        .expect("szkielet syntetyczny");
-    assert!(row.players.iter().any(|player| player.champion_id == 64));
-    // Sygnał „znaleziono grę” raz na mecz: zmiana postaci nie jest nową grą.
-    assert_eq!(harness.events.count("game-found"), 1);
-    harness.task.abort();
-}
-
-/// Ponowny odczyt wyboru z innym składem nie sumuje starych i nowych kart: gracz, którego nie ma
-/// w bieżącym odczycie, znika ze szkieletu [recenzja 0.2.0..0.2.3].
-#[tokio::test]
-async fn an_aram_pick_refresh_does_not_sum_old_and_new_rosters() {
-    let mock = MockLcu::start(aram_routes()).await;
-    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
-        .await;
-    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
-    let first = harness.events.first("now", shows_synthetic_pick).await;
-    let id = first["gameId"].as_i64().expect("id syntetyczny");
-    assert_eq!(champions(&first, "allies"), [91, 17, 23, 51]);
-
-    // Sojusznik z komórki 4 ma w nowym odczycie inny puuid — starego nie może zostać.
-    let mut select: Value =
-        serde_json::from_slice(&aram_champ_select(42, [91, 17, 23, 51])).unwrap();
-    select["myTeam"][4]["puuid"] = json!("obf-my-4-new");
-    harness
-        .mock
-        .set(CHAMP_SELECT_PATH, serde_json::to_vec(&select).unwrap())
-        .await;
-    let refreshed = harness
-        .events
-        .first("now", |now| {
-            shows_synthetic_pick(now)
-                && now["allies"].as_array().is_some_and(|allies| {
-                    allies.len() == 4
-                        && allies
-                            .iter()
-                            .any(|player| player["puuid"] == json!("obf-my-4-new"))
-                })
-        })
-        .await;
-    assert_eq!(refreshed["gameId"].as_i64(), Some(id), "ten sam wybór");
-    assert_eq!(refreshed["allies"].as_array().unwrap().len(), 4);
-    let row = get_match(&harness.db.lock().unwrap(), id)
-        .unwrap()
-        .expect("szkielet syntetyczny");
-    assert_eq!(row.players.len(), 10, "stare i nowe składy zsumowane");
-    harness.task.abort();
-}
-
-/// Poprzedni mecz: klient w następnym wyborze postaci odpowiada jeszcze sesją gameflow tego
-/// meczu. Nie koliduje z meczami z próbek (`OLD_GAME`, `NEW_GAME`).
-const PREVIOUS: i64 = 2_000_000_000;
-
-/// Sesja gameflow poprzedniego meczu w danej fazie.
-fn previous_game_session(phase: &str) -> Vec<u8> {
-    let mut session: Value = serde_json::from_slice(&fixture("session.json")).unwrap();
-    session["phase"] = json!(phase);
-    session["gameData"]["gameId"] = json!(PREVIOUS);
-    serde_json::to_vec(&session).unwrap()
-}
-
-/// Po skończonym meczu klient w następnym wyborze ARAM odpowiada jeszcze sesją tamtego meczu
-/// (200, nie 404), a jego identyfikator jest w bazie ze statystykami. Wcześniejsza wersja
-/// czytała z tego „mecz skończony — czytaj dalej” i przez cały wybór nie pokazywała nic.
-#[tokio::test]
-async fn an_aram_pick_right_after_a_finished_game_shows_the_team() {
-    use dejavu_queue_lib::lcu::raw::FullMatch;
-
-    let mock = MockLcu::start(aram_routes()).await;
-    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
-        .await;
-    mock.set(SESSION_PATH, previous_game_session("EndOfGame"))
-        .await;
-    let full: FullMatch = serde_json::from_slice(&full_match_for(PREVIOUS)).unwrap();
-    let harness = prepare_start(mock, true, timing(), "ChampSelect", |db| {
-        dejavu_queue_lib::matches::save_full_match(db, PREVIOUS, &full, ME, "").unwrap();
-    })
-    .await;
-
-    let now = harness.events.first("now", shows_synthetic_pick).await;
-    assert_eq!(now["me"]["puuid"], json!(ME));
-    assert_eq!(champions(&now, "allies"), [91, 17, 23, 51]);
-    assert_eq!(champions(&now, "enemies"), [0; 5]);
-    let synthetic = now["gameId"].as_i64().unwrap();
-
-    // Prawdziwy mecz: jego sesja gameflow zastępuje wybór — szkielet syntetyczny znika,
-    // tamten mecz zostaje ze statystykami.
-    harness
-        .mock
-        .set(SESSION_PATH, new_game_session("GameStart"))
-        .await;
-    harness.mock.set_phase("GameStart").await;
-    harness
-        .events
-        .first("now", |now| {
-            now["gameId"] == json!(NEW_GAME) && !now["enemies"].is_null()
-        })
-        .await;
-    assert!(
-        !has_match(&harness.db.lock().unwrap(), synthetic).unwrap(),
-        "szkielet wyboru został przy prawdziwym meczu"
-    );
-    assert!(has_match(&harness.db.lock().unwrap(), PREVIOUS).unwrap());
-    harness.task.abort();
-}
-
-/// To samo, gdy sesji poprzedniego meczu nie ma w bazie (program nie widział tamtej gry):
-/// wybór ARAM ma karty, a nie ekran „Koniec gry” cudzego meczu.
-#[tokio::test]
-async fn an_aram_pick_is_shown_while_the_client_still_answers_with_an_ended_game() {
-    let mock = MockLcu::start(aram_routes()).await;
-    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
-        .await;
-    mock.set(SESSION_PATH, previous_game_session("EndOfGame"))
-        .await;
-    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
-
-    let now = harness.events.first("now", shows_synthetic_pick).await;
-    assert_eq!(champions(&now, "allies"), [91, 17, 23, 51]);
-    assert_eq!(champions(&now, "enemies"), [0; 5]);
-    assert_eq!(
-        harness.events.count("postgame"),
-        0,
-        "ekran „Koniec gry” tamtej gry"
-    );
-    harness.task.abort();
-}
-
-/// Klasyczny wybór za skończonym meczem: sesja wyboru postaci nie ma kształtu ARAM (sojusznicy
-/// jeszcze bez postaci), więc nic z niej nie składamy — bez meczu syntetycznego — a skład
-/// przychodzi z sesji gameflow nowego meczu, gdy klient ją poda.
-#[tokio::test]
-async fn a_classic_pick_behind_a_finished_game_is_left_to_the_gameflow_session() {
-    use dejavu_queue_lib::lcu::raw::FullMatch;
-
-    let _turn = JournalTurn::take();
-    let journal_dir = journal_dir();
-    let mock = MockLcu::start(aram_routes()).await;
-    let mut classic: Value =
-        serde_json::from_slice(&aram_champ_select(42, [91, 17, 23, 51])).unwrap();
-    for player in classic["myTeam"].as_array_mut().unwrap() {
-        player["championId"] = json!(0);
-    }
-    mock.set(CHAMP_SELECT_PATH, serde_json::to_vec(&classic).unwrap())
-        .await;
-    mock.set(SESSION_PATH, previous_game_session("EndOfGame"))
-        .await;
-    let full: FullMatch = serde_json::from_slice(&full_match_for(PREVIOUS)).unwrap();
-    let harness = prepare_start(mock, true, timing(), "ChampSelect", |db| {
-        dejavu_queue_lib::matches::save_full_match(db, PREVIOUS, &full, ME, "").unwrap();
-    })
-    .await;
-
-    // Nic syntetycznego: żadnych kart ani meczu o ujemnym identyfikatorze. Sesja wyboru jest
-    // czytana najwyżej raz na odczyt sesji gameflow.
-    wait_hits(&harness, CHAMP_SELECT_PATH, 2).await;
-    assert_eq!(harness.events.count("now"), 0, "karty z klasycznego wyboru");
-    assert!(
-        harness
-            .events
-            .matching("app-state", &|state| shows_synthetic_pick(state))
-            .is_empty(),
-        "mecz syntetyczny z klasycznego wyboru"
-    );
-    assert!(
-        harness.mock.hit_count(CHAMP_SELECT_PATH) <= harness.mock.hit_count(SESSION_PATH),
-        "sesja wyboru czytana częściej niż sesja gameflow"
-    );
-
-    // Sesja gameflow nowego meczu: jego karty.
-    harness
-        .mock
-        .set(SESSION_PATH, new_game_session("ChampSelect"))
-        .await;
-    let now = harness
-        .events
-        .first("now", |now| now["gameId"] == json!(NEW_GAME))
-        .await;
-    assert_eq!(now["me"]["championId"], json!(0));
-
-    let text = journal_text(&journal_dir);
-    for expected in [
-        "champ-select rejected my=5 their=5 my-champions=0 their-champions=0 queue=0",
-        "session retry reason=champ-select-not-aram",
-        "session retry reason=finished-game",
-    ] {
-        assert!(
-            text.contains(expected),
-            "brak w dzienniku: {expected}\n{text}"
-        );
-    }
-    harness.task.abort();
-}
-
-/// Odświeżenie składu własnego, klasycznego wyboru nie pyta o sesję wyboru postaci: odczyt
-/// gameflow opisuje bieżący mecz, więc nie jest „starą sesją poprzedniego meczu”. Wcześniej
-/// każde odświeżenie wysyłało drugie żądanie i wpisywało mylące `champ-select-not-aram`.
-#[tokio::test]
-async fn a_draft_pick_refreshes_its_roster_without_asking_for_the_champ_select_session() {
-    let _turn = JournalTurn::take();
-    let journal_dir = journal_dir();
-    let mut routes = base_routes();
-    routes.push((SESSION_PATH.to_string(), new_game_session("ChampSelect")));
-    let mock = MockLcu::start(routes).await;
-    // Klasyczny wybór w sesji wyboru postaci: sojusznicy bez postaci (nie ma kształtu ARAM).
-    let mut classic: Value =
-        serde_json::from_slice(&aram_champ_select(42, [91, 17, 23, 51])).unwrap();
-    for player in classic["myTeam"].as_array_mut().unwrap() {
-        player["championId"] = json!(0);
-    }
-    mock.set(CHAMP_SELECT_PATH, serde_json::to_vec(&classic).unwrap())
-        .await;
-    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
-    harness
-        .events
-        .first("now", |now| now["gameId"] == json!(NEW_GAME))
-        .await;
-
-    let before = harness.mock.hit_count(SESSION_PATH);
-    wait_hits(&harness, SESSION_PATH, before + 2).await;
-    assert_eq!(
-        harness.mock.hit_count(CHAMP_SELECT_PATH),
-        0,
-        "odświeżenie własnego wyboru pyta o sesję wyboru postaci"
-    );
-    let text = journal_text(&journal_dir);
-    assert!(
-        !text.contains("champ-select-not-aram"),
-        "mylący wpis o klasycznym wyborze:\n{text}"
-    );
-    harness.task.abort();
-}
-
-/// Błąd odczytu sesji gameflow inny niż 404 (tu: odpowiedź w nieznanym kształcie) nie pyta
-/// dodatkowo o sesję wyboru postaci: klient, który nie odpowiedział na jedno pytanie, nie
-/// odpowie i na drugie — od razu idzie dotychczasowa obsługa błędu.
-#[tokio::test]
-async fn a_session_read_error_other_than_not_found_does_not_ask_for_the_champ_select_session() {
-    let mut routes = base_routes();
-    routes.push((SESSION_PATH.to_string(), br#"{"phase": "#.to_vec()));
-    let mock = MockLcu::start(routes).await;
-    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
-        .await;
-    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
-    wait_hits(&harness, SESSION_PATH, 1).await;
-    // Poczekaj na chwilę, żeby ewentualne drugie pytanie zdążyło pójść.
-    tokio::time::sleep(timing().tick * 4).await;
-    assert_eq!(
-        harness.mock.hit_count(CHAMP_SELECT_PATH),
-        0,
-        "błąd odczytu sesji gameflow pyta o sesję wyboru postaci"
-    );
-    harness.task.abort();
-}
-
-/// Jedna nieudana próba odczytu sesji wyboru w trakcie wyboru (tu: 404) nie rusza pokazanego
-/// wyboru: identyfikator i szkielet zostają, karty wracają z następnym odczytem. Gdyby szkielet
-/// był usuwany zaraz po odczycie starej sesji gameflow, karty znikałyby i wracały z nowym
-/// identyfikatorem.
-#[tokio::test]
-async fn one_unreadable_champ_select_does_not_move_a_shown_aram_pick() {
-    let mock = MockLcu::start(aram_routes()).await;
-    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
-        .await;
-    mock.set(SESSION_PATH, previous_game_session("EndOfGame"))
-        .await;
-    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
-    let first = harness.events.first("now", shows_synthetic_pick).await;
-    let id = first["gameId"].as_i64().unwrap();
-    let idle_states = || {
-        harness
-            .events
-            .matching("app-state", &|state| state["gameId"].is_null())
-            .len()
-    };
-    let idle_before = idle_states();
-
-    // Klient na chwilę nie ma sesji wyboru: następny odczyt dostaje 404…
-    harness.mock.remove(CHAMP_SELECT_PATH).await;
-    let asked = harness.mock.hit_count(CHAMP_SELECT_PATH);
-    wait_hits(&harness, CHAMP_SELECT_PATH, asked + 1).await;
-    // …a cykl z tym odczytem się kończy — o tym mówi następne pytanie o sesję gameflow.
-    let reads = harness.mock.hit_count(SESSION_PATH);
-    wait_hits(&harness, SESSION_PATH, reads + 1).await;
-    assert!(
-        saved(&harness.db, id).is_some(),
-        "szkielet wyboru zniknął po nieudanym odczycie"
-    );
-    assert_eq!(
-        idle_states(),
-        idle_before,
-        "stan bez bieżącego meczu w trakcie wyboru"
-    );
-
-    // Klient odpowiada znowu: ten sam mecz, karty na miejscu.
-    harness
-        .mock
-        .set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 64, 23, 51]))
-        .await;
-    let back = harness
-        .events
-        .first("now", |now| {
-            shows_synthetic_pick(now) && now["allies"][1]["championId"] == json!(64)
-        })
-        .await;
-    assert_eq!(
-        back["gameId"].as_i64(),
-        Some(id),
-        "zmieniony identyfikator wyboru"
-    );
-    assert!(saved(&harness.db, id).is_some());
-    assert_eq!(harness.events.count("game-found"), 1);
-    harness.task.abort();
-}
-
-/// Szkielet wyboru znika także wtedy, gdy na starcie meczu klient jeszcze chwilę odpowiada
-/// sesją poprzedniego meczu: wtedy identyfikator syntetyczny jest już wyzerowany (faza nie jest
-/// już wyborem), a szkielet wciąż czeka na sesję prawdziwego meczu.
-#[tokio::test]
-async fn the_pick_skeleton_goes_once_the_real_game_arrives_after_a_stale_start() {
-    let mock = MockLcu::start(aram_routes()).await;
-    mock.set(CHAMP_SELECT_PATH, aram_champ_select(42, [91, 17, 23, 51]))
-        .await;
-    mock.set(SESSION_PATH, previous_game_session("EndOfGame"))
-        .await;
-    let harness = start_timing_at(mock, true, timing(), "ChampSelect").await;
-    let first = harness.events.first("now", shows_synthetic_pick).await;
-    let id = first["gameId"].as_i64().unwrap();
-
-    // Gra startuje, a klient jeszcze odpowiada sesją poprzedniego meczu: odczyt jest ponawiany,
-    // karty wyboru zostają.
-    harness.mock.set_phase("GameStart").await;
-    tokio::time::sleep(timing().tick * 5).await;
-    let reads = harness.mock.hit_count(SESSION_PATH);
-    wait_hits(&harness, SESSION_PATH, reads + 1).await;
-    assert!(saved(&harness.db, id).is_some());
-
-    // Sesja prawdziwego meczu: jego karty, szkielet wyboru znika.
-    harness
-        .mock
-        .set(SESSION_PATH, new_game_session("GameStart"))
-        .await;
-    harness
-        .events
-        .first("now", |now| now["gameId"] == json!(NEW_GAME))
-        .await;
-    assert!(
-        !has_match(&harness.db.lock().unwrap(), id).unwrap(),
-        "szkielet wyboru został przy prawdziwym meczu"
-    );
-    harness.task.abort();
 }

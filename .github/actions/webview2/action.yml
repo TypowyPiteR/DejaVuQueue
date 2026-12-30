@@ -8,15 +8,29 @@ runs:
     - shell: pwsh
       run: |
         $id = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
-        $installed = @(
+        $keys = @(
           "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$id",
           "HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$id"
-        ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+        )
+        $installed = $keys | Where-Object { Test-Path $_ } | Select-Object -First 1
         if ($installed) {
           "WebView2 runtime " + (Get-ItemProperty $installed).pv
         } else {
           $bootstrapper = Join-Path $env:RUNNER_TEMP "webview2.exe"
           Invoke-WebRequest "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile $bootstrapper
-          Start-Process $bootstrapper -ArgumentList "/silent", "/install" -Wait
-          "WebView2 runtime installed"
+          # Link wskazuje zawsze najnowszy instalator, więc nie ma stałego skrótu: sprawdzamy podpis
+          # Authenticode (Microsoft), kod wyjścia instalatora i obecność wpisu w rejestrze po nim.
+          $signature = Get-AuthenticodeSignature $bootstrapper
+          if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Subject -notmatch "Microsoft Corporation") {
+            throw "WebView2 bootstrapper has an invalid signature (status $($signature.Status)): $($signature.SignerCertificate.Subject)"
+          }
+          $process = Start-Process $bootstrapper -ArgumentList "/silent", "/install" -Wait -PassThru
+          if ($process.ExitCode -notin @(0, 3010)) {
+            throw "WebView2 bootstrapper failed with exit code $($process.ExitCode)"
+          }
+          $installed = $keys | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $installed) {
+            throw "WebView2 runtime is not installed after running the bootstrapper"
+          }
+          "WebView2 runtime " + (Get-ItemProperty $installed).pv
         }

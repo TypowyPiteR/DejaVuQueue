@@ -1,14 +1,13 @@
 //! Pobieranie ikon z klienta League i ich pamięć podręczna na dysku.
 
-#[path = "mock_lcu.rs"]
-mod mock_lcu;
+mod common;
 
+use common::MockLcu;
 use dejavu_queue_lib::db::open_in_memory;
 use dejavu_queue_lib::error::{AppError, LcuError};
 use dejavu_queue_lib::lcu::assets::{AssetCache, AssetKind, ItemMeta, item_meta};
 use dejavu_queue_lib::lcu::finder::Credentials;
 use dejavu_queue_lib::lcu::http::LcuClient;
-use mock_lcu::MockLcu;
 
 const PNG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 

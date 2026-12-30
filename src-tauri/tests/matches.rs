@@ -1,20 +1,13 @@
 //! Mapowanie odpowiedzi klienta League na prawdziwych, anonimizowanych próbkach.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use dejavu_queue_lib::lcu::raw::{CurrentSummoner, FullMatch, GameflowSession};
 use dejavu_queue_lib::matches::{merge_full_match, skeleton_from_session};
 
-fn fixture(name: &str) -> Vec<u8> {
-    std::fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("fixtures")
-            .join(name),
-    )
-    .expect(name)
-}
+mod common;
+
+use common::fixture;
 
 #[test]
 fn real_full_match_merges_into_the_skeleton() {

@@ -1,75 +1,19 @@
 //! Scena demo `champselect-aram` przez prawdziwy supervisor: wybór postaci ARAM bez sesji
 //! gameflow (404) — skład z sesji wyboru, karty „Teraz” z syntetycznym identyfikatorem.
 
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+mod common;
 
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use common::{Collector, demo_scene_timing};
 use dejavu_queue_lib::db::matches::get_match;
 use dejavu_queue_lib::db::open_in_memory;
 use dejavu_queue_lib::demo::{Demo, DemoSource, run_scene};
 use dejavu_queue_lib::flow::source::Source;
-use dejavu_queue_lib::flow::supervisor::{Emitter, Supervisor, Timing};
+use dejavu_queue_lib::flow::supervisor::Supervisor;
 use dejavu_queue_lib::lcu::finder::Credentials;
-use dejavu_queue_lib::lcu::ws::ReconnectPolicy;
-use serde_json::{Value, json};
-
-#[derive(Clone, Default)]
-struct Collector(Arc<Mutex<Vec<(String, String)>>>);
-
-impl Emitter for Collector {
-    fn emit(&self, event: &'static str, payload: &str) {
-        self.0
-            .lock()
-            .unwrap()
-            .push((event.to_string(), payload.to_string()));
-    }
-}
-
-impl Collector {
-    fn matching(&self, event: &str, ok: impl Fn(&Value) -> bool) -> Vec<Value> {
-        self.0
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(name, _)| name == event)
-            .map(|(_, payload)| serde_json::from_str::<Value>(payload).unwrap_or(Value::Null))
-            .filter(|value| ok(value))
-            .collect()
-    }
-
-    /// Czeka (w czasie rzeczywistym) na pierwsze pasujące zdarzenie `event`.
-    async fn first(&self, event: &str, ok: impl Fn(&Value) -> bool) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(8);
-        loop {
-            if let Some(value) = self.matching(event, &ok).into_iter().next() {
-                return value;
-            }
-            assert!(Instant::now() < deadline, "brak zdarzenia „{event}” w 8 s");
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    }
-}
-
-fn timing() -> Timing {
-    Timing {
-        tick: Duration::from_millis(40),
-        // Powyżej pierwszego cyklu (9 pytań o nazwy + zapis do bazy): przy 10 ms drugi odczyt
-        // sesji potrafił wyprzedzić pierwszy `now` i podmienić postać, zanim test ją zobaczył.
-        session_reload: Duration::from_millis(25),
-        stats_delays: vec![Duration::from_millis(30); 40],
-        account_wait: Duration::from_millis(10),
-        name_pause: Duration::ZERO,
-        reconnect: ReconnectPolicy {
-            initial: Duration::from_millis(5),
-            max: Duration::from_millis(20),
-            max_failures: 2,
-        },
-        phase_check: Duration::from_secs(3600),
-        absent_after: Duration::from_millis(80),
-        postgame_idle: Duration::from_secs(3600),
-    }
-}
+use serde_json::json;
 
 #[tokio::test]
 async fn champselect_aram_scene_shows_the_aram_pick_in_now_and_saves_no_finished_match() {
@@ -78,7 +22,7 @@ async fn champselect_aram_scene_shows_the_aram_pick_in_now_and_saves_no_finished
     let db = Arc::new(open_in_memory().unwrap());
     let events = Collector::default();
     let supervisor = Supervisor::<DemoSource>::with_source(db.clone(), Arc::new(events.clone()))
-        .with_timing(timing())
+        .with_timing(demo_scene_timing())
         .in_demo(true);
     let running = scenario.running_flag();
     let input = supervisor.input();

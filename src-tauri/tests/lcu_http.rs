@@ -1,18 +1,15 @@
 //! Klient HTTP lokalnego API klienta League, testowany na serwerze udającym klienta.
 
-#[path = "mock_lcu.rs"]
-mod mock_lcu;
+mod common;
 
-use std::path::Path;
-
+use common::{MockLcu, fixture};
 use dejavu_queue_lib::error::{AppError, LcuError};
 use dejavu_queue_lib::lcu::finder::Credentials;
 use dejavu_queue_lib::lcu::http::LcuClient;
 use dejavu_queue_lib::lcu::raw::{
-    CurrentSummoner, FullMatch, GameflowSession, IndexGame, MatchIndex, QueueInfo, Summoner,
-    TeamPlayer,
+    ChampSelectSession, CurrentSummoner, FullMatch, GameflowSession, IndexGame, Lobby, MatchIndex,
+    QueueInfo, Summoner, TeamPlayer,
 };
-use mock_lcu::MockLcu;
 
 const PHASE_PATH: &str = "/lol-gameflow/v1/gameflow-phase";
 
@@ -22,17 +19,6 @@ fn client(port: u16, token: &str) -> LcuClient {
         token: token.to_string(),
     })
     .expect("klient LCU")
-}
-
-/// Próbka odpowiedzi prawdziwego klienta (anonimizowana).
-fn fixture(name: &str) -> Vec<u8> {
-    std::fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("fixtures")
-            .join(name),
-    )
-    .expect(name)
 }
 
 #[tokio::test]
@@ -45,7 +31,9 @@ async fn get_json_parses_fixture() {
         .expect("faza gry");
 
     assert_eq!(phase, "None");
-    assert_eq!(*mock.hits.lock().unwrap(), [PHASE_PATH]);
+    assert_eq!(mock.targets(), [PHASE_PATH]);
+    // Odczyt klienta to wyłącznie `GET` — żadnej zapisowej metody.
+    assert_eq!(mock.methods(), ["GET"]);
 }
 
 #[tokio::test]
@@ -89,7 +77,7 @@ async fn api_methods_request_expected_paths() {
     client.queues().await.expect("queues");
 
     assert_eq!(
-        *mock.hits.lock().unwrap(),
+        mock.targets(),
         [
             PHASE_PATH,
             "/lol-gameflow/v1/session",
@@ -99,6 +87,11 @@ async fn api_methods_request_expected_paths() {
             "/lol-match-history/v1/games/3000000006",
             "/lol-game-queues/v1/queues",
         ]
+    );
+    assert!(
+        mock.methods().iter().all(|method| method.as_str() == "GET"),
+        "odczyt klienta wysłał metodę inną niż GET: {:?}",
+        mock.methods()
     );
 }
 
@@ -171,6 +164,63 @@ fn each_fixture_deserializes() {
     assert_eq!(full.participants.len(), 10);
     let queues: Vec<QueueInfo> = serde_json::from_slice(&fixture("queues.json")).unwrap();
     assert_eq!(queues.len(), 7);
+    let lobby: Lobby = serde_json::from_slice(&fixture("lobby.json")).unwrap();
+    assert_eq!(lobby.members.len(), 4);
+    let select: ChampSelectSession = serde_json::from_slice(&fixture("champ-select.json")).unwrap();
+    assert_eq!((select.my_team.len(), select.their_team.len()), (5, 5));
+}
+
+#[test]
+fn lobby_fixture_maps_members_and_game_config() {
+    let lobby: Lobby = serde_json::from_slice(&fixture("lobby.json")).unwrap();
+
+    assert_eq!(lobby.local_member.summoner_id, 1005);
+    assert_eq!(lobby.local_member.puuid, "fixture-puuid-4");
+    assert_eq!(lobby.local_member.summoner_icon_id, 29);
+    assert_eq!(
+        (
+            lobby.game_config.queue_id,
+            lobby.game_config.max_lobby_size,
+            lobby.game_config.game_mode.as_str()
+        ),
+        (2400, 5, "KIWI")
+    );
+    let bot = &lobby.members[2];
+    assert!(bot.is_bot && bot.puuid.is_empty());
+    let spectator = &lobby.members[3];
+    assert!(spectator.is_spectator && spectator.summoner_id == 1099);
+    // Poświadczenia czatu z odpowiedzi klienta nie są nigdzie trzymane.
+    let debug = format!("{lobby:?}");
+    assert!(!debug.contains("fixture-jwt"), "{debug}");
+    assert!(!debug.contains("fixture-chat-password"), "{debug}");
+}
+
+#[test]
+fn champ_select_fixture_maps_the_aram_shape() {
+    let select: ChampSelectSession = serde_json::from_slice(&fixture("champ-select.json")).unwrap();
+
+    assert_eq!(select.local_player_cell_id, Some(3));
+    let mine = &select.my_team[3];
+    assert_eq!(
+        (mine.cell_id, mine.summoner_id, mine.champion_id),
+        (3, 1005, 42)
+    );
+    // Przeciwnicy nie mają jeszcze przydzielonych postaci.
+    assert!(
+        select
+            .their_team
+            .iter()
+            .all(|player| player.champion_id == 0)
+    );
+    // Komórki powtarzają się po obu stronach (0–4 w każdej drużynie).
+    assert_eq!(
+        select
+            .their_team
+            .iter()
+            .map(|player| player.cell_id)
+            .collect::<Vec<_>>(),
+        [0, 1, 2, 3, 4]
+    );
 }
 
 #[test]

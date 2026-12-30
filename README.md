@@ -161,7 +161,7 @@ on `http://127.0.0.1:9222/json`; outside the demo mode the port argument does no
 - `src/` — the interface (React, TypeScript): the Game, Postgame, History and Settings screens;
   `src/i18n/` holds the Polish and English texts.
 - `src-tauri/src/` — the core (Rust): the League client connection (`lcu/`), the game state machine
-  (`flow/`), the SQLite database (`db/`), the history import (`sync.rs`), the ZIP backup
+  (`flow/`), the SQLite database (`db/`), the history import (`sync/mod.rs`), the ZIP backup
   (`backup.rs`), updates (`update.rs`), the tray (`tray.rs`), the demo mode (`demo/`).
 - `src-tauri/tests/` — integration tests of the core with anonymised samples of client responses.
 

@@ -10,6 +10,7 @@
 
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { SCREENSHOT_ROWS, screenshotFile } from "./release-screens.mjs";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -34,12 +35,15 @@ function whatsNew() {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
-  // Zmiany, których użytkownik wydania nie zobaczy: poprawki po recenzji, skrypt zrzutów, dane demo,
-  // sam opis wydania.
-  const internal = /^(review findings|the (release )?screenshot script|the demo'?s\b|the release notes\b)/i;
+  // Zmiany, których użytkownik wydania nie zobaczy: poprawki po recenzji, skrypt zrzutów, dane demo
+  // (także commity z zakresem `feat(demo):`/`fix(demo):`), sam opis wydania.
+  const internal = /^(review findings|the (release )?screenshot script|the demo\b|the release notes\b)/i;
   const visible = subjects
     .filter((subject) => /^(feat|fix)(\([^)]*\))?!?:\s/.test(subject))
+    .filter((subject) => !/^(feat|fix)\(demo\)!?:/i.test(subject))
     .map((subject) => subject.replace(/^(feat|fix)(\([^)]*\))?!?:\s*/, ""))
+    // Scalanie squash dokłada do tematu `(#numer)` — to nie część opisu dla użytkownika.
+    .map((subject) => subject.replace(/\s*\(#\d+\)$/, ""))
     .filter((subject) => !internal.test(subject))
     .map((subject) => subject.charAt(0).toUpperCase() + subject.slice(1))
     .filter((subject, index, all) => all.indexOf(subject) === index);
@@ -47,17 +51,30 @@ function whatsNew() {
   return previous ? `Nothing changed in the program since \`${previous}\`.` : "This is the first release.";
 }
 
-const shot = (name) => `${github}/releases/download/${tag}/screenshot-${name}.png`;
+const shot = (name) => `${github}/releases/download/${tag}/${screenshotFile(name)}`;
+
+// Tabela zrzutów: wiersze z release-screens.mjs (trzy kolumny, puste komórki dopełniają wiersz),
+// pierwszy wiersz to nazwy ekranów, potem obrazki.
+function shotTable() {
+  const row = (cells) => `|${cells.map((cell) => (cell ? ` ${cell} |` : " |")).join("")}`;
+  const lines = [];
+  SCREENSHOT_ROWS.forEach((group, rowIndex) => {
+    const padded = [0, 1, 2].map((index) => group[index] ?? null);
+    const cells = (format) => padded.map((entry) => (entry ? format(entry) : ""));
+    if (rowIndex === 0) {
+      lines.push(row(cells(({ title }) => title)));
+      lines.push("|:--:|:--:|:--:|");
+    } else {
+      lines.push(row(cells(({ title }) => `**${title}**`)));
+    }
+    lines.push(row(cells(({ name, title }) => `![The ${title} screen](${shot(name)})`)));
+  });
+  return lines.join("\n");
+}
 
 process.stdout.write(`**Déjà Queue** shows who you play League of Legends with. While the League client is in a lobby it lists the people in it; when a game starts it lists your teammates and opponents and whether you have met them before — when, in which mode, with what result and K/D/A. After the game you can leave a note on every player, and in **History** you search players and browse the matches you share, with the build, spells, runes and stats of each one. Everything stays on your computer: the app only reads the local League client (read-only) and has no telemetry.
 
-| Lobby | Game | Arena |
-|:--:|:--:|:--:|
-| ![The Lobby screen](${shot("lobby")}) | ![The Game screen](${shot("game")}) | ![The Arena screen](${shot("arena")}) |
-| **Postgame** | **History** | |
-| ![The Postgame screen](${shot("postgame")}) | ![The History screen](${shot("history")}) | |
-| **Settings** | | |
-| ![The Settings screen](${shot("settings")}) | | |
+${shotTable()}
 
 *The screenshots show this version with sample data from the demo mode.*
 

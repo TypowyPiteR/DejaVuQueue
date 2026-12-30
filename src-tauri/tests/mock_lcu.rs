@@ -7,7 +7,7 @@ use std::io::{self, Cursor};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use futures_util::stream::SplitSink;
@@ -31,17 +31,33 @@ type Routes = Arc<AsyncMutex<HashMap<String, Vec<u8>>>>;
 type Responders =
     Arc<AsyncMutex<HashMap<String, Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>>>>;
 
+/// Jedno żądanie przyjęte przez atrapę klienta: metoda, pełny cel (ścieżka z zapytaniem)
+/// i chwila nadejścia.
+#[derive(Clone, Debug)]
+pub struct Hit {
+    pub method: String,
+    pub target: String,
+    pub at: Instant,
+}
+
+/// Stan serwera-atrapy dzielony przez zadania obsługi połączeń.
+struct Server {
+    token: String,
+    routes: Routes,
+    responders: Responders,
+    hits: Arc<Mutex<Vec<Hit>>>,
+    sockets: Arc<Mutex<Vec<WsSink>>>,
+    connections: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+}
+
 pub struct MockLcu {
     pub port: u16,
     pub token: String,
-    /// Pełne cele żądań (ścieżka z zapytaniem) w kolejności nadejścia.
-    pub hits: Arc<Mutex<Vec<String>>>,
-    routes: Routes,
-    responders: Responders,
-    sockets: Arc<Mutex<Vec<WsSink>>>,
+    /// Żądania w kolejności nadejścia (także odrzucone — metoda, cel, czas).
+    pub hits: Arc<Mutex<Vec<Hit>>>,
+    server: Arc<Server>,
     stop: watch::Sender<bool>,
     serve: tokio::task::JoinHandle<()>,
-    connections: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
 }
 
 impl MockLcu {
@@ -62,35 +78,31 @@ impl MockLcu {
         let responders: Responders = Arc::new(AsyncMutex::new(HashMap::new()));
         let connections = Arc::new(Mutex::new(Vec::new()));
         let (stop, stopped) = watch::channel(false);
+        let server = Arc::new(Server {
+            token: token.clone(),
+            routes,
+            responders,
+            hits: hits.clone(),
+            sockets,
+            connections,
+        });
 
-        let serve = tokio::spawn(serve(
-            listener,
-            tls,
-            token.clone(),
-            routes.clone(),
-            responders.clone(),
-            hits.clone(),
-            sockets.clone(),
-            connections.clone(),
-            stopped,
-        ));
+        let serve = tokio::spawn(serve(listener, tls, server.clone(), stopped));
 
         Self {
             port,
             token,
             hits,
-            routes,
-            responders,
-            sockets,
+            server,
             stop,
             serve,
-            connections,
         }
     }
 
     /// Ustawia (lub podmienia) odpowiedź ścieżki.
     pub async fn set(&self, path: &str, body: impl Into<Vec<u8>>) {
-        self.routes
+        self.server
+            .routes
             .lock()
             .await
             .insert(path.to_string(), body.into());
@@ -103,7 +115,8 @@ impl MockLcu {
         path: &str,
         responder: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static,
     ) {
-        self.responders
+        self.server
+            .responders
             .lock()
             .await
             .insert(path.to_string(), Arc::new(responder));
@@ -111,7 +124,7 @@ impl MockLcu {
 
     /// Usuwa ścieżkę — klient odpowiada wtedy 404.
     pub async fn remove(&self, path: &str) {
-        self.routes.lock().await.remove(path);
+        self.server.routes.lock().await.remove(path);
     }
 
     /// Zmienia fazę gry: podmienia odpowiedź `/lol-gameflow/v1/gameflow-phase`
@@ -134,8 +147,23 @@ impl MockLcu {
     /// Uchwyt do wysyłania wiadomości do gniazd — do zadań w tle testu.
     pub fn sender(&self) -> MockSender {
         MockSender {
-            sockets: Arc::clone(&self.sockets),
+            sockets: Arc::clone(&self.server.sockets),
         }
+    }
+
+    /// Wszystkie żądania w kolejności nadejścia (metoda, cel, czas).
+    pub fn hit_log(&self) -> Vec<Hit> {
+        self.hits.lock().expect("lista żądań").clone()
+    }
+
+    /// Cele (ścieżki z zapytaniem) kolejnych żądań, bez metody.
+    pub fn targets(&self) -> Vec<String> {
+        self.hit_log().into_iter().map(|hit| hit.target).collect()
+    }
+
+    /// Metody kolejnych żądań.
+    pub fn methods(&self) -> Vec<String> {
+        self.hit_log().into_iter().map(|hit| hit.method).collect()
     }
 
     /// Liczba żądań, których cel zaczyna się od `prefix`.
@@ -144,14 +172,19 @@ impl MockLcu {
             .lock()
             .expect("lista żądań")
             .iter()
-            .filter(|target| target.starts_with(prefix))
+            .filter(|hit| hit.target.starts_with(prefix))
             .count()
+    }
+
+    /// Łączna liczba żądań do klienta-atrapy.
+    pub fn hit_total(&self) -> usize {
+        self.hits.lock().expect("lista żądań").len()
     }
 
     /// Czeka, aż jakiś klient połączy się przez WebSocket.
     pub async fn wait_for_socket(&self) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while self.sockets.lock().expect("gniazda").is_empty() {
+        while self.server.sockets.lock().expect("gniazda").is_empty() {
             assert!(
                 tokio::time::Instant::now() < deadline,
                 "brak połączenia WebSocket"
@@ -162,16 +195,13 @@ impl MockLcu {
 
     /// Wysyła wiadomość tekstową do wszystkich podłączonych gniazd.
     pub async fn send(&self, text: &str) {
-        let sinks = self.sockets.lock().expect("gniazda").clone();
-        for sink in sinks {
-            let _ = sink.lock().await.send(Message::Text(text.into())).await;
-        }
+        send_to_sockets(&self.server.sockets, Message::Text(text.into())).await;
     }
 
     /// Zrywa wszystkie podłączone gniazda, ale nadal nasłuchuje — jak klient, który przyjmuje
     /// połączenie i zaraz je odcina.
     pub async fn drop_sockets(&self) {
-        let sinks: Vec<WsSink> = std::mem::take(&mut *self.sockets.lock().expect("gniazda"));
+        let sinks: Vec<WsSink> = std::mem::take(&mut *self.server.sockets.lock().expect("gniazda"));
         for sink in sinks {
             let _ = sink.lock().await.close().await;
         }
@@ -186,18 +216,23 @@ impl MockLcu {
         // jeszcze przed powrotem z `stop()`.
         let _ = self.serve.await;
         // Gniazda dołączone w trakcie zamykania też dostają `Close`.
-        let sinks = self.sockets.lock().expect("gniazda").clone();
-        for sink in sinks {
-            let _ = sink.lock().await.send(Message::Close(None)).await;
-        }
+        send_to_sockets(&self.server.sockets, Message::Close(None)).await;
         // Zerwij wszystkie przyjęte połączenia, także te w trakcie TLS albo obsługi żądania.
         let connections: Vec<_> =
-            std::mem::take(&mut *self.connections.lock().expect("połączenia"));
+            std::mem::take(&mut *self.server.connections.lock().expect("połączenia"));
         for connection in connections {
             connection.abort();
             let _ = connection.await;
         }
-        self.sockets.lock().expect("gniazda").clear();
+        self.server.sockets.lock().expect("gniazda").clear();
+    }
+}
+
+/// Wysyła wiadomość do wszystkich podłączonych gniazd serwera-atrapy.
+async fn send_to_sockets(sockets: &Mutex<Vec<WsSink>>, message: Message) {
+    let sinks = sockets.lock().expect("gniazda").clone();
+    for sink in sinks {
+        let _ = sink.lock().await.send(message.clone()).await;
     }
 }
 
@@ -209,10 +244,7 @@ pub struct MockSender {
 
 impl MockSender {
     pub async fn send(&self, text: &str) {
-        let sinks = self.sockets.lock().expect("gniazda").clone();
-        for sink in sinks {
-            let _ = sink.lock().await.send(Message::Text(text.into())).await;
-        }
+        send_to_sockets(&self.sockets, Message::Text(text.into())).await;
     }
 }
 
@@ -253,16 +285,10 @@ fn self_signed_tls() -> ServerConfig {
     .expect("konfiguracja TLS")
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn serve(
     listener: TcpListener,
     tls: TlsAcceptor,
-    token: String,
-    routes: Routes,
-    responders: Responders,
-    hits: Arc<Mutex<Vec<String>>>,
-    sockets: Arc<Mutex<Vec<WsSink>>>,
-    connections: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+    server: Arc<Server>,
     mut stopped: watch::Receiver<bool>,
 ) {
     loop {
@@ -274,57 +300,39 @@ async fn serve(
                 Err(_) => continue,
             },
         };
-        let (tls, token, routes, responders, hits, sockets, mut stopped) = (
-            tls.clone(),
-            token.clone(),
-            routes.clone(),
-            responders.clone(),
-            hits.clone(),
-            sockets.clone(),
-            stopped.clone(),
-        );
+        let (tls_conn, server_conn, mut stopped_conn) =
+            (tls.clone(), server.clone(), stopped.clone());
         let connection = tokio::spawn(async move {
-            if let Ok(stream) = tls.accept(stream).await {
-                let _ = handle(
-                    stream,
-                    &token,
-                    &routes,
-                    &responders,
-                    &hits,
-                    &sockets,
-                    &mut stopped,
-                )
-                .await;
+            if let Ok(stream) = tls_conn.accept(stream).await {
+                let _ = handle(stream, &server_conn, &mut stopped_conn).await;
             }
         });
-        connections.lock().expect("połączenia").push(connection);
+        server
+            .connections
+            .lock()
+            .expect("połączenia")
+            .push(connection);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Obsługa jednego żądania: atrapa przyjmuje wyłącznie `GET` i uaktualnienie WebSocket
+/// (aplikacja tylko czyta klienta League) — każdą inną metodę odrzuca `405`.
 async fn handle(
     mut stream: TlsStream<TcpStream>,
-    token: &str,
-    routes: &Routes,
-    responders: &Responders,
-    hits: &Mutex<Vec<String>>,
-    sockets: &Mutex<Vec<WsSink>>,
+    server: &Server,
     stopped: &mut watch::Receiver<bool>,
 ) -> io::Result<()> {
     let head = read_head(&mut stream).await?;
     let mut lines = head.split("\r\n");
-    let target = lines
-        .next()
-        .unwrap_or_default()
-        .split(' ')
-        .nth(1)
-        .unwrap_or_default()
-        .to_string();
+    let request_line = lines.next().unwrap_or_default();
+    let mut parts = request_line.split(' ');
+    let method = parts.next().unwrap_or_default().to_string();
+    let target = parts.next().unwrap_or_default().to_string();
     let path = target.split('?').next().unwrap_or_default().to_string();
     let headers: Vec<&str> = lines.collect();
     let expected = format!(
         "authorization: basic {}",
-        base64::engine::general_purpose::STANDARD.encode(format!("riot:{token}"))
+        base64::engine::general_purpose::STANDARD.encode(format!("riot:{}", server.token))
     );
     let authorized = headers
         .iter()
@@ -333,11 +341,26 @@ async fn handle(
         .iter()
         .any(|line| line.eq_ignore_ascii_case("upgrade: websocket"));
 
-    hits.lock().expect("lista żądań").push(target.clone());
+    server.hits.lock().expect("lista żądań").push(Hit {
+        method: method.clone(),
+        target: target.clone(),
+        at: Instant::now(),
+    });
+
+    // Aplikacja czyta klienta wyłącznie żądaniami `GET` i subskrypcją WebSocket
+    // [design §11, CONTRIBUTING]: zapis odmawiany, a próba zostaje w rejestrze żądań.
+    if method != "GET" {
+        return respond(
+            &mut stream,
+            "405 Method Not Allowed",
+            br#"{"errorCode":"RPC_ERROR","httpStatus":405,"message":"Method not allowed"}"#,
+        )
+        .await;
+    }
 
     if upgrade {
         return if authorized {
-            accept_websocket(stream, head, sockets, stopped.clone()).await
+            accept_websocket(stream, head, &server.sockets, stopped.clone()).await
         } else {
             respond(&mut stream, "401 Unauthorized", br#""Unauthorized""#).await
         };
@@ -346,7 +369,8 @@ async fn handle(
     if !authorized {
         return respond(&mut stream, "401 Unauthorized", br#""Unauthorized""#).await;
     }
-    if let Some(body) = responders
+    if let Some(body) = server
+        .responders
         .lock()
         .await
         .get(&path)
@@ -354,7 +378,7 @@ async fn handle(
     {
         return respond(&mut stream, "200 OK", &body).await;
     }
-    let routes = routes.lock().await;
+    let routes = server.routes.lock().await;
     match routes.get(&path) {
         Some(body) => respond(&mut stream, "200 OK", body).await,
         None => respond(&mut stream, "404 Not Found", br#""Not found""#).await,

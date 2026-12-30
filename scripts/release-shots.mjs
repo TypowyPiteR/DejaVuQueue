@@ -1,6 +1,7 @@
 // Zrzuty ekranów wydania: uruchamia zbudowany program w trybie demo, ustawia angielski i zapisuje
-// cztery ekrany — „Game”, „Postgame”, „History”, „Settings”. Zrzuty są z tego właśnie programu,
-// więc strona wydania i README pokazują dokładnie tę wersję.
+// sześć ekranów — „Game”, „Postgame”, „History”, „Settings”, „Arena”, „Lobby” (listę nazw i plików
+// trzyma scripts/release-screens.mjs). Zrzuty są z tego właśnie programu, więc strona wydania
+// i README pokazują dokładnie tę wersję.
 //
 // Bez klienta League demo nie ma ikon postaci, przedmiotów i zaklęć (pokazuje kafelki z literą),
 // więc skrypt wstawia je do folderu danych demo z Data Dragon — publicznego zasobu Riota.
@@ -13,6 +14,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { release, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { SCREENSHOTS, screenshotFile } from "./release-screens.mjs";
 
 const [, , programArg, outArg] = process.argv;
 if (!programArg || !outArg) {
@@ -267,17 +269,24 @@ async function diagnose(lastError) {
   return lines.join("\n");
 }
 
-// Okno ma mieć rozmiar z konfiguracji programu, nie ekranu maszyny: ekran runnera GitHuba ma
-// 1024 × 768, więc okno startuje zmniejszone i zrzuty wychodziły w układzie dla wąskiego okna.
-// Win32 pozwala zrobić okno większe niż ekran, a rysowane programowo renderuje się także poza nim.
+// Okno ma mieć rozmiar aplikacji, nie ekranu maszyny: ekran runnera GitHuba ma 1024 × 768, więc
+// okno startuje zmniejszone i zrzuty wychodziły w układzie dla wąskiego okna. Prawdziwe okno
+// programu ma trzy stałe rozmiary (src-tauri/src/window_size.rs: 1344×840, 1792×1120, 2688×1680),
+// a `tauri.conf.json` ma `create: false` i tylko wartości początkowe. Bierzemy najmniejszy stały
+// rozmiar — w nim układy mieszczą się bez pasków przewijania, a interfejs skaluje się tak samo na
+// każdym. Win32 pozwala zrobić okno większe niż ekran, a rysowane programowo renderuje się także
+// poza nim.
 const windowSize = (() => {
-  const config = JSON.parse(readFileSync(join(repoRoot, "src-tauri", "tauri.conf.json"), "utf8"));
-  return { width: config.app.windows[0].width, height: config.app.windows[0].height };
+  const path = join(repoRoot, "src-tauri", "src", "window_size.rs");
+  const source = readFileSync(path, "utf8");
+  const match = source.match(/width:\s*(\d+),\s*height:\s*(\d+)/);
+  if (!match) throw new Error(`W ${path} nie ma stałego rozmiaru okna.`);
+  return { width: Number(match[1]), height: Number(match[2]) };
 })();
 
-// Prostokąt okna z ramką: [lewa, góra, szerokość, wysokość].
-function windowRect() {
-  const script = `Add-Type @"
+// Wspólny skrypt PowerShell dla obu wywołań okna: typy Win32, uchwyt okna programu i jego prostokąt.
+function windowScript(body) {
+  return `Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 public static class WinSize {
@@ -291,7 +300,14 @@ $h = $p.MainWindowHandle
 if ($h -eq [IntPtr]::Zero) { exit 1 }
 $r = New-Object WinSize+RECT
 [void][WinSize]::GetWindowRect($h, [ref]$r)
-"$($r.Left),$($r.Top),$($r.Right - $r.Left),$($r.Bottom - $r.Top)"`;
+${body}`;
+}
+
+// Prostokąt okna z ramką: [lewa, góra, szerokość, wysokość].
+function windowRect() {
+  const script = windowScript(
+    '"$($r.Left),$($r.Top),$($r.Right - $r.Left),$($r.Bottom - $r.Top)"',
+  );
   return execFileSync("powershell", ["-NoProfile", "-Command", script], { encoding: "utf8", timeout: 20_000 })
     .trim()
     .split(",")
@@ -299,25 +315,13 @@ $r = New-Object WinSize+RECT
 }
 
 function moveWindow(left, top, width, height) {
-  const script = `Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public static class WinSize {
-  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
-  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int ht, bool repaint);
-  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
-}
-"@
-$p = Get-Process -Id ${child.pid}
-$h = $p.MainWindowHandle
-if ($h -eq [IntPtr]::Zero) { exit 1 }
-$r = New-Object WinSize+RECT
-[void][WinSize]::GetWindowRect($h, [ref]$r)
-[void][WinSize]::MoveWindow($h, ${left}, ${top}, ${width}, ${height}, $true)`;
+  const script = windowScript(
+    `[void][WinSize]::MoveWindow($h, ${left}, ${top}, ${width}, ${height}, $true)`,
+  );
   execFileSync("powershell", ["-NoProfile", "-Command", script], { stdio: "ignore", timeout: 20_000 });
 }
 
-// Rozciąga okno, gdy jego zawartość jest mniejsza niż w konfiguracji. Rozmiar z konfiguracji to
+// Rozciąga okno, gdy jego zawartość jest mniejsza niż stały rozmiar aplikacji. Ten rozmiar to
 // rozmiar zawartości, MoveWindow ustawia okno z ramką — ramka (przezroczyste pola zmiany rozmiaru)
 // jest liczona z bieżącego okna. Czeka, aż strona obejmie nowy rozmiar.
 async function fitWindow() {
@@ -468,8 +472,10 @@ async function waitFor(condition, what, limitMs = 150_000) {
   if (!ready) throw new Error(`Czas minął: ${what}.`);
 }
 
-// `expected` — selektor tego, co ma być na ekranie tuż przed zrzutem (cykl demo sam zmienia ekrany).
-async function shot(name, expected) {
+// `screen` — nazwa ekranu z listy zrzutów, `expected` — selektor tego, co ma być na ekranie tuż
+// przed zrzutem (cykl demo sam zmienia ekrany).
+async function shot(screen, expected) {
+  const name = screenshotFile(screen);
   // Kursor poza kartami: najechanie otwiera dymek „Games together” i podświetla kartę, a po
   // rozciągnięciu okna kursor systemowy maszyny potrafi trafić na kartę. Neutralne miejsce to
   // pustka paska okna między nazwą programu a zakładkami.
@@ -555,7 +561,7 @@ async function attempt() {
     "ekran „Game” z poznanymi postaciami",
   );
   await sleep(2500);
-  await shot("screenshot-game.png", ".app.now .pcard");
+  await shot("game", ".app.now .pcard");
 
   // 2. „Postgame”: ekran po meczu ze statystykami (K/D/A zamiast myślników).
   await waitFor(
@@ -563,7 +569,7 @@ async function attempt() {
     "ekran „Postgame”",
   );
   await sleep(1200);
-  await shot("screenshot-postgame.png", ".app.post .pcard");
+  await shot("postgame", ".app.post .pcard");
 
   // 3. „History”: strona gracza z rozwiniętym meczem (wyposażenie, zaklęcia, runy).
   await waitFor(`document.querySelector(".status")`, "stan spoczynku po meczu");
@@ -630,7 +636,7 @@ async function attempt() {
   if (!opened) throw new Error("W „History” nie znalazł się gracz z meczem Solo/Duo albo Blind Pick do rozwinięcia.");
   if (!opened.full) console.warn("„History”: mecz z kompletnym wyposażeniem nie znaleziony, zrzut z pierwszym rozwiniętym.");
   await sleep(900);
-  await shot("screenshot-history.png", ".app.history .match.open .mx-stats");
+  await shot("history", ".app.history .match.open .mx-stats");
 
   // 4. „Settings”.
   await run(async () => {
@@ -638,7 +644,7 @@ async function attempt() {
     await new Promise((resolve) => setTimeout(resolve, 700));
     return true;
   });
-  await shot("screenshot-settings.png", ".app.settings");
+  await shot("settings", ".app.settings");
 
   // 5. „Arena”: gra w Arenie rozsypana w dwóch kolumnach — wszyscy gracze z poznanymi postaciami
   //    (wybór postaci Areny też pokazuje karty, ale postacie jeszcze nie znane).
@@ -658,7 +664,7 @@ async function attempt() {
     330_000,
   );
   await sleep(2500);
-  await shot("screenshot-arena.png", ".app.now .cols.arena .pcard");
+  await shot("arena", ".app.now .cols.arena .pcard");
 
   // 6. „Lobby”: lobby przed grą w następnym cyklu demo (pod ustawieniami cykl szedł dalej) —
   //    cztery osoby, zanim „klient” zacznie szukać gry. To okno trwa kilka sekund, więc zrzut
@@ -676,7 +682,13 @@ async function attempt() {
     330_000,
   );
   await sleep(700);
-  await shot("screenshot-lobby.png", ".app.now .lobby .pcard");
+  await shot("lobby", ".app.now .lobby .pcard");
+  // Lista zrzutów jest jednym źródłem (release-screens.mjs): brak pliku znaczy, że skrypt
+  // rozjechał się z listą i wydanie dostałoby niepełny komplet.
+  const missing = SCREENSHOTS.map(({ name }) => screenshotFile(name)).filter(
+    (file) => !existsSync(join(outDir, file)),
+  );
+  if (missing.length > 0) throw new Error(`Brakuje zrzutów: ${missing.join(", ")}`);
   return withoutIcons;
 }
 

@@ -1,14 +1,13 @@
 //! Strumień zdarzeń klienta League, testowany na serwerze udającym klienta.
 
-#[path = "mock_lcu.rs"]
-mod mock_lcu;
+mod common;
 
 use std::time::Duration;
 
+use common::{MockLcu, free_port};
 use dejavu_queue_lib::error::{AppError, LcuError};
 use dejavu_queue_lib::lcu::finder::Credentials;
 use dejavu_queue_lib::lcu::ws::{EventStream, LcuEvent, ReconnectPolicy, connect};
-use mock_lcu::{MockLcu, free_port};
 
 fn creds(mock: &MockLcu) -> Credentials {
     Credentials {
@@ -132,42 +131,4 @@ async fn vanished_client_ends_the_stream() {
     mock.stop().await;
 
     assert_eq!(stream.next().await, None);
-}
-
-/// `stop()` zamyka port od razu: nowe połączenie jest odrzucane, a wcześniej otwarte zostaje
-/// zamknięte — bez czekania na sprawdzenie zadania serwera przez scheduler.
-#[tokio::test]
-async fn stop_closes_the_port_and_open_connections_at_once() {
-    use tokio::io::AsyncReadExt;
-
-    let mock = MockLcu::start(vec![]).await;
-    let port = mock.port;
-    let mut open = tokio::net::TcpStream::connect(("127.0.0.1", port))
-        .await
-        .expect("połączenie z atrapą");
-    // Daj serwerowi chwilę na przyjęcie połączenia i rozpoczęcie obsługi.
-    tokio::time::sleep(Duration::from_millis(20)).await;
-
-    mock.stop().await;
-
-    // Windows odmawia połączenia do zamkniętego portu po ~2 s (retransmisja SYN), więc limit
-    // jest z zapasem; związany port przyjmowałby połączenie od razu.
-    let refused = tokio::time::timeout(
-        Duration::from_secs(4),
-        tokio::net::TcpStream::connect(("127.0.0.1", port)),
-    )
-    .await;
-    match refused {
-        Ok(Ok(_)) => panic!("port atrapy przyjmuje połączenia po stop()"),
-        Ok(Err(_)) => {}
-        Err(_) => panic!("połączenie do portu atrapy trwało ponad 4 s po stop()"),
-    }
-
-    let mut byte = [0u8; 1];
-    let read = tokio::time::timeout(Duration::from_secs(2), open.read(&mut byte)).await;
-    match read {
-        Ok(Ok(0)) | Ok(Err(_)) => {}
-        Ok(Ok(_)) => panic!("po stop() przyszły dane na wcześniejsze połączenie"),
-        Err(_) => panic!("wcześniejsze połączenie nie zostało zamknięte w 2 s"),
-    }
 }

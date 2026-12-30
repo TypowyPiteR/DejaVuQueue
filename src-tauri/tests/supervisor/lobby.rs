@@ -1,63 +1,14 @@
 //! Ekran lobby na serwerze udającym klienta League (spec 2026-12-25: płynne przejścia za klientem).
 
 use super::*;
+use crate::aram::{
+    CHAMP_SELECT_PATH, aram_champ_select, aram_routes_after_lobby, shows_synthetic_pick,
+};
+use crate::common::{assert_spaced, lobby_body, retry_timing, solo_lobby, time_routes};
 
 const LOBBY_PATH: &str = "/lol-lobby/v2/lobby";
 const QUEUES_PATH: &str = "/lol-game-queues/v1/queues";
 const LOBBY_EVENT: &str = r#"{"uri":"/lol-lobby/v2/lobby","eventType":"Update","data":{}}"#;
-
-/// `puuid` gracza o danym identyfikatorze przywoływacza — z próbki pełnego meczu, gdy tam jest
-/// (z nim liczy się wspólna historia); inaczej jak w próbce sesji.
-fn fixture_puuid(summoner_id: u64) -> String {
-    let full: Value = serde_json::from_slice(&fixture("full-match.json")).unwrap();
-    full["participantIdentities"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find_map(|identity| {
-            let player = &identity["player"];
-            (player["summonerId"].as_u64() == Some(summoner_id))
-                .then(|| player["puuid"].as_str().unwrap().to_string())
-        })
-        .unwrap_or_else(|| format!("fixture-puuid-{}", summoner_id - 994))
-}
-
-/// Lobby klienta-atrapy: użytkownik, gracze o podanych identyfikatorach przywoływaczy (1006–1009
-/// i 1011–1015 mają trasy z nazwami w `name_routes`), a także bot i widz — obaj mają być pomijani.
-/// Odpowiedź zawiera pola-poświadczenia jak prawdziwa: nie mogą trafić do payloadu.
-fn lobby_body(others: &[u64]) -> Vec<u8> {
-    let member = |summoner_id: u64, puuid: &str, leader: bool| {
-        json!({
-            "summonerId": summoner_id,
-            "puuid": puuid,
-            "summonerIconId": 29,
-            "isBot": false,
-            "isSpectator": false,
-            "isLeader": leader,
-        })
-    };
-    let mut members = vec![member(1005, ME, true)];
-    for (index, summoner_id) in others.iter().enumerate() {
-        members.push(member(
-            *summoner_id,
-            &fixture_puuid(*summoner_id),
-            index == 0,
-        ));
-    }
-    members.push(json!({ "summonerId": 0, "puuid": "", "isBot": true, "isSpectator": false }));
-    members.push(json!({ "summonerId": 1099, "puuid": "spectator-puuid", "isBot": false, "isSpectator": true }));
-    serde_json::to_vec(&json!({
-        "members": members,
-        "localMember": member(1005, ME, true),
-        "gameConfig": { "queueId": 450, "maxLobbySize": 5, "gameMode": "KIWI", "mapId": 12 },
-        "canStartActivity": true,
-        "partyType": "open",
-        "multiUserChatPassword": "SECRET-chat-password",
-        "mucJwtDto": { "jwt": "SECRET.jwt.value", "domain": "chat" },
-        "invitations": []
-    }))
-    .unwrap()
-}
 
 /// Pytania o nazwy osób lobby idą z przerwą — nie jednym ciągiem; liczba pytań nie przekracza
 /// liczby pozostałych osób w lobby.
@@ -72,17 +23,11 @@ async fn lobby_name_lookups_are_spaced_and_bounded() {
     ));
     let mock = MockLcu::start(routes).await;
     let members = [1006, 1007, 1008, 1009];
-    for (path, body) in name_routes() {
-        if !members.iter().any(|id| path.ends_with(&id.to_string())) {
-            continue;
-        }
-        let times = Arc::clone(&times);
-        mock.respond_with(&path, move |_| {
-            times.lock().unwrap().push(Instant::now());
-            Some(body.clone())
-        })
-        .await;
-    }
+    let routes: Vec<(String, Vec<u8>)> = name_routes()
+        .into_iter()
+        .filter(|(path, _)| members.iter().any(|id| path.ends_with(&id.to_string())))
+        .collect();
+    time_routes(&mock, &routes, &times).await;
     mock.set(LOBBY_PATH, lobby_body(&members)).await;
     let mut spaced = timing();
     spaced.name_pause = Duration::from_millis(30);
@@ -98,13 +43,7 @@ async fn lobby_name_lookups_are_spaced_and_bounded() {
 
     let times = times.lock().unwrap().clone();
     assert_eq!(times.len(), 4, "pytania o nazwy pozostałych osób lobby");
-    for pair in times.windows(2) {
-        let gap = pair[1] - pair[0];
-        assert!(
-            gap >= Duration::from_millis(24),
-            "przerwa {gap:?} za krótka"
-        );
-    }
+    assert_spaced(&times, Duration::from_millis(24));
     assert!(
         harness.mock.hit_count("/lol-summoner/v1/summoners/") <= 4,
         "pytania o nazwy ponad lobby"
@@ -156,6 +95,15 @@ async fn the_lobby_is_shown_with_its_members() {
     assert_eq!(members[2]["iconId"], json!(29));
     assert_eq!(members[2]["summary"]["matches"], json!(1));
     assert_eq!(members[2]["lastMatch"]["gameId"], json!(77));
+    // Bot, widz i człowiek bez `puuid` (nie bot ani widz) są pomijani — filtr nie może opierać
+    // się tylko na `isBot`/`isSpectator`.
+    assert!(
+        members
+            .iter()
+            .all(|member| member["puuid"] != json!("")
+                && member["puuid"] != json!("spectator-puuid")),
+        "osoba bez puuid albo widz w lobby: {members:?}"
+    );
     assert!(
         !lobby.to_string().contains("SECRET"),
         "poświadczenia z odpowiedzi klienta trafiły do payloadu: {lobby}"
@@ -266,9 +214,10 @@ async fn the_lobby_stays_until_the_match_cards_and_leaves_after_the_game() {
     harness.task.abort();
 }
 
-/// Klient znika w lobby: danych nie ma na ekranie klienta wyłączonego.
+/// Klient znika w lobby: danych nie ma na ekranie klienta wyłączonego; gdy klient wraca, lobby
+/// jest czytane od nowa i pokazywane [follow-the-client §6].
 #[tokio::test]
-async fn the_lobby_leaves_with_the_client() {
+async fn the_lobby_leaves_with_the_client_and_is_read_again_when_it_returns() {
     let mock = MockLcu::start(base_routes()).await;
     mock.set(LOBBY_PATH, lobby_body(&[1006])).await;
     let harness = start_timing_at(mock, true, timing(), "Lobby").await;
@@ -277,22 +226,45 @@ async fn the_lobby_leaves_with_the_client() {
     *harness.creds.lock().unwrap() = None;
 
     harness.events.first("lobby", |view| view.is_null()).await;
+    let reads = harness.mock.hit_count(LOBBY_PATH);
+    let shown = harness
+        .events
+        .matching("lobby", &|view: &Value| !view.is_null())
+        .len();
+
+    // Klient wraca z tym samym lobby: odczyt idzie od nowa, a obraz wraca na ekran.
+    *harness.creds.lock().unwrap() = Some(Credentials {
+        port: harness.mock.port,
+        token: harness.mock.token.clone(),
+    });
+    let lobby = harness
+        .events
+        .wait("lobby", shown, |view| !view.is_null())
+        .await;
+    assert_eq!(lobby["members"].as_array().unwrap().len(), 2);
+    wait_hits(&harness, LOBBY_PATH, reads + 1).await;
     harness.task.abort();
 }
 
-/// Bez gniazda zdarzeń lobby jest odpytywane wolnym tempem; zmiana składu dociera bez zdarzenia.
+/// Bez gniazda zdarzeń lobby jest odpytywane co dwa tyknięcia — zmiana składu dociera bez
+/// zdarzenia, a odczyty nie są ani rzadsze (co cztery tyknięcia), ani częstsze.
 #[tokio::test]
-async fn the_lobby_is_read_slowly_without_a_socket() {
+async fn the_lobby_is_read_every_two_ticks_without_a_socket() {
     let mock = MockLcu::start(base_routes()).await;
     mock.set(LOBBY_PATH, lobby_body(&[1006])).await;
     let harness = start_timing_at(mock, false, timing(), "Lobby").await;
     wait_hits(&harness, LOBBY_PATH, 1).await;
 
-    tokio::time::sleep(timing().tick * 16).await;
+    // Tyknięcia liczone po odczytach fazy: tryb bez gniazda odpytuje fazę raz na tyknięcie,
+    // więc okno nie zależy od tempa runnera.
+    let phase_before = harness.mock.hit_count(PHASE_PATH);
+    wait_hits(&harness, PHASE_PATH, phase_before + 16).await;
     let slow = harness.mock.hit_count(LOBBY_PATH) - 1usize;
+    // Oczekiwane osiem odczytów (co dwa tyknięcia z 16); 7–9 mieści spóźnienie odczytu tej
+    // samej tyknięcia, a kod czytający co cztery tyknięcia dałby najwyżej pięć.
     assert!(
-        (4..=10).contains(&slow),
-        "odczyty lobby bez gniazda w 16 tyknięciach: {slow}"
+        (7..=9).contains(&slow),
+        "odczyty lobby bez gniazda w 16 tyknięciach: {slow} (oczekiwane 8)"
     );
 
     harness
@@ -359,6 +331,33 @@ async fn the_postgame_screen_leaves_to_the_lobby_that_exists_then() {
     harness.task.abort();
 }
 
+/// Wejście w kolejkę — szukanie gry i sprawdzenie gotowości — kończy „Koniec gry” od razu,
+/// nie tylko powrót do lobby [follow-the-client §5, §6].
+#[tokio::test]
+async fn queue_phases_end_the_postgame_screen_immediately() {
+    for phase in ["Matchmaking", "ReadyCheck"] {
+        // Czas bezczynności praktycznie nie upływa: wyjście z „Koniec gry” może dać ta faza.
+        let harness = postgame_with(Duration::from_secs(3600), Vec::new(), Vec::new()).await;
+        let left = |state: &Value| {
+            state["view"] == "now" && state["gameId"].is_null() && state["phase"] == phase
+        };
+        let before = harness.events.matching("app-state", &left).len();
+        assert!(
+            !harness
+                .events
+                .matching("app-state", &|state: &Value| state["view"] == "postgame")
+                .is_empty(),
+            "brak stanu „Koniec gry” przed fazą {phase}"
+        );
+
+        harness.mock.set_phase(phase).await;
+        let state = harness.events.wait("app-state", before, left).await;
+        assert_eq!(state["view"], json!("now"));
+        assert!(state["gameId"].is_null());
+        harness.task.abort();
+    }
+}
+
 /// Niepełna odpowiedź lobby (puste `gameConfig`) nie kasuje znanego trybu ARAM [recenzja
 /// 0.2.0..0.2.3]: wybór bez przydzielonych jeszcze postaci nadal jest przyjmowany.
 #[tokio::test]
@@ -375,25 +374,7 @@ async fn an_empty_game_config_does_not_erase_the_known_aram_mode() {
                 .is_some_and(|members| members.len() == 1)
         })
         .await;
-    let me = json!({
-        "summonerId": ME_SUMMONER_ID,
-        "puuid": ME,
-        "summonerIconId": 29,
-        "isBot": false,
-        "isSpectator": false,
-    });
-    harness
-        .mock
-        .set(
-            LOBBY_PATH,
-            serde_json::to_vec(&json!({
-                "members": [me],
-                "localMember": me,
-                "gameConfig": {},
-            }))
-            .unwrap(),
-        )
-        .await;
+    harness.mock.set(LOBBY_PATH, solo_lobby(json!({}))).await;
     // Wejście w kolejkę czyta lobby od nowa — tym razem bez pól `gameConfig`.
     harness.mock.set_phase("Matchmaking").await;
     wait_hits(&harness, LOBBY_PATH, 2).await;
@@ -641,48 +622,40 @@ fn keep_socket_busy(harness: &Harness, ticks: u64) {
     });
 }
 
-/// Odstępy dla testów serii ponowień: tyknięcie 160 ms, żeby gniazdo uznane za milczące (brak
-/// wiadomości przez całe tyknięcie) wymagało prawdziwej ciszy — przy krótkim tyknięciu i dużym
-/// obciążeniu procesora „ruchliwe” gniazdo potrafiło milczeć jedno tyknięcie i program robił
-/// wolny odczyt z odpytywania, który test liczył jako ponowienie.
-fn retry_timing() -> Timing {
-    let mut timing = timing();
-    timing.tick = Duration::from_millis(160);
-    timing
-}
-
 /// [zgłoszenie 12, pkt 7] Odczyt lobby, który nie wyszedł z innego powodu niż brak lobby (tu:
 /// niepoprawna odpowiedź), jest powtarzany na następnych tyknięciach — po jednym na tyknięcie,
 /// najwyżej `LOBBY_RETRIES` razy — a potem program czeka na zdarzenie gniazda albo siatkę co
-/// `phase_check`. Wcześniejsza wersja czekała do następnego zdarzenia albo 30 s.
+/// `phase_check`. Dziennik mówi o każdym ponowieniu i ile prób zostało [raport 12 §5.5].
 #[tokio::test]
 async fn a_failed_lobby_read_is_retried_on_next_ticks_up_to_a_limit() {
+    let _turn = JournalTurn::take();
+    let journal_dir = journal_dir();
     let mock = MockLcu::start(base_routes()).await;
     mock.set(LOBBY_PATH, b"not json".to_vec()).await;
     let harness = start_timing_at(mock, true, retry_timing(), "Lobby").await;
     keep_socket_busy(&harness, 400);
 
     // Czeka, aż liczba odczytów przestanie rosnąć.
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let mut reads = 0;
-    loop {
-        tokio::time::sleep(retry_timing().tick * 3).await;
-        let now = harness.mock.hit_count(LOBBY_PATH);
-        if now > 0 && now == reads {
-            break;
-        }
-        reads = now;
-        assert!(
-            Instant::now() < deadline,
-            "ponowienia odczytu lobby nie ustają: {now}"
-        );
-    }
+    let reads = wait_hits_settle(&harness.mock, LOBBY_PATH, 0, retry_timing().tick * 3).await;
     assert_eq!(
         reads,
         1 + usize::from(LOBBY_RETRIES),
         "pierwszy odczyt i ponowienia"
     );
     assert_eq!(harness.events.count("lobby"), 0);
+    let text = journal_text(&journal_dir);
+    assert!(
+        text.contains("lobby retry "),
+        "brak wpisu o ponowieniu odczytu lobby:\n{text}"
+    );
+    for left in [usize::from(LOBBY_RETRIES) - 1, 0] {
+        let ending = format!("left={left}");
+        assert!(
+            text.lines()
+                .any(|line| line.contains("lobby retry kind=") && line.ends_with(&ending)),
+            "brak wpisu „lobby retry kind=… {ending}” w dzienniku:\n{text}"
+        );
+    }
     harness.task.abort();
 }
 
@@ -744,25 +717,39 @@ async fn a_database_error_while_building_the_lobby_ends_the_retry_series() {
         .unwrap();
     harness.mock.set(LOBBY_PATH, lobby_body(&[1006])).await;
 
-    // Czeka, aż liczba odczytów przestanie rosnąć.
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let mut reads = 0;
-    loop {
-        tokio::time::sleep(retry_timing().tick * 3).await;
-        let now = harness.mock.hit_count(LOBBY_PATH);
-        if now > 1 && now == reads {
-            break;
-        }
-        reads = now;
-        assert!(
-            Instant::now() < deadline,
-            "odczyty lobby nie ustają po błędzie bazy: {now}"
-        );
-    }
+    // Czeka, aż liczba odczytów przestanie rosnąć (pierwszy odczyt już był — liczy się od 1).
+    let reads = wait_hits_settle(&harness.mock, LOBBY_PATH, 1, retry_timing().tick * 3).await;
     assert!(
         reads <= 1 + usize::from(LOBBY_RETRIES),
         "odczytów po błędzie bazy: {reads}"
     );
     assert_eq!(harness.events.count("lobby"), 0);
+    harness.task.abort();
+}
+
+/// Lista kolejek klienta jest niedostępna: nazwa kolejki bierze się z opisu kolejki w sesji gry
+/// (tu kolejka 450 „ARAM”), a sesja jest o to pytana najwyżej raz na połączenie.
+#[tokio::test]
+async fn a_missing_queue_list_falls_back_to_the_session_queue_description() {
+    let mut session: Value = serde_json::from_slice(&fixture("session.json")).unwrap();
+    session["gameData"]["queue"]["id"] = json!(450);
+    session["gameData"]["queue"]["description"] = json!("ARAM");
+    let mut routes = base_routes();
+    routes.push((
+        SESSION_PATH.to_string(),
+        serde_json::to_vec(&session).unwrap(),
+    ));
+    let mock = MockLcu::start(routes).await;
+    mock.set(LOBBY_PATH, lobby_body(&[1006])).await;
+    let harness = start_timing_at(mock, true, timing(), "Lobby").await;
+
+    let lobby = harness.events.first("lobby", |view| !view.is_null()).await;
+    assert_eq!(lobby["queueName"], json!("ARAM"));
+    wait_hits(&harness, LOBBY_PATH, 2).await;
+    assert!(
+        harness.mock.hit_count(SESSION_PATH) <= 1,
+        "sesja pytana o opis kolejki ponownie: {}",
+        harness.mock.hit_count(SESSION_PATH)
+    );
     harness.task.abort();
 }

@@ -1,0 +1,58 @@
+{
+  "canStartActivity": true,
+  "gameConfig": {
+    "queueId": 2400,
+    "maxLobbySize": 5,
+    "gameMode": "KIWI",
+    "mapId": 12
+  },
+  "invitations": [],
+  "localMember": {
+    "summonerId": 1005,
+    "puuid": "fixture-puuid-4",
+    "summonerIconId": 29,
+    "isBot": false,
+    "isSpectator": false,
+    "isLeader": true
+  },
+  "members": [
+    {
+      "summonerId": 1005,
+      "puuid": "fixture-puuid-4",
+      "summonerIconId": 29,
+      "isBot": false,
+      "isSpectator": false,
+      "isLeader": true
+    },
+    {
+      "summonerId": 1006,
+      "puuid": "fixture-puuid-12",
+      "summonerIconId": 29,
+      "isBot": false,
+      "isSpectator": false,
+      "isLeader": false
+    },
+    {
+      "summonerId": 0,
+      "puuid": "",
+      "summonerIconId": 0,
+      "isBot": true,
+      "isSpectator": false,
+      "isLeader": false
+    },
+    {
+      "summonerId": 1099,
+      "puuid": "fixture-spectator-puuid",
+      "summonerIconId": 30,
+      "isBot": false,
+      "isSpectator": true,
+      "isLeader": false
+    }
+  ],
+  "multiUserChatPassword": "fixture-chat-password",
+  "mucJwtDto": {
+    "jwt": "fixture-jwt",
+    "domain": "chat"
+  },
+  "partyType": "open"
+}

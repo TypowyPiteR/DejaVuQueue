@@ -7,9 +7,9 @@
   "scripts": {
     "test": "vitest run",
     "dev": "vite",
-    "build": "tsc && vite build",
-    "typecheck": "tsc --noEmit",
-    "check": "npm run typecheck && node scripts/i18n-sync.mjs",
+    "build": "npm run typecheck && vite build",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "check": "npm run typecheck && node scripts/i18n-sync.mjs && node scripts/release-screens.mjs",
     "i18n": "node scripts/i18n-sync.mjs --write",
     "preview": "vite preview",
     "tauri": "tauri",

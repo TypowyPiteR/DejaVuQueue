@@ -1,0 +1,79 @@
+{
+  "actions": [],
+  "allowBattleBoost": false,
+  "bans": {
+    "myTeamBans": [],
+    "theirTeamBans": [],
+    "numBans": 0
+  },
+  "localPlayerCellId": 3,
+  "myTeam": [
+    {
+      "cellId": 0,
+      "summonerId": 1006,
+      "championId": 91,
+      "puuid": "fixture-obfuscated-0"
+    },
+    {
+      "cellId": 1,
+      "summonerId": 1007,
+      "championId": 17,
+      "puuid": "fixture-obfuscated-1"
+    },
+    {
+      "cellId": 2,
+      "summonerId": 1008,
+      "championId": 23,
+      "puuid": "fixture-obfuscated-2"
+    },
+    {
+      "cellId": 3,
+      "summonerId": 1005,
+      "championId": 42,
+      "puuid": "fixture-obfuscated-3"
+    },
+    {
+      "cellId": 4,
+      "summonerId": 1009,
+      "championId": 51,
+      "puuid": "fixture-obfuscated-4"
+    }
+  ],
+  "theirTeam": [
+    {
+      "cellId": 0,
+      "summonerId": 1011,
+      "championId": 0,
+      "puuid": "fixture-obfuscated-5"
+    },
+    {
+      "cellId": 1,
+      "summonerId": 1012,
+      "championId": 0,
+      "puuid": "fixture-obfuscated-6"
+    },
+    {
+      "cellId": 2,
+      "summonerId": 1013,
+      "championId": 0,
+      "puuid": "fixture-obfuscated-7"
+    },
+    {
+      "cellId": 3,
+      "summonerId": 1014,
+      "championId": 0,
+      "puuid": "fixture-obfuscated-8"
+    },
+    {
+      "cellId": 4,
+      "summonerId": 1015,
+      "championId": 0,
+      "puuid": "fixture-obfuscated-9"
+    }
+  ],
+  "timer": {
+    "phase": "FINALIZATION",
+    "adjTimeLeft": -1500,
+    "totalTimeInPhase": 7000
+  }
+}

@@ -1,11 +1,11 @@
 //! Import historii meczów i uzupełnianie braków — na serwerze udającym klienta League i bazie w pamięci.
 
-#[path = "mock_lcu.rs"]
-mod mock_lcu;
+mod common;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use common::MockLcu;
 use dejavu_queue_lib::db::matches::{get_match, has_match, upsert_full, upsert_skeleton};
 use dejavu_queue_lib::db::{Db, open_in_memory};
 use dejavu_queue_lib::flow::source::{LiveSource, Source};
@@ -16,11 +16,11 @@ use dejavu_queue_lib::sync::{
     Filtered, ImportProgress, ImportReport, backfill_missing_filtered, backfill_missing_with,
     import_history_with,
 };
-use mock_lcu::MockLcu;
 use serde_json::{Value, json};
 
 const INDEX_PATH: &str = "/lol-match-history/v1/products/lol/current-summoner/matches";
 const FULL_PREFIX: &str = "/lol-match-history/v1/games/";
+const QUEUES_PATH: &str = "/lol-game-queues/v1/queues";
 /// Właściciel w testach.
 const ME: &str = "ja";
 const NO_PAUSE: Duration = Duration::ZERO;
@@ -280,10 +280,7 @@ async fn zero_max_makes_no_request() {
         .unwrap();
 
     assert_eq!(result, report(0, 0, 0, 0));
-    assert!(
-        mock.hits.lock().unwrap().is_empty(),
-        "żadnego żądania do klienta"
-    );
+    assert_eq!(mock.hit_total(), 0, "żadnego żądania do klienta");
 }
 
 #[tokio::test]
@@ -467,6 +464,63 @@ async fn empty_index_imports_nothing_after_a_few_tries() {
         "pierwsza próba i pięć powtórzeń"
     );
     assert_eq!(mock.hit_count(FULL_PREFIX), 0);
+}
+
+/// Pauza importu [design §11]: przerwa przed każdym kolejnym żądaniem — po liście kolejek,
+/// między stronami indeksu, przed pełnym meczem i między pełnymi meczami. Mierzalna pauza
+/// 25 ms: bez przerwy odstępy byłyby bliskie zeru.
+#[tokio::test]
+async fn import_keeps_a_pause_between_every_request() {
+    let ids: Vec<i64> = (1..=22).collect();
+    let (mock, db) = mock_with_history(&ids, &["a"]).await;
+    let lcu = source(&mock).await;
+    let pause = Duration::from_millis(25);
+    let min_gap = pause - Duration::from_millis(5);
+
+    let result = import_history_with(&lcu, &db, &account(), None, pause, &|_| {})
+        .await
+        .unwrap();
+
+    assert_eq!(result.fetched, 22);
+    let hits = mock.hit_log();
+    let kinds: Vec<&str> = hits
+        .iter()
+        .map(|hit| {
+            if hit.target.starts_with(QUEUES_PATH) {
+                "queues"
+            } else if hit.target.starts_with(INDEX_PATH) {
+                "index"
+            } else if hit.target.starts_with(FULL_PREFIX) {
+                "full"
+            } else {
+                "inne"
+            }
+        })
+        .collect();
+    // Kolejki, pierwsza strona indeksu, 20 pełnych meczów, druga strona, dwa ostatnie mecze,
+    // trzecia (pusta) strona, która kończy historię.
+    assert_eq!(kinds.len(), 26, "{kinds:?}");
+    assert_eq!(kinds[0], "queues");
+    assert_eq!(kinds[1], "index");
+    assert!(kinds[2..22].iter().all(|kind| *kind == "full"), "{kinds:?}");
+    assert_eq!(kinds[22], "index");
+    assert_eq!(kinds[23..25], ["full", "full"]);
+    assert_eq!(kinds[25], "index");
+    assert!(
+        hits.iter().all(|hit| hit.method.as_str() == "GET"),
+        "import wysłał żądanie metodą inną niż GET"
+    );
+    // Każda para kolejnych żądań (także queues→indeks, indeks→strona, indeks→pełny mecz,
+    // pełny mecz→pełny mecz) z pauzą.
+    for pair in hits.windows(2) {
+        let gap = pair[1].at.duration_since(pair[0].at);
+        assert!(
+            gap >= min_gap,
+            "przerwa {gap:?} za krótka między {:?} a {:?}",
+            pair[0].target,
+            pair[1].target
+        );
+    }
 }
 
 #[tokio::test]
