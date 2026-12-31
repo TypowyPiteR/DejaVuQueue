@@ -22,7 +22,7 @@ pub use machine::{
     open_history, postgame_activity, postgame_editing, quit,
 };
 pub(crate) use settings::apply_startup_effects;
-pub use settings::{WakeOnGame, get_settings, set_settings};
+pub use settings::{SoundOnKnownPlayer, WakeOnGame, get_settings, set_settings};
 pub use update::{check_update, install_update, pending_update, restart_app};
 
 use std::sync::Mutex;

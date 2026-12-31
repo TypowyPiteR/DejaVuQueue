@@ -196,6 +196,9 @@ pub struct Config {
     pub language: Option<Lang>,
     /// „Pokaż okno aplikacji po wykryciu gry”: okno samo się pokazuje i dostaje fokus.
     pub wake_on_game: bool,
+    /// „Dźwięk przy znanym graczu”: krótki dźwięk w wyborze bohaterów (sojusznicy) i w grze
+    /// (wrogowie); domyślnie wyłączony.
+    pub sound_on_known_player: bool,
     /// Rozmiar okna wybrany w ustawieniach — nazwa jednego z trzech stałych rozmiarów
     /// (`2560x1440`); `None` — największy mieszczący się na monitorze.
     pub window_size: Option<String>,
@@ -209,6 +212,7 @@ impl Default for Config {
             setup_done: false,
             language: None,
             wake_on_game: false,
+            sound_on_known_player: false,
             window_size: None,
         }
     }
@@ -267,12 +271,13 @@ pub fn known_lang(code: &str) -> Option<Lang> {
 /// nieznanych. Pusty `{}` albo plik z nowszej wersji nie może nadpisać bieżących ustawień
 /// samymi domyślnymi ani zgubić pól, których ta wersja nie zna.
 pub fn valid_backup_config(bytes: &[u8]) -> bool {
-    const KNOWN_FIELDS: [&str; 6] = [
+    const KNOWN_FIELDS: [&str; 7] = [
         "autostart",
         "checkUpdates",
         "setupDone",
         "language",
         "wakeOnGame",
+        "soundOnKnownPlayer",
         "windowSize",
     ];
     let value: serde_json::Value = match serde_json::from_slice(bytes) {
@@ -459,6 +464,21 @@ mod tests {
     }
 
     #[test]
+    fn beep_setting_is_off_by_default_and_survives_saving() {
+        assert!(!Config::default().sound_on_known_player);
+        let saved = serde_json::to_string(&Config {
+            sound_on_known_player: true,
+            ..Config::default()
+        })
+        .unwrap();
+        assert!(saved.contains("\"soundOnKnownPlayer\":true"), "{saved}");
+        let loaded: Config = serde_json::from_str(&saved).unwrap();
+        assert!(loaded.sound_on_known_player);
+        let old: Config = serde_json::from_str("{}").unwrap();
+        assert!(!old.sound_on_known_player);
+    }
+
+    #[test]
     fn set_then_get_data_dir_roundtrips() {
         let reg = MemReg::default();
         let exe_dir = tempfile::TempDir::new().unwrap();
@@ -517,6 +537,7 @@ mod tests {
                 setup_done: false,
                 language: None,
                 wake_on_game: false,
+                sound_on_known_player: false,
                 window_size: None,
             }
         );
@@ -527,6 +548,7 @@ mod tests {
             setup_done: true,
             language: Some(Lang::En),
             wake_on_game: true,
+            sound_on_known_player: true,
             window_size: Some("1344x840".to_string()),
         };
         changed.save(dir.path()).unwrap();
@@ -569,6 +591,7 @@ mod tests {
         assert!(valid_backup_config(
             br#"{"setupDone":true,"language":"en"}"#
         ));
+        assert!(valid_backup_config(br#"{"soundOnKnownPlayer":true}"#));
     }
 
     #[test]

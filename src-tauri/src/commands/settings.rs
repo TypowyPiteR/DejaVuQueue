@@ -19,6 +19,11 @@ use crate::window_size::WindowSize;
 /// po wykryciu gry”); wspólne dla polecenia ustawień i automatu, bo zmienia się w trakcie.
 pub struct WakeOnGame(pub Arc<AtomicBool>);
 
+/// Czy aplikacja gra krótki dźwięk, gdy w wyborze bohaterów (sojusznicy) albo w grze (wrogowie)
+/// jest ktoś z zapisanej historii spoza lobby (ustawienie „Dźwięk przy znanym graczu”); wspólne
+/// dla polecenia ustawień i supervisora, bo zmienia się w trakcie.
+pub struct SoundOnKnownPlayer(pub Arc<AtomicBool>);
+
 /// Ustawienia aplikacji i stan pierwszego uruchomienia.
 #[tauri::command]
 pub fn get_settings(app: AppHandle) -> AppResult<SettingsView> {
@@ -36,6 +41,7 @@ pub fn set_settings(
     check_updates: Option<bool>,
     language: Option<String>,
     wake_on_game: Option<bool>,
+    sound_on_known_player: Option<bool>,
     window_size: Option<String>,
 ) -> AppResult<SettingsView> {
     let data_dir = config::active_data_dir()?;
@@ -56,6 +62,9 @@ pub fn set_settings(
     }
     if let Some(value) = wake_on_game {
         cfg.wake_on_game = value;
+    }
+    if let Some(value) = sound_on_known_player {
+        cfg.sound_on_known_player = value;
     }
     cfg.save(&data_dir)?;
     let effects = settings_effects(&previous, &cfg);
@@ -91,9 +100,9 @@ fn all_effects() -> SettingsEffects {
 }
 
 /// Wspólne efekty zmiany ustawień: język rdzenia i zasobnika, flaga „Pokaż okno aplikacji po
-/// wykryciu gry”, autostart (poza trybem demo, który nie dotyka wpisu użytkownika) oraz rozmiar
-/// okna, gdy `resize` — tak przy zmianie ustawień w oknie, po wczytaniu kopii, po resecie danych
-/// i przy starcie programu. Błąd autostartu wraca zwykle do wywołującego; przy starcie
+/// wykryciu gry”, flaga „Dźwięk przy znanym graczu”, autostart (poza trybem demo, który nie
+/// dotyka wpisu użytkownika) oraz rozmiar okna, gdy `resize` — tak przy zmianie ustawień
+/// w oknie, po wczytaniu kopii, po resecie danych i przy starcie programu. Błąd autostartu wraca zwykle do wywołującego; przy starcie
 /// (`log_autostart_error`) idzie tylko do wyjścia błędów i dziennika, żeby start nie padł.
 fn apply_settings_effects(
     app: &AppHandle,
@@ -106,6 +115,10 @@ fn apply_settings_effects(
     tray::set_language(app);
     if let Some(flag) = app.try_state::<WakeOnGame>() {
         flag.0.store(cfg.wake_on_game, AtomicOrdering::Relaxed);
+    }
+    if let Some(flag) = app.try_state::<SoundOnKnownPlayer>() {
+        flag.0
+            .store(cfg.sound_on_known_player, AtomicOrdering::Relaxed);
     }
     if effects.autostart_changed
         && !crate::demo::enabled()
@@ -198,6 +211,7 @@ pub(super) fn settings_view(app: &AppHandle) -> AppResult<SettingsView> {
         setup_done: cfg.setup_done,
         language: cfg.lang(),
         wake_on_game: cfg.wake_on_game,
+        sound_on_known_player: cfg.sound_on_known_player,
         window_size,
         window_sizes,
         version: crate::VERSION.to_string(),
@@ -205,15 +219,17 @@ pub(super) fn settings_view(app: &AppHandle) -> AppResult<SettingsView> {
 }
 
 /// Stosuje całą konfigurację w działającym programie — język rdzenia i zasobnika, flagę
-/// „Pokaż okno aplikacji po wykryciu gry”, autostart i rozmiar okna. Wołane po wczytaniu kopii
-/// i po „Usuń wszystkie dane”, gdy nowe ustawienia mają obowiązywać od razu.
+/// „Pokaż okno aplikacji po wykryciu gry”, flagę „Dźwięk przy znanym graczu”, autostart i rozmiar
+/// okna. Wołane po wczytaniu kopii i po „Usuń wszystkie dane”, gdy nowe ustawienia mają
+/// obowiązywać od razu.
 pub(super) fn apply_config(app: &AppHandle, cfg: &Config) -> AppResult<()> {
     apply_settings_effects(app, cfg, all_effects(), true, false)
 }
 
 /// Efekty ustawień przy starcie programu: język rdzenia (bez powiadamiania automatu, który
-/// jeszcze nie działa), flaga „Pokaż okno aplikacji po wykryciu gry”, autostart (błąd tylko
-/// logowany) i rozmiar okna. Wspólne z ustawieniami w oknie, żeby lista efektów się nie rozjechała.
+/// jeszcze nie działa), flaga „Pokaż okno aplikacji po wykryciu gry”, flaga „Dźwięk przy znanym
+/// graczu”, autostart (błąd tylko logowany) i rozmiar okna. Wspólne z ustawieniami w oknie, żeby
+/// lista efektów się nie rozjechała.
 pub(crate) fn apply_startup_effects(app: &AppHandle, cfg: &Config) -> AppResult<()> {
     apply_settings_effects(app, cfg, all_effects(), true, true)
 }

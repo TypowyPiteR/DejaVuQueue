@@ -233,6 +233,9 @@ pub struct SettingsView {
     pub language: crate::texts::Lang,
     /// „Pokaż okno aplikacji po wykryciu gry”: okno samo się pokazuje i dostaje fokus.
     pub wake_on_game: bool,
+    /// „Dźwięk przy znanym graczu”: krótki dźwięk w wyborze bohaterów (sojusznicy) i w grze
+    /// (wrogowie).
+    pub sound_on_known_player: bool,
     /// Rozmiar okna zastosowany teraz [zgłoszenie 15, pkt 2]: nazwa jednego z trzech stałych rozmiarów
     /// (np. `2560x1440`); `None` — okno ma swobodny rozmiar.
     pub window_size: Option<String>,
