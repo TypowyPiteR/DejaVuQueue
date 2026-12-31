@@ -194,6 +194,7 @@
       "group": {
         "startup": "Startup",
         "language": "Language",
+        "sound": "Sound",
         "window": "Window",
         "data": "Data",
         "updates": "Updates"
@@ -201,6 +202,7 @@
       "autostart": "Start the app when Windows starts",
       "checkUpdates": "Automatically check for updates",
       "wakeOnGame": "Show the app window when a game is detected",
+      "soundOnKnownPlayer": "Sound on a known player",
       "windowSize": "Window size",
       "windowSizeFhd": "1344 × 840 (Full HD)",
       "windowSizeWqhd": "1792 × 1120 (WQHD)",

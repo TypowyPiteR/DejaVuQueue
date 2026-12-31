@@ -212,6 +212,7 @@
       "group": {
         "startup": "Uruchamianie",
         "language": "Język",
+        "sound": "Dźwięk",
         "window": "Okno",
         "data": "Dane",
         "updates": "Aktualizacje"
@@ -219,6 +220,7 @@
       "autostart": "Uruchamiaj aplikację wraz z systemem",
       "checkUpdates": "Automatycznie sprawdzaj dostępność aktualizacji",
       "wakeOnGame": "Pokaż okno aplikacji po wykryciu gry",
+      "soundOnKnownPlayer": "Dźwięk przy znanym graczu",
       "windowSize": "Rozmiar okna",
       "windowSizeFhd": "1344 × 840 (Full HD)",
       "windowSizeWqhd": "1792 × 1120 (WQHD)",

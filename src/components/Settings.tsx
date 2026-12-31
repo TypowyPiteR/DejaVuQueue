@@ -172,6 +172,7 @@ export function Settings({
     checkUpdates?: boolean;
     language?: Lang;
     wakeOnGame?: boolean;
+    soundOnKnownPlayer?: boolean;
     windowSize?: WindowSizeKey;
   }) => {
     setError(null);
@@ -302,6 +303,24 @@ export function Settings({
                 <span>{LANGUAGE_NAMES[option]}</span>
               </label>
             ))}
+          </div>
+        </section>
+
+        <section>
+          <h3>{t("settings.group.sound")}</h3>
+          <div className="row">
+            <span>{t("settings.soundOnKnownPlayer")}</span>
+            <span className="switch">
+              <input
+                type="checkbox"
+                role="switch"
+                aria-label={t("settings.soundOnKnownPlayer")}
+                checked={settings?.soundOnKnownPlayer ?? false}
+                disabled={!settings}
+                onChange={(event) => void change({ soundOnKnownPlayer: event.target.checked })}
+              />
+              <span />
+            </span>
           </div>
         </section>
 

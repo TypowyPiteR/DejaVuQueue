@@ -21,7 +21,21 @@ describe("api", () => {
       checkUpdates: null,
       language: null,
       wakeOnGame: true,
+      soundOnKnownPlayer: null,
       windowSize: "1792x1120",
+    });
+  });
+
+  it("przełącznik dźwięku idzie jako soundOnKnownPlayer", async () => {
+    vi.mocked(invoke).mockClear();
+    await actual.api.setSettings({ soundOnKnownPlayer: true });
+    expect(invoke).toHaveBeenCalledWith("set_settings", {
+      autostart: null,
+      checkUpdates: null,
+      language: null,
+      wakeOnGame: null,
+      soundOnKnownPlayer: true,
+      windowSize: null,
     });
   });
 

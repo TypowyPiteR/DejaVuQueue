@@ -56,6 +56,7 @@ export const api = {
     checkUpdates?: boolean;
     language?: Lang;
     wakeOnGame?: boolean;
+    soundOnKnownPlayer?: boolean;
     /** Klucz jednego z trzech stałych rozmiarów okna (pusty napis — największy mieszczący się
      *  na monitorze), `null` — bez zmian. */
     windowSize?: WindowSizeKey | null;
@@ -65,6 +66,7 @@ export const api = {
       checkUpdates: changes.checkUpdates ?? null,
       language: changes.language ?? null,
       wakeOnGame: changes.wakeOnGame ?? null,
+      soundOnKnownPlayer: changes.soundOnKnownPlayer ?? null,
       windowSize: changes.windowSize ?? null,
     }),
   /** Okno wyboru folderu; `null`, gdy użytkownik je zamknął. */

@@ -264,6 +264,8 @@ export interface SettingsView {
   language: Lang;
   /** „Pokaż okno aplikacji po wykryciu gry”: okno samo się pokazuje i dostaje fokus. */
   wakeOnGame: boolean;
+  /** „Dźwięk przy znanym graczu”: krótki dźwięk w wyborze bohaterów (sojusznicy) i w grze (wrogowie). */
+  soundOnKnownPlayer: boolean;
   /** Rozmiar okna zastosowany teraz: jeden z trzech stałych rozmiarów (np. "1344x840");
    *  `null` — okno ma swobodny rozmiar. */
   windowSize: WindowSizeKey | null;

@@ -26,6 +26,7 @@ const settings: SettingsView = {
   setupDone: true,
   language: "pl",
   wakeOnGame: false,
+  soundOnKnownPlayer: false,
   windowSize: null,
   windowSizes: [],
   version: "0.1.0",
@@ -255,6 +256,14 @@ describe("Settings", () => {
     await waitFor(() => expect(setSettings).toHaveBeenCalledWith({ wakeOnGame: true }));
   });
 
+  it("opcja „Dźwięk przy znanym graczu” jest domyślnie wyłączona, a przełącznik zapisuje zmianę", async () => {
+    render(<Settings onClose={onClose} />);
+    const sound = await screen.findByRole("switch", { name: "Dźwięk przy znanym graczu" });
+    expect(sound).not.toBeChecked();
+    await userEvent.click(sound);
+    await waitFor(() => expect(setSettings).toHaveBeenCalledWith({ soundOnKnownPlayer: true }));
+  });
+
   it("import kopii w innym języku przełącza interfejs", async () => {
     importZip.mockResolvedValue({ matches: 20, backupFile: null });
     getSettings.mockResolvedValueOnce(settings).mockResolvedValue({ ...settings, language: "en" });
@@ -284,7 +293,7 @@ describe("Settings", () => {
     await screen.findByRole("switch", { name: "Uruchamiaj aplikację wraz z systemem" });
 
     const headings = within(panel()).getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
-    expect(headings).toEqual(["Uruchamianie", "Język", "Dane", "Aktualizacje"]);
+    expect(headings).toEqual(["Uruchamianie", "Język", "Dźwięk", "Dane", "Aktualizacje"]);
     const data = within(panel()).getByRole("heading", { name: "Dane" }).closest("section");
     expect(within(data as HTMLElement).getByRole("button", { name: "Zmień…" })).toBeInTheDocument();
     expect(within(data as HTMLElement).getByRole("button", { name: "Usuń wszystkie dane" })).toBeInTheDocument();

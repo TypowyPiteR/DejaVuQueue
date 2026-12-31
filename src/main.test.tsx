@@ -17,6 +17,7 @@ const settings: SettingsView = {
   setupDone: true,
   language: "en",
   wakeOnGame: false,
+  soundOnKnownPlayer: false,
   windowSize: null,
   windowSizes: [],
   version: "0.1.0",
