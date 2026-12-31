@@ -278,9 +278,11 @@ fn build_main_window(
     Ok(builder.build()?)
 }
 
-/// Stan założony raz przy starcie i potrzebny dalej: flaga wybudzania, baza i emiter zdarzeń.
+/// Stan założony raz przy starcie i potrzebny dalej: flagi wybudzania i dźwięku, baza i emiter
+/// zdarzeń.
 struct CoreState {
     wake: Arc<AtomicBool>,
+    sound: Arc<AtomicBool>,
     db: Arc<db::Db>,
     emitter: Arc<AppEmitter>,
 }
@@ -298,6 +300,9 @@ fn setup_core_state(
     // Ustawienie pokazywania okna po wykryciu gry: wspólne dla ustawień i automatu stanów.
     let wake = Arc::new(AtomicBool::new(cfg.wake_on_game));
     app.manage(commands::WakeOnGame(wake.clone()));
+    // Ustawienie „Dźwięk przy znanym graczu”: wspólne dla ustawień i supervisora.
+    let sound = Arc::new(AtomicBool::new(cfg.sound_on_known_player));
+    app.manage(commands::SoundOnKnownPlayer(sound.clone()));
     app.manage(commands::ImportState::default());
     let db = Arc::new(db::open(data_dir)?);
     let latest = Arc::new(Latest::default());
@@ -313,7 +318,12 @@ fn setup_core_state(
     if !demo {
         tauri::async_runtime::spawn(update::run_checks(handle.clone(), releases));
     }
-    Ok(CoreState { wake, db, emitter })
+    Ok(CoreState {
+        wake,
+        sound,
+        db,
+        emitter,
+    })
 }
 
 /// Uruchamia tryb demo: zasiewa historię, startuje scenariusz i ewentualną scenę startową.
@@ -322,6 +332,7 @@ fn start_demo(
     db: Arc<db::Db>,
     emitter: Arc<AppEmitter>,
     wake: Arc<AtomicBool>,
+    sound: Arc<AtomicBool>,
 ) -> Result<ToMachine, Box<dyn std::error::Error>> {
     demo::seed_history(&db, 7)?;
     let scenario = Demo::launch();
@@ -338,6 +349,7 @@ fn start_demo(
         true,
         true,
         wake,
+        sound,
     );
     // Scenariusz startuje po supervisorze: zgłasza mu błąd zapisu przez jego wejście.
     let player = scenario.clone();
@@ -370,8 +382,17 @@ fn start_live(
     emitter: Arc<AppEmitter>,
     setup_done: bool,
     wake: Arc<AtomicBool>,
+    sound: Arc<AtomicBool>,
 ) -> ToMachine {
-    start::<LiveSource>(db, emitter, Arc::new(find_client), false, setup_done, wake)
+    start::<LiveSource>(
+        db,
+        emitter,
+        Arc::new(find_client),
+        false,
+        setup_done,
+        wake,
+        sound,
+    )
 }
 
 /// Tworzy ikonę w zasobniku [D10] — bez niej schowane okno nie miałoby jak wrócić. Demo bez
@@ -462,9 +483,9 @@ pub fn run() {
 
                 let core = setup_core_state(app, &handle, &data_dir, &cfg, options.demo)?;
                 let input = if options.demo {
-                    start_demo(&options, core.db, core.emitter, core.wake)?
+                    start_demo(&options, core.db, core.emitter, core.wake, core.sound)?
                 } else {
-                    start_live(core.db, core.emitter, cfg.setup_done, core.wake)
+                    start_live(core.db, core.emitter, cfg.setup_done, core.wake, core.sound)
                 };
                 app.manage(input);
 
@@ -562,10 +583,13 @@ fn start<S: Source>(
     demo: bool,
     setup_done: bool,
     wake_on_game: Arc<AtomicBool>,
+    sound_on_known_player: Arc<AtomicBool>,
 ) -> ToMachine {
     let supervisor = Supervisor::<S>::with_source(db, emitter)
         .with_setup_done(setup_done)
         .with_wake_on_game(wake_on_game)
+        .with_sound_on_known_player(sound_on_known_player)
+        .with_sound_player(Arc::new(flow::sound::WindowsSound))
         .in_demo(demo);
     let input = ToMachine(supervisor.input());
     tauri::async_runtime::spawn(async move {

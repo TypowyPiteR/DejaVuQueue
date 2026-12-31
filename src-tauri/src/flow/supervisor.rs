@@ -35,6 +35,7 @@ use crate::sync::{Filtered, account_of, backfill_missing_filtered, queue_names};
 use super::lobby::{LobbyPerson, build_lobby, is_lobby_phase, lobby_stays};
 use super::now::build_now;
 use super::postgame::build_postgame;
+use super::sound::{PartyMember, SilentSound, SoundPlayer, SoundTracker};
 use super::source::{EventFeed, LiveSource, Source};
 use super::state::{
     Effect, Input, Machine, NamesLoaded, NamesTarget, PHASE_CHAMP_SELECT, View, is_end_phase,
@@ -161,6 +162,10 @@ pub struct Supervisor<S: Source = LiveSource> {
     setup_done: bool,
     /// Ustawienie „Pokaż okno aplikacji po wykryciu gry”: czy okno ma się pokazać i dostać fokus.
     wake_on_game: Arc<AtomicBool>,
+    /// Ustawienie „Dźwięk przy znanym graczu”; wspólne z komendą ustawień.
+    sound_on_known_player: Arc<AtomicBool>,
+    /// Odtwarzacz pikacza: produkcja podaje `WindowsSound`, testy domyślnie ciszę.
+    sound_player: Arc<dyn SoundPlayer>,
     input: UnboundedSender<Input>,
     receiver: UnboundedReceiver<Input>,
     /// Identyfikator syntetycznej sesji ARAM [zgłoszenie 19] — ujemny, stały na czas wyboru;
@@ -301,6 +306,9 @@ struct LobbyReads {
     session_queue: Option<(i64, String)>,
     /// Sesja gameflow już pytana o zapasową nazwę kolejki (najwyżej raz na połączenie).
     session_queue_asked: bool,
+    /// Skład lobby bez użytkownika — osoby z bieżącej partii nigdy nie wywołują pikacza.
+    /// Przeżywa wejście w grę (czyszczony przy braku lobby, zniknięciu klienta, resecie/importcie).
+    party: Vec<PartyMember>,
 }
 
 impl LobbyReads {
@@ -321,6 +329,7 @@ impl LobbyReads {
             queue_names: None,
             session_queue: None,
             session_queue_asked: false,
+            party: Vec::new(),
         }
     }
 
@@ -403,6 +412,8 @@ struct Live<S> {
     /// po zapisaniu”).
     postgame_editing: bool,
     lobby: LobbyReads,
+    /// Pamięć i reguły pikacza o znanym graczu (bieżący mecz, skład lobby, ogłoszeni).
+    sound: SoundTracker,
 }
 
 struct StatsTask {
@@ -495,6 +506,7 @@ impl<S> Live<S> {
             postgame_active_since: None,
             postgame_editing: false,
             lobby: LobbyReads::new(),
+            sound: SoundTracker::default(),
         }
     }
 
@@ -534,6 +546,8 @@ impl<S: Source> Supervisor<S> {
             websocket: true,
             setup_done: true,
             wake_on_game: Arc::new(AtomicBool::new(false)),
+            sound_on_known_player: Arc::new(AtomicBool::new(false)),
+            sound_player: Arc::new(SilentSound),
             input,
             receiver,
             synthetic_game_id: AtomicI64::new(NO_SYNTHETIC_GAME),
@@ -560,6 +574,18 @@ impl<S: Source> Supervisor<S> {
     /// bo da się je zmienić w trakcie działania.
     pub fn with_wake_on_game(mut self, wake: Arc<AtomicBool>) -> Self {
         self.wake_on_game = wake;
+        self
+    }
+
+    /// Ustawienie „Dźwięk przy znanym graczu”; wspólne z komendą ustawień.
+    pub fn with_sound_on_known_player(mut self, on: Arc<AtomicBool>) -> Self {
+        self.sound_on_known_player = on;
+        self
+    }
+
+    /// Odtwarzacz pikacza; produkcja podaje `WindowsSound`, testy domyślnie ciszę.
+    pub fn with_sound_player(mut self, player: Arc<dyn SoundPlayer>) -> Self {
+        self.sound_player = player;
         self
     }
 
@@ -1301,6 +1327,8 @@ impl<S: Source> Supervisor<S> {
         live.lobby.pending = false;
         live.lobby.last_load = None;
         Self::reset_lobby_retries(live);
+        live.lobby.party.clear();
+        live.sound.reset();
         live.names.by_puuid.clear();
         live.names.attempts.clear();
         live.names.in_flight.clear();
@@ -1382,6 +1410,7 @@ impl<S: Source> Supervisor<S> {
         live.lobby.last_load = None;
         live.lobby.pending = false;
         Self::reset_lobby_retries(live);
+        live.lobby.party.clear();
         // Po powrocie klienta nieudane pytania o nazwy sesji znów mają szansę [W-5].
         live.names.attempts.clear();
         live.names.in_flight.clear();
@@ -1438,8 +1467,12 @@ impl<S: Source> Supervisor<S> {
                     live.postgame_active_since = Some(Instant::now());
                 }
                 self.emit_view(live, view);
+                self.check_sound(live);
             }
-            Effect::EmitState => self.emit_view(live, live.machine.view()),
+            Effect::EmitState => {
+                self.emit_view(live, live.machine.view());
+                self.check_sound(live);
+            }
             Effect::GameFound => {
                 // Domyślnie gra znaleziona nie przejmuje focusa [zgłoszenie 6, pkt 14].
                 let wake = self.wake_on_game.load(Ordering::Relaxed);
@@ -1538,6 +1571,41 @@ impl<S: Source> Supervisor<S> {
                 }
             }
             Effect::StartBackfill => self.start_backfill(live),
+        }
+    }
+
+    /// Jeden zbiorczy pikacz, gdy w bieżącej fazie pojawił się nowy znany gracz spoza lobby.
+    fn check_sound(&self, live: &mut Live<S>) {
+        if !self.sound_on_known_player.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(game_id) = live.machine.current_game() else {
+            return;
+        };
+        let Some(phase) = live.machine.phase().map(str::to_string) else {
+            return;
+        };
+        // Brak rekordu albo błąd blokady bazy to cisza — pętla supervisora działa dalej.
+        let record = self
+            .db
+            .lock()
+            .ok()
+            .and_then(|conn| get_match(&conn, game_id).ok().flatten());
+        let Some(record) = record else {
+            return;
+        };
+        let Live { sound, lobby, .. } = live;
+        sound.begin_game(game_id, &lobby.party);
+        let Ok(conn) = self.db.lock() else {
+            return;
+        };
+        match sound.observe(&conn, &record, &phase) {
+            Ok(true) => {
+                journal::log("sound", "beep");
+                self.sound_player.play();
+            }
+            Ok(false) => {}
+            Err(error) => journal::log("sound", format!("failed kind={}", error.kind())),
         }
     }
 
@@ -2295,6 +2363,8 @@ impl<S: Source> Supervisor<S> {
         let (queue_name, capacity) = (view.queue_name.clone(), view.capacity);
         match build_lobby(&self.db, &account.puuid, &queue_name, capacity, &persons) {
             Ok(view) => {
+                // Skład partii z nazwami, gdy dojdą.
+                live.lobby.party = PartyMember::from_lobby(&view);
                 // Niezmieniony obraz nie jest wysyłany powtórnie.
                 if live.lobby.view.as_ref() != Some(&view) {
                     journal::log("lobby", format!("shown members={}", view.members.len()));
@@ -2391,6 +2461,7 @@ impl<S: Source> Supervisor<S> {
             Err(AppError::Lcu(LcuError::NotFound)) => {
                 journal::log("lobby", "none");
                 Self::reset_lobby_retries(live);
+                live.lobby.party.clear();
                 self.clear_lobby(live);
                 return;
             }
@@ -2409,6 +2480,7 @@ impl<S: Source> Supervisor<S> {
             // Lobby bez graczy (użytkownik zawsze jest graczem swojego lobby) to brak lobby.
             journal::log("lobby", "none");
             Self::reset_lobby_retries(live);
+            live.lobby.party.clear();
             self.clear_lobby(live);
             return;
         };
@@ -2445,6 +2517,8 @@ impl<S: Source> Supervisor<S> {
         match build_lobby(&self.db, &account.puuid, &queue_name, capacity, &persons) {
             Ok(view) => {
                 Self::reset_lobby_retries(live);
+                // Skład partii do pikacza — także gdy obraz się nie zmienił.
+                live.lobby.party = PartyMember::from_lobby(&view);
                 // Niezmieniony obraz (sprawdzanie co 30 s) nie zasila ani interfejsu, ani dziennika.
                 if live.lobby.view.as_ref() != Some(&view) {
                     journal::log("lobby", format!("shown members={}", view.members.len()));

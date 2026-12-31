@@ -10,8 +10,10 @@ mod aram;
 mod arena;
 #[path = "supervisor/lobby.rs"]
 mod lobby;
+#[path = "supervisor/sound.rs"]
+mod sound;
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -21,6 +23,7 @@ use common::{
 };
 use dejavu_queue_lib::db::matches::{get_match, has_match, upsert_full, upsert_skeleton};
 use dejavu_queue_lib::db::{Db, open_in_memory};
+use dejavu_queue_lib::flow::sound::SoundPlayer;
 use dejavu_queue_lib::flow::state::{Input, ROSTER_RELOAD_CAP};
 use dejavu_queue_lib::flow::supervisor::{
     ACCOUNT_RETRIES, InputSender, LOBBY_RETRIES, NAME_RETRIES, SESSION_RETRIES, Supervisor, Timing,
@@ -105,6 +108,22 @@ fn base_routes() -> Vec<(String, Vec<u8>)> {
     routes
 }
 
+/// Nagrywający odtwarzacz pikacza — testy liczą wywołania `play()` zamiast odtwarzać dźwięk.
+#[derive(Default)]
+struct RecordingSound(AtomicUsize);
+
+impl RecordingSound {
+    fn count(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl SoundPlayer for RecordingSound {
+    fn play(&self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 struct Harness {
     mock: MockLcu,
     creds: Arc<Mutex<Option<Credentials>>>,
@@ -112,6 +131,10 @@ struct Harness {
     db: Arc<Db>,
     /// Ustawienie „Wzbudź aplikację po wykryciu gry” — domyślnie wyłączone.
     wake: Arc<AtomicBool>,
+    /// Nagrywający odtwarzacz pikacza podpięty do supervisora.
+    sound: Arc<RecordingSound>,
+    /// Ustawienie „Dźwięk przy znanym graczu” podane supervisorowi.
+    sound_on: Arc<AtomicBool>,
     /// Kanał wejść automatu — jak przyciski paska okna.
     input: InputSender,
     task: tokio::task::JoinHandle<()>,
@@ -125,13 +148,18 @@ fn spawn_supervisor(
     timing: Timing,
     websocket: bool,
     db: Arc<Db>,
+    sound_on: bool,
 ) -> Harness {
     let events = Collector::default();
     let wake = Arc::new(AtomicBool::new(false));
+    let sound = Arc::new(RecordingSound::default());
+    let sound_on = Arc::new(AtomicBool::new(sound_on));
     let supervisor = Supervisor::new(db.clone(), Arc::new(events.clone()))
         .with_timing(timing)
         .with_websocket(websocket)
-        .with_wake_on_game(wake.clone());
+        .with_wake_on_game(wake.clone())
+        .with_sound_on_known_player(sound_on.clone())
+        .with_sound_player(sound.clone());
     let source = creds.clone();
     let input = supervisor.input();
     let task = tokio::spawn(supervisor.run(Arc::new(move || source.lock().unwrap().clone())));
@@ -142,6 +170,8 @@ fn spawn_supervisor(
         events,
         db,
         wake,
+        sound,
+        sound_on,
         input,
         task,
     }
@@ -235,11 +265,23 @@ async fn prepare_start(
     phase: &str,
     prepare: impl FnOnce(&Db),
 ) -> Harness {
+    prepare_start_with_sound(mock, websocket, timing, phase, false, prepare).await
+}
+
+/// Jak [`prepare_start`], z podaną wartością ustawienia „Dźwięk przy znanym graczu”.
+async fn prepare_start_with_sound(
+    mock: MockLcu,
+    websocket: bool,
+    timing: Timing,
+    phase: &str,
+    sound_on: bool,
+    prepare: impl FnOnce(&Db),
+) -> Harness {
     mock.set_phase_quiet(phase).await;
     let creds = mock_creds(&mock);
     let db = Arc::new(open_in_memory().unwrap());
     prepare(&db);
-    let harness = spawn_supervisor(mock, creds, timing, websocket, db);
+    let harness = spawn_supervisor(mock, creds, timing, websocket, db, sound_on);
     harness
         .events
         .first("app-state", |state| state["clientConnected"] == json!(true))
@@ -257,7 +299,7 @@ async fn start_with_token(token: &str) -> Harness {
         token: token.into(),
     })));
     let db = Arc::new(open_in_memory().unwrap());
-    spawn_supervisor(mock, creds, timing(), true, db)
+    spawn_supervisor(mock, creds, timing(), true, db, false)
 }
 
 /// Doprowadza aplikację do ekranu „Koniec gry” nowego meczu (bez pełnego meczu na serwerze).
@@ -573,7 +615,7 @@ async fn client_restarted_while_the_login_was_awaited_is_backfilled_after_it_ret
         events,
         task,
         ..
-    } = spawn_supervisor(started, creds, slow, true, db);
+    } = spawn_supervisor(started, creds, slow, true, db, false);
     events
         .first("app-state", |state| state["clientConnected"] == json!(true))
         .await;
