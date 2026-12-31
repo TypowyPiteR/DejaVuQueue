@@ -1267,6 +1267,10 @@ impl<S: Source> Supervisor<S> {
         ) {
             self.clear_failure(live);
         }
+        // Baza zyskała mecze: gracze uznani wcześniej za nieznanych mogą być teraz znani.
+        if matches!(input, Input::BackfillDone | Input::FullMatchSaved(_)) {
+            live.sound.invalidate_unknown();
+        }
     }
 
     /// Połączenie z klientem zniknęło: uzupełnianie braków (także czekanie na konto) i zadania

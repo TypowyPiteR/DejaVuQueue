@@ -68,12 +68,15 @@ impl PartyMember {
     }
 }
 
-/// Pamięć ogłoszonych graczy na bieżący mecz i reguły pikania.
+/// Pamięć ogłoszonych i sprawdzonych graczy na bieżący mecz oraz reguły pikania.
 #[derive(Default)]
 pub struct SoundTracker {
     game: Option<i64>,
     party: Vec<PartyMember>,
     announced: HashSet<String>,
+    /// Gracze z pełną nazwą uznani za nieznanych w tym meczu — bez powtarzania zapytań do bazy
+    /// przy każdym odświeżeniu wyboru; czyszczone, gdy baza zyska mecze (uzupełnianie braków).
+    unknown: HashSet<String>,
 }
 
 impl SoundTracker {
@@ -91,6 +94,7 @@ impl SoundTracker {
         self.game = Some(game_id);
         self.party = party.to_vec();
         self.announced.clear();
+        self.unknown.clear();
     }
 
     /// Czyści pamięć bieżącego meczu i skład lobby.
@@ -98,6 +102,13 @@ impl SoundTracker {
         self.game = None;
         self.party.clear();
         self.announced.clear();
+        self.unknown.clear();
+    }
+
+    /// Baza zyskała mecze (uzupełnianie braków, pełny zapis) — gracze wcześniej uznani za
+    /// nieznanych mogą być teraz znani, więc następne sprawdzenie pyta o nich ponownie.
+    pub fn invalidate_unknown(&mut self) {
+        self.unknown.clear();
     }
 
     /// Jeden zbiorczy `true`, gdy w bieżącej fazie pojawił się nowy znany gracz spoza lobby.
@@ -115,6 +126,13 @@ impl SoundTracker {
             PHASE_GAME_START | PHASE_IN_PROGRESS | PHASE_RECONNECT => false,
             _ => return Ok(false),
         };
+        // Syntetyczny (ujemny) identyfikator należy tylko do wyboru ARAM; w fazach gry wrogów
+        // sprawdza prawdziwa sesja meczu. Bez tego spóźnione NamesLoaded/BackfillDone w oknie
+        // między fazą gry a sesją mogłyby zapikać z syntetycznego rekordu, a po zmianie na
+        // dodatni identyfikator ten sam wróg zapikałby drugi raz.
+        if record.game_id < 0 && phase != PHASE_CHAMP_SELECT {
+            return Ok(false);
+        }
         let mut found = false;
         for player in &record.players {
             if player.is_owner || record.is_ally(player) != want_allies {
@@ -124,12 +142,20 @@ impl SoundTracker {
                 continue;
             }
             let keys = player_keys(player);
-            if keys.iter().any(|key| self.announced.contains(key)) {
+            if keys
+                .iter()
+                .any(|key| self.announced.contains(key) || self.unknown.contains(key))
+            {
                 continue;
             }
             if is_known(conn, record, player)? {
                 self.announced.extend(keys);
                 found = true;
+            } else if normalized_riot_id(player.game_name.as_deref(), player.tag_line.as_deref())
+                .is_some()
+            {
+                // Brak nazwy nie jest trwałym „nieznany” — nazwa może jeszcze dojść w tle [W-5].
+                self.unknown.extend(keys);
             }
         }
         Ok(found)
@@ -816,6 +842,82 @@ mod tests {
         // Pusty skład lobby (np. po zniknięciu klienta) nie kasuje pamięci partii.
         t.begin_game(100, &[]);
         assert!(!t.observe(&conn, &obf, "ChampSelect").unwrap());
+    }
+
+    #[test]
+    fn the_synthetic_aram_pick_is_not_checked_in_game_phases() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        let mut past = game(
+            1,
+            vec![
+                player(OWNER, 100, true),
+                named("real-e", 200, false, Some("Gracz0"), Some("EUNE")),
+            ],
+        );
+        past.created_at_ms = 1000;
+        upsert_full(&conn, &past).unwrap();
+        // Syntetyczny wybór ARAM (ujemny identyfikator): znany wróg z zaciemnionym puuid i nazwą.
+        let synthetic = game(
+            -42,
+            vec![
+                player(OWNER, 100, true),
+                named("obf-e", 200, false, Some("Gracz0"), Some("EUNE")),
+            ],
+        );
+        let mut t = SoundTracker::default();
+        t.begin_game(-42, &[]);
+        assert!(!t.observe(&conn, &synthetic, "ChampSelect").unwrap());
+        for phase in ["GameStart", "InProgress", "Reconnect"] {
+            assert!(
+                !t.observe(&conn, &synthetic, phase).unwrap(),
+                "syntetyczny wybór nie piknie w fazie {phase}"
+            );
+        }
+        // Prawdziwy mecz (dodatni identyfikator) sprawdza wrogów normalnie.
+        let real = game(
+            43,
+            vec![
+                player(OWNER, 100, true),
+                named("real-e", 200, false, Some("Gracz0"), Some("EUNE")),
+            ],
+        );
+        t.begin_game(43, &[]);
+        assert!(t.observe(&conn, &real, "InProgress").unwrap());
+    }
+
+    #[test]
+    fn unknown_players_are_remembered_until_the_database_changes() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        let current = game(
+            100,
+            vec![
+                player(OWNER, 100, true),
+                named("p1", 100, false, Some("Gracz-p1"), Some("EUNE")),
+            ],
+        );
+        let mut t = SoundTracker::default();
+        t.begin_game(100, &[]);
+        assert!(
+            !t.observe(&conn, &current, "ChampSelect").unwrap(),
+            "puste konto"
+        );
+        // Backfill dopisał wspólny mecz; bez sygnału o zmianie bazy wynik zostaje z pamięci.
+        upsert_full(
+            &conn,
+            &record(
+                1,
+                1000,
+                Some(true),
+                &[spec(OWNER, 100, true, 1), spec("p1", 100, false, 2)],
+            ),
+        )
+        .unwrap();
+        assert!(!t.observe(&conn, &current, "ChampSelect").unwrap());
+        // Po unieważnieniu (BackfillDone/FullMatchSaved) sprawdzenie wraca i pika.
+        t.invalidate_unknown();
+        assert!(t.observe(&conn, &current, "ChampSelect").unwrap());
     }
 
     #[test]
