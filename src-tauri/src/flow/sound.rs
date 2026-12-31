@@ -78,8 +78,14 @@ pub struct SoundTracker {
 
 impl SoundTracker {
     /// Zaczyna pamięć dla meczu; ten sam `game_id` zachowuje ogłoszonych, nowy czyści.
+    /// W tym samym meczu nowszy niepusty skład lobby zastępuje poprzedni (nazwy osób z lobby
+    /// mogą dojść już w wyborze bohaterów — pytania w tle [W-5]); pusty skład nie kasuje
+    /// zapamiętanej partii (np. po zniknięciu klienta).
     pub fn begin_game(&mut self, game_id: i64, party: &[PartyMember]) {
         if self.game == Some(game_id) {
+            if !party.is_empty() {
+                self.party = party.to_vec();
+            }
             return;
         }
         self.game = Some(game_id);
@@ -774,6 +780,42 @@ mod tests {
         assert!(PIKACZ_WAV.len() > 1000);
         assert_eq!(&PIKACZ_WAV[0..4], b"RIFF");
         assert_eq!(&PIKACZ_WAV[8..12], b"WAVE");
+    }
+
+    #[test]
+    fn late_lobby_names_update_the_party_of_the_current_game() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        let mut past = game(
+            1,
+            vec![
+                player(OWNER, 100, true),
+                named("real-p1", 100, false, Some("Gracz0"), Some("EUNE")),
+            ],
+        );
+        past.created_at_ms = 1000;
+        upsert_full(&conn, &past).unwrap();
+        let obf = game(
+            100,
+            vec![
+                player(OWNER, 100, true),
+                named("secret-puuid", 100, false, Some("Gracz0"), Some("EUNE")),
+            ],
+        );
+
+        let mut t = SoundTracker::default();
+        // Na starcie wyboru nazwa osoby z lobby jeszcze nie doszła (członek z samym puuid).
+        t.begin_game(100, &[party_member("real-p1", "", "")]);
+        // Po dojściu nazw lobby (on_lobby_names_loaded aktualizuje lobby.party) ta sama partia
+        // jest wykluczana po nazwie, choć puuid w wyborze ARAM jest zaciemniony.
+        t.begin_game(100, &[party_member("real-p1", "Gracz0", "EUNE")]);
+        assert!(
+            !t.observe(&conn, &obf, "ChampSelect").unwrap(),
+            "osoba z lobby wykluczona po później poznanej nazwie"
+        );
+        // Pusty skład lobby (np. po zniknięciu klienta) nie kasuje pamięci partii.
+        t.begin_game(100, &[]);
+        assert!(!t.observe(&conn, &obf, "ChampSelect").unwrap());
     }
 
     #[test]
